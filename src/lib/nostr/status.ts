@@ -1,0 +1,126 @@
+/**
+ * NIP-38 user statuses: "now listening".
+ *
+ * Kind 30315 is addressable by its `d` tag, and each `d` is one status slot. NIP-38 defines two:
+ *   - "general": what the person says they are doing ("Working", "Hiking"), set by hand;
+ *   - "music": "what you are currently listening to", set live by a player, expiring when the
+ *     track stops.
+ * We publish podcast listening as "music". Using "general" would overwrite the status the person
+ * set by hand in another client, and it is not meant to expire as playback moves on. "music" is
+ * the live listening slot that clients already show as "listening to"; NIP-38 allows other `d`
+ * values ("podcast") but no client would show them. So: `d` = "music", an `r` tag linking to the
+ * episode, and a NIP-40 `expiration`; an empty status clears it when playback stops.
+ */
+import type { EventTemplate } from 'nostr-tools/pure';
+
+export const STATUS_KIND = 30315;
+export type StatusSlot = 'music' | 'general';
+
+export interface NowListening {
+  /** Episode (or track) title. */
+  title: string;
+  /** Show (or artist). */
+  by: string;
+  /** A web link to it, for the `r` tag. */
+  link?: string;
+  /** Seconds left at the current speed (0 or less: unknown). */
+  remainingSeconds: number;
+}
+
+/** Statuses never claim more than this ahead: a crashed player's status is gone in 30 minutes. */
+export const MAX_STATUS_TTL = 30 * 60;
+
+export function listeningContent(item: NowListening): string {
+  const title = item.title.trim(), by = item.by.trim();
+  return (by ? `${title} – ${by}` : title).slice(0, 280);
+}
+
+export function expiryFor(item: NowListening, nowSeconds: number): number {
+  const left = item.remainingSeconds > 0 ? Math.ceil(item.remainingSeconds) : MAX_STATUS_TTL;
+  return nowSeconds + Math.max(60, Math.min(left, MAX_STATUS_TTL));
+}
+
+export function listeningStatus(item: NowListening, nowSeconds: number, slot: StatusSlot = 'music'): EventTemplate {
+  const tags = [['d', slot]];
+  if (item.link) tags.push(['r', item.link]);
+  tags.push(['expiration', String(expiryFor(item, nowSeconds))]);
+  return { kind: STATUS_KIND, created_at: nowSeconds, tags, content: listeningContent(item) };
+}
+
+/** An empty status clears the slot (NIP-38). */
+export function clearedStatus(nowSeconds: number, slot: StatusSlot = 'music'): EventTemplate {
+  return { kind: STATUS_KIND, created_at: nowSeconds, tags: [['d', slot]], content: '' };
+}
+
+export interface StatusControllerDeps {
+  publish: (event: EventTemplate) => Promise<void>;
+  /** Sharing switched on (and the first post approved). Checked before every publish. */
+  enabled: () => boolean;
+  now?: () => number;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
+  onError?: (error: unknown) => void;
+  slot?: StatusSlot;
+  /** Clear the status after this long paused. */
+  pauseGraceMs?: number;
+}
+
+/**
+ * Turns player events into as few status posts as possible: one when something starts or
+ * resumes, a refresh before the last one expires, and a clear on stop (or after a while
+ * paused). Call `playing` whenever the player ticks; it decides whether to post.
+ */
+export class StatusController {
+  #deps: StatusControllerDeps;
+  #live: { key: string; expires: number } | null = null;
+  #pauseTimer: unknown = null;
+  #busy: Promise<void> = Promise.resolve();
+
+  constructor(deps: StatusControllerDeps) {
+    this.#deps = deps;
+  }
+
+  #now(): number {
+    return Math.floor((this.#deps.now ?? Date.now)() / 1000);
+  }
+
+  #send(event: EventTemplate): Promise<void> {
+    // One post at a time, in order.
+    this.#busy = this.#busy.then(() => this.#deps.publish(event)).catch((e) => this.#deps.onError?.(e));
+    return this.#busy;
+  }
+
+  #cancelPause(): void {
+    if (this.#pauseTimer !== null) (this.#deps.clearTimer ?? clearTimeout)(this.#pauseTimer as ReturnType<typeof setTimeout>);
+    this.#pauseTimer = null;
+  }
+
+  /** Playing `item`. Posts if it is new, or the live status will expire within 5 minutes. */
+  playing(item: NowListening): Promise<void> {
+    this.#cancelPause();
+    if (!this.#deps.enabled()) return Promise.resolve();
+    const key = `${item.title}\u0001${item.by}\u0001${item.link ?? ''}`;
+    const now = this.#now();
+    if (this.#live && this.#live.key === key && this.#live.expires - now > 5 * 60) return Promise.resolve();
+    const event = listeningStatus(item, now, this.#deps.slot);
+    this.#live = { key, expires: expiryFor(item, now) };
+    return this.#send(event);
+  }
+
+  /** Paused: clear the status if still paused after the grace period. */
+  paused(): void {
+    if (!this.#live || this.#pauseTimer !== null) return;
+    this.#pauseTimer = (this.#deps.setTimer ?? setTimeout)(() => {
+      this.#pauseTimer = null;
+      void this.stopped();
+    }, this.#deps.pauseGraceMs ?? 2 * 60_000);
+  }
+
+  /** Stopped or finished: clear the status now. */
+  stopped(): Promise<void> {
+    this.#cancelPause();
+    if (!this.#live) return Promise.resolve();
+    this.#live = null;
+    return this.#send(clearedStatus(this.#now(), this.#deps.slot));
+  }
+}
