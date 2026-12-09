@@ -1,0 +1,118 @@
+/**
+ * The local server's API, used by both `npm start` (server/main.ts) and the Vite dev server.
+ *
+ * Who may call it: only this app's own page. The server listens on 127.0.0.1 only; every
+ * /api request must name this server in its Host header (no DNS rebinding), come from its
+ * own origin when the browser says where it came from, and carry the x-sofa-podcasts header
+ * (which a page on another site cannot add without a CORS preflight that is never answered).
+ * Only GET is accepted: nothing here changes anything on the machine.
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { CLIENT_HEADER, type ServerConfig } from '../shared/api.ts';
+import { Discovery } from './discovery.ts';
+import type { Env } from './env.ts';
+import { log } from './log.ts';
+import { FetchRefused, safeFetchText } from './safe-fetch.ts';
+
+export interface ApiDeps {
+  env: Env;
+  version: string;
+  /** host:port values this server answers to. */
+  allowedHosts: () => string[];
+  fetchText?: typeof safeFetchText;
+}
+
+function send(res: ServerResponse, status: number, body: unknown, contentType = 'application/json; charset=utf-8'): void {
+  res.statusCode = status;
+  res.setHeader('content-type', contentType);
+  res.setHeader('cache-control', 'no-store');
+  res.setHeader('x-content-type-options', 'nosniff');
+  res.end(typeof body === 'string' ? body : JSON.stringify(body));
+}
+
+/** Is this request from our own page? */
+export function isOwnRequest(req: Pick<IncomingMessage, 'headers' | 'method'>, allowedHosts: string[]): boolean {
+  const host = req.headers.host ?? '';
+  if (!allowedHosts.includes(host)) return false;
+  const origin = req.headers.origin;
+  if (origin && !allowedHosts.some((h) => origin === `http://${h}`)) return false;
+  return req.headers[CLIENT_HEADER] === '1';
+}
+
+const OPML_NAME = /^[A-Za-z0-9 _.-]{1,100}\.(opml|xml)$/;
+
+export function createApi(deps: ApiDeps) {
+  const fetchText = deps.fetchText ?? safeFetchText;
+  const getJson = async (url: string, headers?: Record<string, string>) => {
+    const res = await fetch(url, { headers: headers ?? {}, signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) throw new Error(`Directory answered ${res.status}`);
+    return res.json() as Promise<unknown>;
+  };
+  const discovery = new Discovery({ key: deps.env.podcastIndexKey, secret: deps.env.podcastIndexSecret, country: deps.env.country }, getJson);
+  const importDir = join(deps.env.dataDir, 'import');
+
+  /** Handle /api/*. Returns false for any other path (the caller serves files). */
+  return async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const url = new URL(req.url ?? '/', 'http://local');
+    if (!url.pathname.startsWith('/api/')) return false;
+    if (req.method !== 'GET') { send(res, 405, { error: 'GET only' }); return true; }
+    if (!isOwnRequest(req, deps.allowedHosts())) { send(res, 403, { error: 'Not allowed' }); return true; }
+    try {
+      switch (url.pathname) {
+        case '/api/config': {
+          const config: ServerConfig = {
+            discovery: discovery.mode,
+            nostrRelays: deps.env.nostrRelays,
+            envWallet: Boolean(deps.env.nwcUrl),
+            mockWallet: deps.env.nwcMock,
+            defaultDailyBudgetSats: deps.env.dailyBudgetSats,
+            version: deps.version,
+          };
+          send(res, 200, config);
+          return true;
+        }
+        case '/api/search':
+          send(res, 200, { results: await discovery.search(url.searchParams.get('q') ?? '') });
+          return true;
+        case '/api/trending':
+          send(res, 200, { results: await discovery.trending() });
+          return true;
+        case '/api/fetch': {
+          const target = url.searchParams.get('url') ?? '';
+          const got = await fetchText(target);
+          // Pass the text on, never as HTML that could run in our origin.
+          const type = /json/i.test(got.contentType) ? 'application/json; charset=utf-8' : /xml|rss|atom|opml/i.test(got.contentType) ? 'application/xml; charset=utf-8' : 'text/plain; charset=utf-8';
+          res.setHeader('x-final-url', encodeURI(got.finalUrl));
+          send(res, got.status >= 200 && got.status < 300 ? 200 : 502, got.body, type);
+          return true;
+        }
+        case '/api/opml/local': {
+          const name = url.searchParams.get('name');
+          if (!name) {
+            let files: string[] = [];
+            try { files = readdirSync(importDir).filter((f) => OPML_NAME.test(f) && statSync(join(importDir, f)).isFile()); } catch { /* no folder yet */ }
+            send(res, 200, { folder: importDir, files });
+            return true;
+          }
+          if (!OPML_NAME.test(name)) { send(res, 400, { error: 'Bad file name' }); return true; }
+          send(res, 200, readFileSync(join(importDir, name), 'utf8'), 'application/xml; charset=utf-8');
+          return true;
+        }
+        case '/api/wallet/env':
+          // The .env wallet connection, for this app's own page only (checked above). Never logged.
+          send(res, 200, { url: deps.env.nwcUrl ?? null });
+          return true;
+        default:
+          send(res, 404, { error: 'Unknown' });
+          return true;
+      }
+    } catch (e) {
+      const refused = e instanceof FetchRefused;
+      if (!refused) log.warn(`${url.pathname} failed:`, e);
+      send(res, refused ? 400 : 502, { error: refused ? (e as Error).message : 'Could not fetch that' });
+      return true;
+    }
+  };
+}
