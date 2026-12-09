@@ -1,0 +1,35 @@
+{
+  "name": "sofa-podcasts",
+  "productName": "Sofa Podcasts",
+  "version": "0.1.0",
+  "description": "A 10-foot podcast app for a living-room TV PC, driven by a TV remote",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=23.6"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "start": "node server/main.ts",
+    "test": "vitest run",
+    "typecheck": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "check": "npm run typecheck && npm test && npm run build"
+  },
+  "dependencies": {
+    "nostr-tools": "^2.26.1",
+    "qrcode-generator": "^2.0.4"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tsconfig/svelte": "^5.0.9",
+    "@types/node": "^26.6.11",
+    "jsdom": "^31.0.1",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.7.9",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}

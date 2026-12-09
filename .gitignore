@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+*.log
+# Secrets: API keys, the wallet connection and anything else local. Never commit these.
+.env
+.env.*
+!.env.example
+# Local state written by the server when run from the project folder.
+.data/
+.claude/
