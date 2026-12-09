@@ -1,0 +1,146 @@
+/**
+ * RSS 2.0 podcast feeds, with the iTunes tags and the Podcasting 2.0 namespace
+ * (podcast:guid, podcast:value, podcast:chapters, podcast:transcript, podcast:medium).
+ */
+import type { Episode, Show, TranscriptLink } from '../types.ts';
+import { cleanValueBlock, type ValueBlock } from '../value.ts';
+import { attr, child, children, parseXml, plainText, safeUrl, text } from './xml.ts';
+
+export class FeedError extends Error {}
+
+export const MAX_EPISODES = 300;
+
+/** "1:02:03", "62:03", "3723" or "3723.5" → seconds. */
+export function parseDuration(value: string): number {
+  const v = value.trim();
+  if (!v) return 0;
+  if (/^\d+(\.\d+)?$/.test(v)) return Math.round(Number(v));
+  const parts = v.split(':').map((p) => Number(p));
+  if (parts.length > 3 || parts.some((p) => !Number.isFinite(p) || p < 0)) return 0;
+  return Math.round(parts.reduce((total, p) => total * 60 + p, 0));
+}
+
+function parseValue(el: Element | undefined): ValueBlock | undefined {
+  if (!el) return undefined;
+  const recipients = children(el, 'podcast', 'valueRecipient').map((r) => ({
+    name: attr(r, 'name'),
+    type: attr(r, 'type').toLowerCase(),
+    address: attr(r, 'address'),
+    split: Number(attr(r, 'split')),
+    fee: attr(r, 'fee').toLowerCase() === 'true',
+    customKey: attr(r, 'customKey') || undefined,
+    customValue: attr(r, 'customValue') || undefined,
+  }));
+  return cleanValueBlock({ type: attr(el, 'type'), method: attr(el, 'method'), suggested: attr(el, 'suggested'), recipients }) ?? undefined;
+}
+
+/** The first lightning value block among an element's podcast:value children. */
+function lightningValue(el: Element): ValueBlock | undefined {
+  for (const v of children(el, 'podcast', 'value')) {
+    const block = parseValue(v);
+    if (block) return block;
+  }
+  return undefined;
+}
+
+function image(el: Element, base: string): string {
+  const itunes = attr(child(el, 'itunes', 'image'), 'href');
+  const podcastImage = children(el, 'podcast', 'image').map((i) => attr(i, 'href')).find(Boolean);
+  const rss = text(child(child(el, '', 'image'), '', 'url'));
+  return safeUrl(itunes || rss || podcastImage || '', base);
+}
+
+function linkOf(el: Element, base: string): string {
+  const link = child(el, '', 'link');
+  return safeUrl(text(link) || attr(link, 'href'), base);
+}
+
+function transcripts(el: Element, base: string): TranscriptLink[] {
+  return children(el, 'podcast', 'transcript').flatMap((t) => {
+    const url = safeUrl(attr(t, 'url'), base);
+    if (!url) return [];
+    const out: TranscriptLink = { url, type: attr(t, 'type').toLowerCase() };
+    const language = attr(t, 'language');
+    if (language) out.language = language;
+    return [out];
+  });
+}
+
+function number(value: string): number | undefined {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 0 && n < 100000 ? n : undefined;
+}
+
+const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv)(\?|$)/i;
+
+function parseItem(item: Element, show: Show, base: string): Episode | null {
+  const enclosureEl = child(item, '', 'enclosure');
+  const enclosureUrl = safeUrl(attr(enclosureEl, 'url'), base);
+  if (!enclosureUrl) return null;
+  const type = attr(enclosureEl, 'type').toLowerCase();
+  const guid = text(child(item, '', 'guid')) || enclosureUrl;
+  const title = text(child(item, '', 'title')) || text(child(item, 'itunes', 'title')) || 'Untitled episode';
+  const date = Date.parse(text(child(item, '', 'pubDate')));
+  const notes = text(child(item, 'content', 'encoded')) || text(child(item, '', 'description')) || text(child(item, 'itunes', 'summary'));
+  const episode: Episode = {
+    id: `${show.key}\u0001${guid}`,
+    showKey: show.key,
+    guid,
+    title,
+    description: plainText(notes),
+    pubDate: Number.isFinite(date) ? date : 0,
+    duration: parseDuration(text(child(item, 'itunes', 'duration'))),
+    enclosure: { url: enclosureUrl, type, length: Number(attr(enclosureEl, 'length')) || 0 },
+    image: image(item, base) || show.image,
+    link: linkOf(item, base),
+    transcripts: transcripts(item, base),
+    isVideo: type.startsWith('video/') || (!type && VIDEO_EXT.test(enclosureUrl)),
+  };
+  const chapters = safeUrl(attr(child(item, 'podcast', 'chapters'), 'url'), base);
+  if (chapters) episode.chaptersUrl = chapters;
+  const value = lightningValue(item);
+  if (value) episode.value = value;
+  const season = number(text(child(item, 'itunes', 'season')) || attr(child(item, 'podcast', 'season'), 'number') || text(child(item, 'podcast', 'season')));
+  const ep = number(text(child(item, 'itunes', 'episode')) || text(child(item, 'podcast', 'episode')));
+  if (season !== undefined) episode.season = season;
+  if (ep !== undefined) episode.episode = ep;
+  return episode;
+}
+
+export interface ParsedFeed {
+  show: Show;
+  episodes: Episode[];
+}
+
+/** Parse a feed. `feedUrl` is the address it was subscribed by (the show's key). */
+export function parseFeed(xml: string, feedUrl: string): ParsedFeed {
+  const doc = parseXml(xml);
+  const channel = doc.querySelector('channel') ?? doc.getElementsByTagName('channel')[0];
+  if (!channel) throw new FeedError('That is not a podcast feed');
+  const show: Show = {
+    key: feedUrl,
+    feedUrl,
+    title: text(child(channel, '', 'title')) || 'Untitled podcast',
+    author: text(child(channel, 'itunes', 'author')) || text(child(channel, '', 'managingEditor')) || text(child(child(channel, 'itunes', 'owner'), 'itunes', 'name')),
+    image: image(channel, feedUrl),
+    description: plainText(text(child(channel, '', 'description')) || text(child(channel, 'itunes', 'summary')), 2000),
+    link: linkOf(channel, feedUrl),
+  };
+  const guid = text(child(channel, 'podcast', 'guid'));
+  if (guid) show.podcastGuid = guid;
+  const medium = text(child(channel, 'podcast', 'medium')).toLowerCase();
+  if (medium) show.medium = medium;
+  const value = lightningValue(channel);
+  if (value) show.value = value;
+  const seen = new Set<string>();
+  const episodes = children(channel, '', 'item')
+    .map((item) => parseItem(item, show, feedUrl))
+    .filter((e): e is Episode => {
+      if (!e || seen.has(e.id)) return false;
+      seen.add(e.id);
+      return true;
+    })
+    .sort((a, b) => b.pubDate - a.pubDate)
+    .slice(0, MAX_EPISODES);
+  return { show, episodes };
+}
