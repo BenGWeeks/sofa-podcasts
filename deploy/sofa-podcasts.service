@@ -1,0 +1,21 @@
+# systemd user unit: serves Sofa Podcasts on http://127.0.0.1:5177 for Sofa to open.
+# Install (as the TV user):
+#   mkdir -p ~/.config/systemd/user && cp deploy/sofa-podcasts.service ~/.config/systemd/user/
+#   # edit WorkingDirectory and the node path below if yours differ (`command -v node`)
+#   systemctl --user daemon-reload && systemctl --user enable --now sofa-podcasts
+[Unit]
+Description=Sofa Podcasts (local web app server)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/GitHub/sofa-podcasts
+ExecStart=/usr/bin/node server/main.ts
+Environment=PORT=5177
+Restart=on-failure
+RestartSec=3
+# The server only reads the project folder and writes nothing outside ~/.config/sofa-podcasts.
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

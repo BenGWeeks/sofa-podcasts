@@ -1,0 +1,279 @@
+# Sofa Podcasts
+
+A podcast app for the living-room TV, driven by a TV remote: arrows, OK, Back and the media
+keys. It runs as a small local web app that Sofa Launcher
+opens full screen, next to Netflix, YouTube and the rest.
+
+It speaks the open podcast standards (RSS, OPML, and the Podcasting 2.0 namespace: chapters,
+transcripts and value-for-value), so it works with the same feeds as any other podcast app.
+It is its own app with its own design, and is not affiliated with any other podcast app.
+
+> Working name. Version 0.1: the first working version.
+
+## What it does
+
+- **10-foot interface.** Everything works with arrows, OK and Back. A bright amber focus ring
+  shows where you are, and text is readable from the sofa (sized for 4K, nothing smaller than
+  24 px at 1080p). No hover-only controls. The only typing is search, with an on-screen keyboard
+  (a plugged-in keyboard and paste work too).
+- **Media keys.** Play/pause, next/previous and seek work through the browser's Media Session,
+  which is also how Sofa's "now playing" (and Nod.ie) sees what's playing, over MPRIS.
+- **Discovery.** Search and trending from the [Podcast Index](https://podcastindex.org) API,
+  or Apple's keyless iTunes Search API and charts when no Podcast Index key is set. A feed
+  address typed into Search opens that feed.
+- **Library.** Subscribe and unsubscribe; OPML import; new episodes across your shows; per-show
+  episode lists; played/unplayed; resume where you left off; an Up next queue that plays on by
+  itself. All kept on the TV, in the app's own browser profile (IndexedDB).
+- **Playback.** Audio and video podcasts, speed (0.8× to 2×), back 15 s and forward 30 s,
+  Podcasting 2.0 chapters (with chapter art, and next/previous jump by chapter), and
+  transcripts shown as a big "lyrics" view of the line being spoken. Full-screen Now playing
+  with artwork.
+- **Value for value (Lightning).** Reads `podcast:value` blocks (recipients and splits).
+  Boosts with an optional message, and streaming sats per minute, paid through Nostr Wallet
+  Connect: keysend to node recipients, or LNURL-pay for Lightning-address recipients.
+  Off by default, with a daily budget (see [Payment safety](#payment-safety)).
+- **Nostr.** "Now listening" status (NIP-38), a Share button (kind 1 note with the episode
+  link and time), and boost messages can also go to Nostr. Signing only through a NIP-46 remote
+  signer such as Amber: your key stays on your phone (see [Nostr](#nostr)).
+
+## Quick start (a development PC)
+
+Needs Node.js 23.6 or newer (the small server is TypeScript run directly by Node).
+
+```bash
+npm install
+cp .env.example .env        # optional: add keys (below)
+npm run dev                 # http://127.0.0.1:5173 with the API
+```
+
+`npm run check` runs svelte-check, the tests and a production build.
+
+## Setup
+
+All settings live in `.env` (gitignored; `.env.example` lists them) and on the Settings
+screen. Never commit `.env`.
+
+### Podcast Index key (recommended)
+
+1. Sign up for a free key at <https://api.podcastindex.org/signup>.
+2. Put it in `.env`:
+   ```
+   PODCASTINDEX_API_KEY=your-key
+   PODCASTINDEX_API_SECRET=your-secret
+   ```
+3. Restart the server. Settings → About says "discovery via Podcast Index".
+
+The secret stays on the local server, which signs each request: it is never sent to the page.
+Without a key, search uses Apple's iTunes Search API and trending uses Apple's podcast charts
+for `PODCAST_COUNTRY` (default `gb`).
+
+### A wallet for boosts and streaming sats (optional)
+
+1. In a wallet that offers **Nostr Wallet Connect** (NWC), create a new connection for this app
+   **with its own spending limit** (a budget in the wallet itself is the strongest cap).
+2. Either put the `nostr+walletconnect://…` string in `.env` as `NWC_URL=…`, or choose
+   Settings → Value for value → Wallet → Connect on the TV and paste it (a keyboard plugged into
+   the TV works; the string is shown masked).
+3. Set a daily budget: `DAILY_BUDGET_SATS` in `.env` is the default; the − and + on the Settings
+   screen change it.
+4. Switch **Payments** on in Settings. It asks you to confirm. Nothing is ever paid while it is
+   off, whatever `.env` says.
+5. Streaming sats: on a show's page, choose **Streaming sats: Off** to switch it on for that show
+   (it asks first). The rate per minute is in Settings.
+
+To try the screens without real money, set `NWC_MOCK=true`: a pretend wallet answers
+"paid" to everything and moves nothing. Settings shows "Pretend wallet".
+
+### Nostr pairing (optional)
+
+1. Settings → Nostr → **Pair signer**. A `nostrconnect://` QR code appears.
+2. Scan it with your signer app (for example Amber) and approve. Or choose **Use bunker://**
+   and paste a `bunker://` string from your signer.
+3. Choose **Allow posting**: Nostr posts are public and permanent, so nothing is posted until
+   you allow it (the first Share asks too).
+4. Optionally switch on **Now listening**.
+
+Relays come from `NOSTR_RELAYS` in `.env` (wss:// only).
+
+## Run it on the TV, inside Sofa
+
+Sofa opens web apps in a Chromium app window with a profile of their own, and allows plain
+http only on loopback or the local network. So the app is served on `http://127.0.0.1:5177`
+by its small server, and Sofa opens that address.
+
+1. On the TV PC, clone the project, then build it:
+   ```bash
+   cd ~/GitHub/sofa-podcasts
+   npm ci && npm run build
+   cp .env.example .env   # and fill in what you use
+   ```
+2. Run the server at login as a **systemd user service** (no root needed):
+   ```bash
+   mkdir -p ~/.config/systemd/user
+   cp deploy/sofa-podcasts.service ~/.config/systemd/user/
+   # Check WorkingDirectory and the node path (`command -v node`) in that file.
+   systemctl --user daemon-reload
+   systemctl --user enable --now sofa-podcasts
+   curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5177/   # 200
+   ```
+   It listens on 127.0.0.1 only. Logs: `journalctl --user -u sofa-podcasts`.
+3. Add the app to Sofa's `config.toml` (`~/.config/sofa-launcher/config.toml`):
+   ```toml
+   [[apps]]
+   id = "sofa-podcasts"
+   name = "Sofa Podcasts"
+   type = "web"
+   url = "http://127.0.0.1:5177/"
+   searchUrl = "http://127.0.0.1:5177/?q="
+   remoteNavigation = false
+   ```
+   `remoteNavigation = false`: the app moves focus itself; Sofa's navigation helper isn't
+   needed. `searchUrl` lets Sofa (and a voice assistant) open a search: `/?q=<words>`.
+   `/?feed=<feed address>` opens a show.
+4. Restart Sofa (`sofa-launcher --restart`) and the tile appears. To update later:
+   `git pull && npm ci && npm run build && systemctl --user restart sofa-podcasts`.
+
+How it fits with Sofa, using standard web APIs only:
+
+- **Back**: Sofa sends web apps Alt+Left, which the browser treats as "history back". Every
+  screen and dialog is a history entry, so Back closes the dialog or screen on top. Back from
+  another tab returns to Home; Back on Home puts `[sofa:home]` in the window title for a moment,
+  which Sofa reads as "show the launcher's home screen".
+- **Media keys and now playing**: the Media Session API (play, pause, stop, seek, next,
+  previous, and the episode's title, show and artwork), which the browser publishes over
+  MPRIS. Sofa's "pause when going Home" uses the same.
+- **Your data**: subscriptions, progress, queue, settings, the Nostr pairing and a wallet
+  string entered on screen live in the browser profile Sofa keeps for this app.
+  OPML files to import go in `~/.config/sofa-podcasts/import/`.
+
+## Remote
+
+| Button | Does |
+|---|---|
+| Arrows | Move the focus |
+| OK | Choose. On the progress bar or the transcript: play/pause |
+| Back | Close the dialog or screen on top; from Home, back to Sofa |
+| Left / Right on the progress bar or the transcript | Back 15 s / forward 30 s |
+| Play/pause, Stop | As labelled |
+| Next / Previous | Next/previous chapter; with no chapters, Next plays the next in Up next |
+| Fast-forward / Rewind | Forward 30 s / back 15 s |
+
+## Payment safety
+
+All payments are made in the page, by one module (`src/lib/payments/service.ts`), and every
+rule is enforced there in code, not only in the screens:
+
+- **Off by default.** Payments are off until switched on in Settings, after an on-screen
+  confirmation. `.env` cannot switch them on. Switching off also cancels any boost waiting for
+  confirmation.
+- **Daily budget.** Each payment's total is reserved against today's cap (the TV PC's local
+  day) **before** anything is sent, so two payments can't both slip under it. Money goes back
+  into the budget only when the wallet definitely refused; if a payment timed out (it may still
+  have gone through) it stays counted. Settings can't set a negative or absurd budget.
+- **Every boost is confirmed on screen.** Choosing an amount only *prepares* the boost: the
+  service works out the split and returns a single-use confirmation id, valid for two minutes.
+  The review screen shows exactly who gets what and the budget left; its **Back** button has
+  focus first, so OK alone never sends. Only **Send** with that id pays, once.
+- **Streaming needs an opt-in per show**, confirmed on screen, and the service also refuses to
+  pay for more minutes than have really passed since the last stream payment for that show
+  (at most 10 minutes per payment, sent every five minutes of listening).
+- **Splits** follow the spec (fee recipients first, as a percentage; the rest by share), are
+  rounded down, never exceed the amount, and recipients are checked (66-hex node keys,
+  well-formed Lightning addresses) before anything is paid.
+- **Lightning addresses**: the invoice's amount is decoded and must match exactly.
+- **The wallet can do four things**: `pay_keysend`, `pay_invoice`, `get_info`, `get_balance`.
+  Any other NWC method is refused before a key is touched. A request that may have reached the
+  wallet is never retried on another relay.
+- **The connection string** comes only from `.env` (`NWC_URL`, handed to this app's own page
+  by the local server and held in memory) or from the Settings screen (kept in the app's
+  browser profile). It is never logged (the server redacts wallet strings, keys and secrets in
+  every log line), never put in a URL, and shown only masked. Errors never echo it.
+- **Tests use a mock wallet only**: nothing in the test suite can reach a wallet or a relay.
+
+## Nostr
+
+The Nostr code is its own framework-free module (`src/lib/nostr/`), written to be reused by a
+music player.
+
+- **Signing: NIP-46 remote signer only.** Pair by showing a `nostrconnect://` QR code
+  (`startPairing`) or by pasting a `bunker://` string (`connectBunker`). The app keeps only its
+  own throwaway client key and the bunker's address. Anything that looks like a private key
+  (`nsec1…`, 64-hex) is refused with a warning. It asks the signer only for
+  `get_public_key`, `sign_event:1` and `sign_event:30315`.
+- **Nothing is posted until you allow it** (`NostrClient.publish` checks this every time), and
+  unpairing forgets that approval. It also checks that the signer signed as the paired account.
+- **Now listening (NIP-38)**: kind 30315 with `d` = `"music"`, an `r` tag linking to the
+  episode, and a NIP-40 `expiration`. Why `music` and not `general`: NIP-38 defines `general` as
+  the status a person sets by hand ("Working", "Hiking"), so writing to it would overwrite
+  theirs; `music` is defined as "what you are currently listening to", set live by a player and
+  expiring when playback stops, and clients already show it as "listening to". (NIP-38 allows
+  other `d` values such as `podcast`, but no client would show them.) The status is posted when
+  an episode starts or resumes, refreshed before it expires, never claims more than 30 minutes
+  ahead (so a crashed player's status soon disappears), cleared with an empty status on stop,
+  and after two minutes paused.
+- **Share**: a kind 1 note, "Listening to “Episode” from Show (at 12:34)", with the episode link
+  and NIP-73 `i`/`k` tags (`podcast:item:guid`, `podcast:guid`). It shows you the note first.
+- **Boosts to Nostr**: on the boost screen, "Also post on Nostr" (after posting is allowed).
+- Tests use a mock publisher and fake signers: they never reach a relay.
+
+## The local server
+
+`server/` is a small Node server with no dependencies of its own. It serves `dist/` and an
+API for the page, on 127.0.0.1 only:
+
+- `/api/search`, `/api/trending`: Podcast Index (signed here) or iTunes.
+- `/api/fetch?url=`: feeds, chapters, transcripts, OPML and Lightning-address lookups, which
+  most podcast hosts don't allow a web page to fetch directly (no CORS). It refuses anything that
+  resolves to this machine or the home network (loopback, private, link-local and similar
+  addresses, `.local` names), re-checks every redirect, and has size and time limits. Text is
+  passed back as text, never as HTML.
+- `/api/opml/local`: OPML files in `~/.config/sofa-podcasts/import/`.
+- `/api/wallet/env`: `NWC_URL` from `.env`, for the app's own page.
+
+Every API call must name this server in its Host header, come from its own origin, and carry
+an `x-sofa-podcasts` header, so other websites open in a browser can't use it. Only GET is
+accepted. Pages get a strict Content-Security-Policy.
+
+## Project layout
+
+```
+server/            local server: static files, discovery, guarded fetch, .env, redacting log
+shared/api.ts      types shared by server and page
+src/lib/feed/      RSS + Podcasting 2.0 parsing, OPML, chapters, transcripts
+src/lib/library/   subscriptions, progress, new episodes, Up next (pure rules + store)
+src/lib/payments/  value-for-value: splits, budget, NWC wallet, LNURL, payment service
+src/lib/nostr/     NIP-46 signer, NIP-38 status, kind 1 notes, posting rules (reusable)
+src/lib/nav/       remote focus (spatial) and history-backed screens and dialogs
+src/lib/player/    playback, Media Session, chapters and transcript state
+src/ui/            Svelte screens, dialogs and parts
+tests/             Vitest
+deploy/            systemd user unit for the TV
+```
+
+## Done, and not yet
+
+Done in 0.1: everything in [What it does](#what-it-does), with tests for feeds, library rules,
+splits and payment safety, NWC, Nostr events and posting rules, the server's guards and
+discovery, and remote focus.
+
+Not yet:
+
+- Not yet tried on the TV with a real remote, a real wallet or a real signer. The UI has been
+  type-checked and built, not driven on screen.
+- Voice search (Sofa's voice assistant can already open `/?q=`).
+- `podcast:valueTimeSplit` (value splits that change during an episode, such as for music in
+  a show), `podcast:liveItem`, `podcast:alternateEnclosure`, `podcast:remoteItem` and
+  Podcasting 2.0 "funding" links.
+- Downloads for offline listening; a sleep timer; per-show speed; skip-silence.
+- Progress for shows you aren't subscribed to is kept, but their episodes aren't, so they drop
+  out of "Continue listening" after a restart.
+- OPML export (the code exists, `toOpml`, but no button yet).
+- Nostr: showing other people's boosts and comments; zaps (NIP-57) instead of keysend.
+- A balance display for the wallet (`get_balance` is allowed but not shown).
+- The guarded fetcher checks DNS before fetching, but the fetch resolves the name again: a
+  host that changes its DNS answer in between could slip through. Low risk on loopback, but worth
+  pinning the address in a later version.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
