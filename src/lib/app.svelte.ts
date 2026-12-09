@@ -1,0 +1,200 @@
+/**
+ * The app's services, wired together once: library, player, router, payments, Nostr.
+ * Components import `app` and read its reactive state.
+ */
+import type { ServerConfig } from '../../shared/api.ts';
+import { api } from './api.ts';
+import { idbKV } from './kv.ts';
+import { Library } from './library/library.svelte.ts';
+import { Router } from './nav/router.svelte.ts';
+import { NostrClient, RelayPublisher, StatusController, localNostrStorage, shareNote, boostNote, type SharedItem } from './nostr/index.ts';
+import { PaymentService } from './payments/service.ts';
+import { storageStateStore } from './payments/state.ts';
+import type { BoostRequest, PaymentMeta, PaymentResult, PreparedPayment, WalletStatus } from './payments/types.ts';
+import { WalletSource } from './payments/wallet-source.ts';
+import { Player } from './player/player.svelte.ts';
+import type { Episode, Show } from './types.ts';
+import { effectiveValue } from './value.ts';
+
+declare const __APP_VERSION__: string;
+export const VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev';
+
+export interface Toast {
+  id: number;
+  text: string;
+  tone: 'info' | 'ok' | 'error';
+}
+
+/** Streaming sats are sent in batches: every five minutes of listening, and when playback stops. */
+export const STREAM_BATCH_SECONDS = 300;
+
+const DEFAULT_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net'];
+
+class App {
+  config = $state<ServerConfig>({ discovery: 'itunes', nostrRelays: DEFAULT_RELAYS, envWallet: false, mockWallet: false, defaultDailyBudgetSats: 1000, version: VERSION });
+  toasts = $state<Toast[]>([]);
+  wallet = $state<WalletStatus>({ configured: false, source: null, walletLabel: null, enabled: false, mock: false, dailyBudgetSats: 1000, spentTodaySats: 0, satsPerMinute: 10, streamingShows: [] });
+  nostrPaired = $state(false);
+  nostrApproved = $state(false);
+  nostrShareStatus = $state(false);
+  nostrPubkey = $state<string | null>(null);
+  /** The video layer is showing (now-playing screen with a video episode). */
+  serverOk = $state(true);
+
+  router = new Router();
+  library = new Library(idbKV());
+  walletSource = new WalletSource(storageStateStore(localStorage));
+  payments: PaymentService;
+  nostr: NostrClient;
+  status: StatusController;
+  player: Player;
+
+  #toastId = 0;
+  /** Seconds listened per show since the last stream payment. */
+  #streamSeconds = new Map<string, number>();
+  #lastTickAt = 0;
+
+  constructor() {
+    this.payments = new PaymentService({
+      state: storageStateStore(localStorage),
+      wallet: this.walletSource.current,
+      defaultDailyBudget: 1000,
+      getJson: (url) => api.fetchJson(url),
+      appVersion: VERSION,
+    });
+    this.nostr = new NostrClient(localNostrStorage(localStorage), new RelayPublisher(), () => this.config.nostrRelays);
+    this.status = new StatusController({
+      enabled: () => this.nostr.statusAllowed,
+      publish: async (event) => { await this.nostr.publish(event); },
+      onError: () => { /* a missed status is not worth a toast */ },
+    });
+    this.player = new Player(this.library, {
+      tick: (p) => this.#onTick(p),
+      paused: (p) => { this.#flushStream(p.episode, p.show); this.status.paused(); },
+      stopped: (_p, episode, show) => { this.#flushStream(episode, show); void this.status.stopped(); },
+    });
+    this.#syncNostr();
+  }
+
+  async start(): Promise<void> {
+    this.router.start();
+    try {
+      this.config = await api.config();
+      // Rebuild with the .env budget default now that we know it.
+      this.payments = new PaymentService({
+        state: storageStateStore(localStorage),
+        wallet: this.walletSource.current,
+        defaultDailyBudget: this.config.defaultDailyBudgetSats,
+        getJson: (url) => api.fetchJson(url),
+        appVersion: VERSION,
+      });
+      this.walletSource.useMock(this.config.mockWallet);
+      if (this.config.envWallet) this.walletSource.setEnvConnection(await api.envWallet());
+    } catch {
+      this.serverOk = false;
+    }
+    this.refreshWallet();
+    await this.library.load();
+    if (Object.keys(this.library.shows).length) void this.library.refreshAll();
+    setInterval(() => void this.library.refreshAll(), 30 * 60_000);
+    addEventListener('pagehide', () => void this.status.stopped());
+  }
+
+  toast(text: string, tone: Toast['tone'] = 'info'): void {
+    const id = ++this.#toastId;
+    this.toasts = [...this.toasts, { id, text, tone }].slice(-3);
+    setTimeout(() => { this.toasts = this.toasts.filter((t) => t.id !== id); }, tone === 'error' ? 7000 : 4500);
+  }
+
+  refreshWallet(): void {
+    this.wallet = this.payments.status();
+  }
+
+  // --- value for value ---
+
+  meta(episode: Episode, show: Show | undefined): PaymentMeta {
+    const meta: PaymentMeta = { podcast: show?.title ?? '', episode: episode.title, feedUrl: show?.feedUrl ?? episode.showKey };
+    if (show?.podcastGuid) meta.podcastGuid = show.podcastGuid;
+    meta.episodeGuid = episode.guid;
+    if (this.player.episode?.id === episode.id) {
+      meta.timestampSeconds = Math.floor(this.player.position);
+      meta.speed = this.player.rate;
+    }
+    return meta;
+  }
+
+  prepareBoost(req: BoostRequest): PreparedPayment {
+    return this.payments.prepareBoost(req);
+  }
+
+  async confirmBoost(confirmId: string): Promise<PaymentResult> {
+    try { return await this.payments.confirm(confirmId); } finally { this.refreshWallet(); }
+  }
+
+  #onTick(p: Player): void {
+    const now = Date.now();
+    const elapsed = this.#lastTickAt ? Math.min(15, (now - this.#lastTickAt) / 1000) : 5;
+    this.#lastTickAt = now;
+    const episode = p.episode, show = p.show;
+    if (!episode) return;
+    // Now listening (posts only if sharing is on; the controller avoids repeats).
+    void this.status.playing({
+      title: episode.title,
+      by: show?.title ?? '',
+      link: episode.link || show?.link || episode.enclosure.url,
+      remainingSeconds: (Math.max(0, (p.duration || episode.duration) - p.position)) / (p.rate || 1),
+    });
+    // Streaming sats.
+    if (!this.#streamable(episode, show)) return;
+    const total = (this.#streamSeconds.get(episode.showKey) ?? 0) + elapsed;
+    this.#streamSeconds.set(episode.showKey, total);
+    if (total >= STREAM_BATCH_SECONDS) this.#flushStream(episode, show);
+  }
+
+  #streamable(episode: Episode | null, show: Show | undefined): boolean {
+    return !!episode && this.wallet.enabled && this.wallet.streamingShows.includes(episode.showKey) && !!effectiveValue(show?.value, episode.value);
+  }
+
+  #flushStream(episode: Episode | null, show: Show | undefined): void {
+    this.#lastTickAt = 0;
+    if (!episode || !this.#streamable(episode, show)) return;
+    const seconds = this.#streamSeconds.get(episode.showKey) ?? 0;
+    if (seconds < 60) return;
+    this.#streamSeconds.set(episode.showKey, 0);
+    const value = effectiveValue(show?.value, episode.value)!;
+    this.payments.stream({ showKey: episode.showKey, minutes: seconds / 60, value, meta: this.meta(episode, show) })
+      .then((r) => { if (r.paidSats) this.toast(`Streamed ${r.paidSats} sats to ${show?.title ?? 'this show'}`, 'ok'); })
+      .catch((e) => this.toast((e as Error).message, 'error'))
+      .finally(() => this.refreshWallet());
+  }
+
+  // --- Nostr ---
+
+  #syncNostr(): void {
+    this.nostrPaired = this.nostr.paired;
+    this.nostrApproved = this.nostr.approved;
+    this.nostrShareStatus = this.nostr.settings.shareStatus;
+    this.nostrPubkey = this.nostr.session?.userPubkey ?? null;
+  }
+
+  nostrChanged(): void {
+    this.#syncNostr();
+  }
+
+  sharedItem(episode: Episode, show: Show | undefined, withTime: boolean): SharedItem {
+    const item: SharedItem = { title: episode.title, by: show?.title ?? '', link: episode.link || show?.link || undefined, itemGuid: episode.guid };
+    if (show?.podcastGuid) item.showGuid = show.podcastGuid;
+    if (withTime && this.player.episode?.id === episode.id) item.position = this.player.position;
+    return item;
+  }
+
+  shareTemplate(episode: Episode, show: Show | undefined) {
+    return shareNote(this.sharedItem(episode, show, true), Math.floor(Date.now() / 1000));
+  }
+
+  boostTemplate(episode: Episode, show: Show | undefined, sats: number, message: string) {
+    return boostNote(this.sharedItem(episode, show, false), sats, message, Math.floor(Date.now() / 1000));
+  }
+}
+
+export const app = new App();

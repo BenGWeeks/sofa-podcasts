@@ -1,0 +1,322 @@
+/**
+ * Playback: one media element for the whole app (a <video>, which plays audio too), chapters
+ * and transcripts for the current episode, and the Media Session API. Media Session is what
+ * makes the TV's media keys work and what Sofa's "now playing" reads, through the browser's
+ * MPRIS: standard web APIs only.
+ */
+import { api } from '../api.ts';
+import { chapterAt, parseChapters, tocChapters } from '../feed/chapters.ts';
+import { cueAt, parseTranscript, pickTranscript } from '../feed/transcript.ts';
+import { resumePosition } from '../library/core.ts';
+import type { Library } from '../library/library.svelte.ts';
+import type { Chapter, Cue, Episode, Show } from '../types.ts';
+
+export const SPEEDS = [0.8, 1, 1.2, 1.5, 1.75, 2];
+export const SKIP_BACK = 15;
+export const SKIP_FORWARD = 30;
+
+export interface PlayerEvents {
+  /** Every few seconds while playing. */
+  tick?: (p: Player) => void;
+  paused?: (p: Player) => void;
+  /** Stopped, finished, or switched to another episode. */
+  stopped?: (p: Player, episode: Episode, show: Show | undefined) => void;
+}
+
+export class Player {
+  episode = $state<Episode | null>(null);
+  show = $state<Show | undefined>(undefined);
+  playing = $state(false);
+  buffering = $state(false);
+  position = $state(0);
+  duration = $state(0);
+  rate = $state(1);
+  error = $state('');
+  chapters = $state<Chapter[]>([]);
+  cues = $state<Cue[]>([]);
+  transcript = $state<'none' | 'loading' | 'ready' | 'error'>('none');
+
+  chapterIndex = $derived(chapterAt(this.chapters, this.position));
+  chapter = $derived(this.chapterIndex >= 0 ? this.chapters[this.chapterIndex] : undefined);
+  /** Chapter art if the chapter has some, else the episode's. */
+  artwork = $derived(this.chapter?.img || this.episode?.image || this.show?.image || '');
+  cueIndex = $derived(cueAt(this.cues, this.position));
+
+  #el: HTMLMediaElement | null = null;
+  #library: Library;
+  #events: PlayerEvents;
+  #lastSave = 0;
+  #lastTick = 0;
+  #lastToggle = 0;
+  #loadId = 0;
+
+  constructor(library: Library, events: PlayerEvents = {}) {
+    this.#library = library;
+    this.#events = events;
+  }
+
+  attach(el: HTMLMediaElement): void {
+    this.#el = el;
+    el.preload = 'auto';
+    el.addEventListener('timeupdate', () => this.#onTime());
+    el.addEventListener('durationchange', () => { if (Number.isFinite(el.duration)) this.duration = el.duration; });
+    el.addEventListener('play', () => { this.playing = true; this.#setSessionState(); });
+    el.addEventListener('playing', () => { this.buffering = false; this.error = ''; });
+    el.addEventListener('waiting', () => { this.buffering = true; });
+    el.addEventListener('pause', () => {
+      this.playing = false;
+      this.#save(true);
+      this.#setSessionState();
+      this.#events.paused?.(this);
+    });
+    el.addEventListener('ratechange', () => { this.rate = el.playbackRate; this.#positionState(); });
+    el.addEventListener('ended', () => void this.#onEnded());
+    el.addEventListener('error', () => {
+      this.buffering = false;
+      this.playing = false;
+      this.error = 'This episode could not be played. The podcast host may be down.';
+    });
+    this.#mediaSession();
+  }
+
+  get element(): HTMLMediaElement | null {
+    return this.#el;
+  }
+
+  /** Start an episode, from where it was left unless `from` says otherwise. */
+  async play(episode: Episode, show?: Show, from?: number): Promise<void> {
+    const el = this.#el;
+    if (!el) return;
+    if (this.episode?.id === episode.id) {
+      if (from !== undefined) this.seekTo(from);
+      await this.resume();
+      return;
+    }
+    if (this.episode) this.#finishCurrent();
+    const id = ++this.#loadId;
+    this.episode = episode;
+    this.show = show ?? this.#library.show(episode.showKey);
+    this.error = '';
+    this.chapters = [];
+    this.cues = [];
+    this.transcript = 'none';
+    this.duration = episode.duration;
+    const start = from ?? resumePosition(this.#library.progress[episode.id]);
+    this.position = start;
+    el.src = episode.enclosure.url;
+    el.playbackRate = this.rate;
+    el.defaultPlaybackRate = this.rate;
+    const seek = () => { if (start > 0) el.currentTime = start; };
+    if (el.readyState >= 1) seek(); else el.addEventListener('loadedmetadata', seek, { once: true });
+    this.#metadata();
+    this.buffering = true;
+    try { await el.play(); } catch (e) {
+      if ((e as Error).name !== 'AbortError') this.error = 'Playback did not start. Press OK on Play to try again.';
+      this.buffering = false;
+    }
+    void this.#loadExtras(episode, id);
+  }
+
+  async #loadExtras(episode: Episode, id: number): Promise<void> {
+    if (episode.chaptersUrl) {
+      try {
+        const chapters = parseChapters(await api.fetchJson(episode.chaptersUrl), episode.chaptersUrl);
+        if (id === this.#loadId) this.chapters = chapters;
+      } catch { /* no chapters: fine */ }
+    }
+    const link = pickTranscript(episode.transcripts, navigator.language);
+    if (!link) return;
+    if (id === this.#loadId) this.transcript = 'loading';
+    try {
+      const cues = parseTranscript(await api.fetchText(link.url), link.type);
+      if (id !== this.#loadId) return;
+      this.cues = cues;
+      this.transcript = cues.length ? 'ready' : 'error';
+    } catch {
+      if (id === this.#loadId) this.transcript = 'error';
+    }
+  }
+
+  async resume(): Promise<void> {
+    try { await this.#el?.play(); } catch { /* reported by the error event */ }
+  }
+
+  pause(): void {
+    this.#el?.pause();
+  }
+
+  /** Play/pause, ignoring a second press within 300 ms (a media key can arrive twice). */
+  toggle(): void {
+    const now = Date.now();
+    if (now - this.#lastToggle < 300) return;
+    this.#lastToggle = now;
+    if (!this.episode) return;
+    if (this.#el?.paused) void this.resume(); else this.pause();
+  }
+
+  seekTo(seconds: number): void {
+    const el = this.#el;
+    if (!el) return;
+    const max = Number.isFinite(el.duration) ? el.duration - 1 : this.duration || Infinity;
+    el.currentTime = Math.max(0, Math.min(seconds, max));
+    this.position = el.currentTime;
+    this.#positionState();
+  }
+
+  skip(delta: number): void {
+    this.seekTo((this.#el?.currentTime ?? this.position) + delta);
+  }
+
+  setRate(rate: number): void {
+    if (!this.#el) return;
+    this.#el.playbackRate = rate;
+    this.#el.defaultPlaybackRate = rate;
+    this.rate = rate;
+  }
+
+  cycleRate(): void {
+    const i = SPEEDS.indexOf(this.rate);
+    this.setRate(SPEEDS[(i + 1) % SPEEDS.length]!);
+  }
+
+  /** Next: the next chapter when there are chapters, otherwise the next episode in Up next. */
+  async next(): Promise<void> {
+    const toc = tocChapters(this.chapters);
+    const upcoming = toc.find(({ chapter }) => chapter.startTime > this.position + 1);
+    if (upcoming) return this.seekTo(upcoming.chapter.startTime);
+    await this.playNextInQueue();
+  }
+
+  /** Previous: back to the start of this chapter, or the one before if we are just past its start. */
+  previous(): void {
+    const toc = tocChapters(this.chapters).map(({ chapter }) => chapter);
+    const started = toc.filter((c) => c.startTime <= this.position);
+    const current = started.at(-1);
+    if (current && this.position - current.startTime > 5) return this.seekTo(current.startTime);
+    const before = started.at(-2);
+    this.seekTo(before ? before.startTime : 0);
+  }
+
+  async playNextInQueue(): Promise<boolean> {
+    const next = this.#library.queue.find((e) => e.id !== this.episode?.id);
+    if (!next) return false;
+    this.#library.removeFromQueue(next.id);
+    await this.play(next);
+    return true;
+  }
+
+  /** Stop and unload. */
+  stop(): void {
+    if (!this.episode) return;
+    this.#finishCurrent();
+    this.#unload();
+  }
+
+  #unload(): void {
+    const el = this.#el;
+    if (el) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    }
+    this.episode = null;
+    this.show = undefined;
+    this.playing = false;
+    this.chapters = [];
+    this.cues = [];
+    if ('mediaSession' in navigator) {
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = 'none';
+    }
+  }
+
+  #finishCurrent(): void {
+    const episode = this.episode;
+    if (!episode) return;
+    this.#save(true);
+    this.#events.stopped?.(this, episode, this.show);
+  }
+
+  async #onEnded(): Promise<void> {
+    const episode = this.episode;
+    if (!episode) return;
+    this.#library.markPlayed(episode, true);
+    this.#events.stopped?.(this, episode, this.show);
+    this.episode = null;
+    if (!(await this.playNextInQueue())) this.#unload();
+  }
+
+  #onTime(): void {
+    const el = this.#el;
+    if (!el || !this.episode) return;
+    this.position = el.currentTime;
+    this.#save(false);
+    const now = Date.now();
+    if (now - this.#lastTick >= 5000 && !el.paused) {
+      this.#lastTick = now;
+      this.#positionState();
+      this.#events.tick?.(this);
+    }
+  }
+
+  #save(force: boolean): void {
+    const now = Date.now();
+    if (!this.episode || (!force && now - this.#lastSave < 5000)) return;
+    this.#lastSave = now;
+    const el = this.#el;
+    const duration = el && Number.isFinite(el.duration) ? el.duration : this.duration;
+    this.#library.updateProgress(this.episode, el?.currentTime ?? this.position, duration);
+  }
+
+  #metadata(): void {
+    if (!('mediaSession' in navigator) || !this.episode) return;
+    const art = this.episode.image || this.show?.image;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: this.episode.title,
+      artist: this.show?.author || this.show?.title || '',
+      album: this.show?.title ?? '',
+      artwork: art ? [{ src: art, sizes: '512x512' }] : [],
+    });
+  }
+
+  #setSessionState(): void {
+    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = this.episode ? (this.playing ? 'playing' : 'paused') : 'none';
+  }
+
+  #positionState(): void {
+    const el = this.#el;
+    if (!('mediaSession' in navigator) || !el || !Number.isFinite(el.duration) || el.duration <= 0) return;
+    try {
+      navigator.mediaSession.setPositionState({ duration: el.duration, position: Math.min(el.currentTime, el.duration), playbackRate: el.playbackRate || 1 });
+    } catch { /* older browsers */ }
+  }
+
+  #mediaSession(): void {
+    if (!('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    const set = (action: MediaSessionAction, handler: MediaSessionActionHandler) => { try { ms.setActionHandler(action, handler); } catch { /* unsupported action */ } };
+    set('play', () => void this.resume());
+    set('pause', () => this.pause());
+    set('stop', () => this.stop());
+    set('seekbackward', (d) => this.skip(-(d.seekOffset ?? SKIP_BACK)));
+    set('seekforward', (d) => this.skip(d.seekOffset ?? SKIP_FORWARD));
+    set('seekto', (d) => { if (typeof d.seekTime === 'number') this.seekTo(d.seekTime); });
+    set('previoustrack', () => this.previous());
+    set('nexttrack', () => void this.next());
+  }
+
+  /** Keyboard media keys (when the browser passes them to the page rather than Media Session). */
+  handleMediaKey(key: string): boolean {
+    switch (key) {
+      case 'MediaPlayPause': this.toggle(); return true;
+      case 'MediaPlay': void this.resume(); return true;
+      case 'MediaPause': this.pause(); return true;
+      case 'MediaStop': this.stop(); return true;
+      case 'MediaTrackNext': void this.next(); return true;
+      case 'MediaTrackPrevious': this.previous(); return true;
+      case 'MediaFastForward': this.skip(SKIP_FORWARD); return true;
+      case 'MediaRewind': this.skip(-SKIP_BACK); return true;
+      default: return false;
+    }
+  }
+}
