@@ -1,0 +1,28 @@
+/** Calls to the app's small local server (server/api.ts). */
+import { CLIENT_HEADER, type PodcastSummary, type ServerConfig } from '../../shared/api.ts';
+
+export class ApiError extends Error {}
+
+async function get(path: string): Promise<Response> {
+  let res: Response;
+  try { res = await fetch(path, { headers: { [CLIENT_HEADER]: '1' } }); } catch { throw new ApiError('The app’s server is not running'); }
+  if (!res.ok) {
+    let message = `Request failed (${res.status})`;
+    try { message = ((await res.json()) as { error?: string }).error ?? message; } catch { /* not JSON */ }
+    throw new ApiError(message);
+  }
+  return res;
+}
+
+export const api = {
+  config: async (): Promise<ServerConfig> => (await get('/api/config')).json(),
+  search: async (q: string): Promise<PodcastSummary[]> => ((await (await get(`/api/search?q=${encodeURIComponent(q)}`)).json()) as { results: PodcastSummary[] }).results,
+  trending: async (): Promise<PodcastSummary[]> => ((await (await get('/api/trending')).json()) as { results: PodcastSummary[] }).results,
+  /** Anything public on the internet, through the server (podcast hosts rarely allow CORS). */
+  fetchText: async (url: string): Promise<string> => (await get(`/api/fetch?url=${encodeURIComponent(url)}`)).text(),
+  fetchJson: async (url: string): Promise<unknown> => JSON.parse(await (await get(`/api/fetch?url=${encodeURIComponent(url)}`)).text()),
+  opmlFiles: async (): Promise<{ folder: string; files: string[] }> => (await get('/api/opml/local')).json(),
+  opmlFile: async (name: string): Promise<string> => (await get(`/api/opml/local?name=${encodeURIComponent(name)}`)).text(),
+  /** NWC_URL from .env, if set. Held in memory by payments/wallet-source.ts; never logged. */
+  envWallet: async (): Promise<string | null> => ((await (await get('/api/wallet/env')).json()) as { url: string | null }).url,
+};
