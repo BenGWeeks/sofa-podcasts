@@ -92,7 +92,8 @@ export class Router {
     const extra = this.stack.length - 1 + this.dialogs.length;
     this.dialogs = [];
     this.stack = [{ screen }];
-    this.restoreKey = null;
+    // Chosen from the tab bar: focus stays on that tab.
+    this.restoreKey = `tab-${screen.name}`;
     // Drop the history entries of the screens we just closed.
     if (extra > 0) {
       this.#skipPops += 1;
