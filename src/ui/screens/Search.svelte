@@ -1,0 +1,65 @@
+<script lang="ts">
+  import type { PodcastSummary } from '../../../shared/api.ts';
+  import { api } from '../../lib/api.ts';
+  import { openShow } from '../actions.ts';
+  import Grid from '../parts/Grid.svelte';
+  import Keyboard from '../parts/Keyboard.svelte';
+  import Tile from '../parts/Tile.svelte';
+
+  import { untrack } from 'svelte';
+  let { query = '' }: { query?: string } = $props();
+  // The screen is rebuilt for each new deep link, so the first query is all it needs.
+  const initial = untrack(() => query);
+  let text = $state(initial);
+  let results = $state<PodcastSummary[]>([]);
+  let phase = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  let searched = $state('');
+  let error = $state('');
+
+  async function run(q: string) {
+    const term = q.trim();
+    if (!term) return;
+    searched = term;
+    phase = 'loading';
+    try {
+      // A pasted feed address opens that feed directly.
+      if (/^https?:\/\//i.test(term)) { openShow(term); phase = 'idle'; return; }
+      results = await api.search(term);
+      phase = 'ready';
+    } catch (e) {
+      error = (e as Error).message;
+      phase = 'error';
+    }
+  }
+  // A deep link (/?q=…) searches straight away.
+  if (initial) void run(initial);
+</script>
+
+<section class="search">
+  <div class="kb">
+    <h1>Search</h1>
+    <Keyboard bind:value={text} submitLabel="Search" onsubmit={run} keyPrefix="search" />
+  </div>
+  <div class="results">
+    {#if phase === 'loading'}
+      <p class="muted">Searching for “{searched}”…</p>
+    {:else if phase === 'error'}
+      <p class="muted">Search failed: {error}</p>
+    {:else if phase === 'ready'}
+      <h2>{results.length ? `Shows for “${searched}”` : `Nothing found for “${searched}”`}</h2>
+      <Grid columns={3}>
+        {#each results as r (r.feedUrl)}
+          <Tile key="res-{r.feedUrl}" title={r.title} subtitle={r.author} image={r.image} onclick={() => openShow(r.feedUrl, r.title, r.image)} />
+        {/each}
+      </Grid>
+    {:else}
+      <p class="muted">Type a show, a host or a topic, then choose Search. You can also type or paste a feed address.</p>
+    {/if}
+  </div>
+</section>
+
+<style>
+  .search { display: grid; grid-template-columns: 44rem 1fr; gap: 4rem; align-items: start; }
+  .kb { display: grid; gap: 2rem; position: sticky; top: 0; }
+  .results { display: grid; gap: 1.6rem; padding-top: 6rem; }
+</style>

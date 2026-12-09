@@ -1,0 +1,81 @@
+/*
+ * Sofa Podcasts: "late-night radio". Warm ink background, an amber on-air lamp for focus and
+ * action, coral for value-for-value, editorial serif headings. Sized for a TV across the room:
+ * 1rem = 1% of the screen width, and nothing smaller than --text-min (24 px at 1080p).
+ */
+:root {
+  color-scheme: dark;
+  font-size: 1vw;
+  --text-min: 1.25rem;
+  --bg: #100c14;
+  --surface: #1c1525;
+  --surface-2: #2a2136;
+  --line: #3d3150;
+  --fg: #f6efe4;
+  --muted: #b8aec4;
+  --accent: #ffb547;
+  --accent-deep: #ff8a3d;
+  --accent-ink: #221303;
+  --coral: #ff7a66;
+  --ok: #7ad9a6;
+  --danger: #ff6b6b;
+  --glow: 0 0 2.4rem rgba(255, 181, 71, 0.38);
+  --serif: 'Fraunces', 'Noto Serif Display', 'Noto Serif', 'DejaVu Serif', Georgia, serif;
+  --sans: 'Inter', 'Noto Sans', 'DejaVu Sans', system-ui, sans-serif;
+  --radius: 1.1rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%; overflow: hidden;
+  background:
+    radial-gradient(70% 55% at 92% -8%, rgba(255, 181, 71, 0.13), transparent 62%),
+    radial-gradient(60% 50% at -8% 108%, rgba(255, 122, 102, 0.09), transparent 60%),
+    var(--bg);
+  color: var(--fg);
+  font-family: var(--sans);
+  font-size: 1.6rem;
+  line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: none;
+}
+#app { height: 100%; }
+h1, h2, h3 { font-family: var(--serif); font-weight: 600; letter-spacing: -0.01em; margin: 0; }
+h1 { font-size: 3.4rem; line-height: 1.08; }
+h2 { font-size: 2.3rem; }
+h3 { font-size: 1.9rem; }
+p { margin: 0; }
+.muted { color: var(--muted); }
+.small { font-size: var(--text-min); }
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: none; text-align: inherit; }
+
+/* Anything the remote can land on. */
+[data-focusable] { outline: none; scroll-margin: 3rem 4rem; transition: transform 150ms ease, background-color 150ms ease, box-shadow 150ms ease; }
+[data-focusable]:focus { outline: 0.3rem solid var(--accent); outline-offset: 0.35rem; box-shadow: var(--glow); }
+
+.btn {
+  display: inline-flex; align-items: center; gap: 0.8rem;
+  min-height: 4.4rem; padding: 0.8rem 2rem; border-radius: 999px;
+  background: var(--surface-2); color: var(--fg); font-size: 1.6rem; font-weight: 600; white-space: nowrap;
+}
+.btn:focus { background: var(--accent); color: var(--accent-ink); transform: scale(1.04); }
+.btn.primary { background: var(--fg); color: var(--bg); }
+.btn.primary:focus { background: var(--accent); color: var(--accent-ink); }
+.btn.danger:focus { background: var(--coral); color: #2a0b06; outline-color: var(--coral); box-shadow: 0 0 2.4rem rgba(255, 122, 102, 0.45); }
+.btn.on { box-shadow: inset 0 0 0 0.2rem var(--accent); }
+.btn .icon { width: 2rem; height: 2rem; flex: none; }
+
+.row { display: flex; gap: 1.4rem; align-items: center; flex-wrap: wrap; }
+.section { margin-top: 3rem; }
+.section > h2 { margin-bottom: 1.4rem; }
+.empty { padding: 4rem; border-radius: var(--radius); background: var(--surface); display: grid; gap: 1.6rem; justify-items: start; }
+.empty h2 { font-size: 2.6rem; }
+.pill { display: inline-block; padding: 0.15rem 0.9rem; border-radius: 999px; background: var(--surface-2); font-size: var(--text-min); }
+.pill.v4v { background: rgba(255, 122, 102, 0.16); color: var(--coral); }
+.progress { height: 0.45rem; border-radius: 1rem; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
+.progress > i { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.clamp2 { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.clamp3 { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

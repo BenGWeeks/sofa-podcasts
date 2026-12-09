@@ -1,0 +1,90 @@
+<script lang="ts">
+  /**
+   * On-screen keyboard for the remote: arrows and OK. A real keyboard works too (typing, Delete,
+   * paste), for long strings such as a wallet connection. With `secret`, the text is shown
+   * masked and is never logged.
+   */
+  let {
+    value = $bindable(''),
+    submitLabel = 'Done',
+    secret = false,
+    onsubmit,
+    keyPrefix = 'kb',
+  }: { value?: string; submitLabel?: string; secret?: boolean; onsubmit: (value: string) => void; keyPrefix?: string } = $props();
+
+  let page = $state<'abc' | 'sym'>('abc');
+  let shift = $state(false);
+
+  const letters = ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm-.'];
+  const symbols = ['1234567890', '@:/?=&+_#%', '!\'"()*~,;$', '<>[]{}|\\^`'];
+  const rows = $derived((page === 'abc' ? letters : symbols).map((r) => [...r].map((c) => (shift && page === 'abc' ? c.toUpperCase() : c))));
+
+  function type(text: string) {
+    value = (value + text).slice(0, 4096);
+    if (shift && page === 'abc') shift = false;
+  }
+  const del = () => { value = value.slice(0, -1); };
+
+  $effect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'Backspace') { e.preventDefault(); del(); return; }
+      if (e.key.length === 1) {
+        e.preventDefault();
+        type(e.key);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => { if (e.key === ' ') e.preventDefault(); };
+    const onPaste = (e: ClipboardEvent) => {
+      const text = e.clipboardData?.getData('text') ?? '';
+      if (text) { e.preventDefault(); type(text.trim()); }
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('paste', onPaste);
+    };
+  });
+
+  const shown = $derived(secret ? (value.length > 8 ? `${'•'.repeat(Math.min(24, value.length - 4))}${value.slice(-4)}` : '•'.repeat(value.length)) : value);
+</script>
+
+<div class="kb">
+  <div class="field" aria-live="polite">{shown}<span class="caret"></span></div>
+  {#each rows as row, r (r)}
+    <div class="keys">
+      {#each row as key, i (i)}
+        <button class="key" data-focusable data-key="{keyPrefix}-{r}-{i}" data-autofocus={r === 1 && i === 0 ? '' : undefined} onclick={() => type(key)}>{key}</button>
+      {/each}
+    </div>
+  {/each}
+  <div class="keys bottom">
+    <button class="key wide" data-focusable onclick={() => (shift = !shift)} disabled={page !== 'abc'} class:on={shift}>Shift</button>
+    <button class="key wide" data-focusable onclick={() => (page = page === 'abc' ? 'sym' : 'abc')}>{page === 'abc' ? '#+=' : 'abc'}</button>
+    <button class="key space" data-focusable onclick={() => type(' ')}>Space</button>
+    <button class="key wide" data-focusable onclick={del}>Delete</button>
+    <button class="key wide" data-focusable onclick={() => (value = '')}>Clear</button>
+    <button class="key go" data-focusable data-key="{keyPrefix}-submit" onclick={() => onsubmit(value)}>{submitLabel}</button>
+  </div>
+  <p class="small muted hint">A keyboard plugged into the TV works too, and so does paste.</p>
+</div>
+
+<style>
+  .kb { display: grid; gap: 0.8rem; }
+  .field { min-height: 5rem; padding: 1rem 1.6rem; border-radius: var(--radius); background: #0b080e; border: 0.15rem solid var(--line); font-size: 2.2rem; overflow-wrap: anywhere; user-select: text; }
+  .caret { display: inline-block; width: 0.2rem; height: 2.4rem; margin-left: 0.2rem; vertical-align: -0.3rem; background: var(--accent); animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .keys { display: flex; gap: 0.6rem; }
+  .key { flex: 1; min-height: 4.4rem; border-radius: 0.8rem; background: var(--surface-2); font-size: 1.8rem; font-weight: 600; text-align: center; }
+  .key:focus { background: var(--accent); color: var(--accent-ink); transform: scale(1.08); }
+  .key:disabled { opacity: 0.4; }
+  .key.on { box-shadow: inset 0 0 0 0.2rem var(--accent); }
+  .bottom .key { font-size: 1.5rem; }
+  .wide { flex: 1.4; }
+  .space { flex: 3; }
+  .go { flex: 2; background: var(--fg); color: var(--bg); }
+  .hint { margin-top: 0.4rem; }
+</style>
