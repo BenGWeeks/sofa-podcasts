@@ -1,0 +1,149 @@
+/**
+ * Screens as a stack, mirrored in the browser history, so the remote's Back works the way Sofa
+ * sends it to web apps (Alt+Left = history back) as well as Escape/Backspace on a keyboard.
+ * Dialogs sit over the current screen and are history entries too, so Back closes them first.
+ *
+ * The history holds one guard entry below the app. Going back onto it means "Back with nowhere
+ * left to go": from another tab we return to Home; on Home we ask Sofa for its home screen by
+ * putting "[sofa:home]" at the start of the window title for a moment (Sofa reads the title just
+ * after sending Back), and re-arm the guard. A standard web API, no Sofa-specific bridge.
+ */
+import type { Episode, Show } from '../types.ts';
+
+export type Dialog =
+  | { kind: 'keyboard'; title: string; value?: string; hint?: string; submitLabel?: string; secret?: boolean; onSubmit: (value: string) => void | Promise<void> }
+  | { kind: 'confirm'; title: string; body: string; confirmLabel: string; cancelLabel?: string; danger?: boolean; onConfirm: () => void | Promise<void> }
+  | { kind: 'boost'; episode: Episode; show?: Show }
+  | { kind: 'share'; episode: Episode; show?: Show }
+  | { kind: 'pair' }
+  | { kind: 'episode'; episode: Episode; show?: Show };
+
+interface OpenDialog {
+  dialog: Dialog;
+  returnFocus: HTMLElement | null;
+}
+
+export type Tab = 'home' | 'library' | 'discover' | 'search' | 'queue' | 'settings';
+
+export type Screen =
+  | { name: Tab; query?: string }
+  | { name: 'show'; feedUrl: string; title?: string; image?: string }
+  | { name: 'player' }
+  | { name: 'chapters' }
+  | { name: 'transcript' };
+
+interface Entry {
+  screen: Screen;
+  /** data-key of the element focused when we left it, to restore on return. */
+  focusKey?: string | null;
+}
+
+export const HOME_MARKER = '[sofa:home]';
+const GUARD = 'sofa-podcasts:guard';
+
+export class Router {
+  stack = $state<Entry[]>([{ screen: { name: 'home' } }]);
+  dialogs = $state<OpenDialog[]>([]);
+  current = $derived(this.stack[this.stack.length - 1]!);
+  /** The focus key to restore after the last navigation (consumed by the App). */
+  restoreKey: string | null = null;
+  #baseTitle = 'Sofa Podcasts';
+  #titleTimer: ReturnType<typeof setTimeout> | null = null;
+  #skipPops = 0;
+
+  start(win: Window = window): void {
+    win.history.replaceState({ [GUARD]: true }, '');
+    win.history.pushState({ depth: 1, dialogs: 0 }, '');
+    win.addEventListener('popstate', (e) => this.#onPop(e.state as Record<string, unknown> | null, win));
+  }
+
+  get tab(): Tab {
+    return this.stack[0]!.screen.name as Tab;
+  }
+
+  #remember(): void {
+    const active = document.activeElement as HTMLElement | null;
+    this.stack[this.stack.length - 1]!.focusKey = active?.dataset?.key ?? null;
+  }
+
+  push(screen: Screen): void {
+    // From a dialog: the dialog's history entry becomes the new screen's.
+    const fromDialog = this.dialogs.length > 0;
+    this.dialogs = [];
+    if (!fromDialog) this.#remember();
+    this.stack.push({ screen });
+    this.restoreKey = null;
+    const state = { depth: this.stack.length, dialogs: 0 };
+    if (fromDialog) history.replaceState(state, ''); else history.pushState(state, '');
+  }
+
+  openDialog(dialog: Dialog): void {
+    this.dialogs.push({ dialog, returnFocus: document.activeElement as HTMLElement | null });
+    history.pushState({ depth: this.stack.length, dialogs: this.dialogs.length }, '');
+  }
+
+  /** Close the top dialog (as Back would). */
+  closeDialog(): void {
+    if (this.dialogs.length) history.back();
+  }
+
+  /** Go to a top-level tab, clearing anything stacked above. */
+  tabTo(screen: Screen & { name: Tab }): void {
+    const extra = this.stack.length - 1 + this.dialogs.length;
+    this.dialogs = [];
+    this.stack = [{ screen }];
+    this.restoreKey = null;
+    // Drop the history entries of the screens we just closed.
+    if (extra > 0) {
+      this.#skipPops += 1;
+      history.go(-extra);
+    }
+  }
+
+  back(): void {
+    history.back();
+  }
+
+  #onPop(state: Record<string, unknown> | null, win: Window): void {
+    if (this.#skipPops > 0) { this.#skipPops--; return; }
+    if (state?.[GUARD]) {
+      win.history.pushState({ depth: 1, dialogs: 0 }, '');
+      this.dialogs = [];
+      if (this.stack.length > 1) this.#popTo(1);
+      else if (this.tab !== 'home') this.stack = [{ screen: { name: 'home' } }];
+      else this.askSofaForHome();
+      return;
+    }
+    const depth = typeof state?.depth === 'number' ? state.depth : 1;
+    const dialogs = typeof state?.dialogs === 'number' ? state.dialogs : 0;
+    if (dialogs < this.dialogs.length) {
+      const closing = this.dialogs[dialogs];
+      this.dialogs = this.dialogs.slice(0, dialogs);
+      if (depth >= this.stack.length) {
+        const back = closing?.returnFocus;
+        queueMicrotask(() => { if (back?.isConnected) back.focus({ preventScroll: true }); });
+        return;
+      }
+    }
+    if (depth < this.stack.length) this.#popTo(depth);
+  }
+
+  #popTo(depth: number): void {
+    this.stack = this.stack.slice(0, Math.max(1, depth));
+    this.restoreKey = this.current.focusKey ?? null;
+  }
+
+  setTitle(title: string): void {
+    this.#baseTitle = title;
+    if (!this.#titleTimer) document.title = title;
+  }
+
+  askSofaForHome(): void {
+    if (this.#titleTimer) clearTimeout(this.#titleTimer);
+    document.title = `${HOME_MARKER} ${this.#baseTitle}`;
+    this.#titleTimer = setTimeout(() => {
+      this.#titleTimer = null;
+      document.title = this.#baseTitle;
+    }, 1500);
+  }
+}
