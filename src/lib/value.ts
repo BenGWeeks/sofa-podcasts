@@ -1,0 +1,124 @@
+/**
+ * Podcasting 2.0 value-for-value: the `<podcast:value>` block and how a payment is split
+ * between its recipients. The payment service (payments/service.ts) re-checks every block
+ * with `cleanValueBlock` before paying anything.
+ *
+ * Spec: https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/tags/value.md
+ */
+
+export type RecipientType = 'node' | 'lnaddress';
+
+export interface ValueRecipient {
+  name: string;
+  type: RecipientType;
+  /** A node's public key (66 hex, for keysend) or a Lightning address (user@domain). */
+  address: string;
+  /** Shares, or a percentage when `fee` is true. */
+  split: number;
+  fee: boolean;
+  /** Optional keysend TLV record to route the payment inside a shared node (e.g. 696969). */
+  customKey?: string;
+  customValue?: string;
+}
+
+export interface ValueBlock {
+  type: 'lightning';
+  method: string;
+  /** Suggested amount per minute, in BTC (as the spec has it). */
+  suggested?: number;
+  recipients: ValueRecipient[];
+}
+
+export interface SplitPayment {
+  recipient: ValueRecipient;
+  sats: number;
+}
+
+export const MAX_RECIPIENTS = 25;
+const NODE_PUBKEY = /^0[23][0-9a-f]{64}$/;
+const LN_ADDRESS = /^[a-z0-9._+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+const CUSTOM_KEY = /^\d{1,20}$/;
+
+export function isNodePubkey(value: string): boolean {
+  return NODE_PUBKEY.test(value);
+}
+
+export function isLightningAddress(value: string): boolean {
+  return value.length <= 254 && LN_ADDRESS.test(value);
+}
+
+function cleanName(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/\p{Cc}/gu, '').trim().slice(0, 80) : '';
+}
+
+/**
+ * Check and normalise one recipient. Returns null for anything that cannot be paid: an
+ * unknown type, a malformed address, a split that is not a positive number.
+ */
+export function cleanRecipient(input: unknown): ValueRecipient | null {
+  if (!input || typeof input !== 'object') return null;
+  const r = input as Record<string, unknown>;
+  const type = r.type === 'node' || r.type === 'lnaddress' ? r.type : null;
+  if (!type) return null;
+  const address = typeof r.address === 'string' ? r.address.trim().toLowerCase() : '';
+  if (type === 'node' ? !isNodePubkey(address) : !isLightningAddress(address)) return null;
+  const split = typeof r.split === 'number' ? r.split : Number(r.split);
+  if (!Number.isFinite(split) || split <= 0 || split > 1_000_000) return null;
+  const out: ValueRecipient = { name: cleanName(r.name) || 'Recipient', type, address, split, fee: r.fee === true || r.fee === 'true' };
+  if (type === 'node' && typeof r.customKey === 'string' && CUSTOM_KEY.test(r.customKey) && typeof r.customValue === 'string' && r.customValue.length <= 256) {
+    out.customKey = r.customKey;
+    out.customValue = r.customValue;
+  }
+  return out;
+}
+
+/** Check a whole value block (from a feed, or from the browser on its way to the server). */
+export function cleanValueBlock(input: unknown): ValueBlock | null {
+  if (!input || typeof input !== 'object') return null;
+  const v = input as Record<string, unknown>;
+  if (String(v.type ?? '').toLowerCase() !== 'lightning') return null;
+  if (!Array.isArray(v.recipients)) return null;
+  const recipients = v.recipients.slice(0, MAX_RECIPIENTS).map(cleanRecipient).filter((r): r is ValueRecipient => r !== null);
+  if (!recipients.length) return null;
+  const suggested = Number(v.suggested);
+  const block: ValueBlock = { type: 'lightning', method: cleanName(v.method).toLowerCase() || 'keysend', recipients };
+  if (Number.isFinite(suggested) && suggested > 0 && suggested < 1) block.suggested = suggested;
+  return block;
+}
+
+/**
+ * Split `totalSats` between the recipients, as the spec describes: fee recipients first take
+ * their split as a percentage of the total; what is left is shared between the others in
+ * proportion to their splits. Each share is rounded down to whole sats, and a recipient whose
+ * share rounds to nothing is left out, so the sum never exceeds the total.
+ */
+export function computeSplits(totalSats: number, recipients: ValueRecipient[]): SplitPayment[] {
+  if (!Number.isInteger(totalSats) || totalSats <= 0) return [];
+  const fees = recipients.filter((r) => r.fee);
+  const shares = recipients.filter((r) => !r.fee);
+  const feeAmounts = fees.map((r) => Math.floor((totalSats * Math.min(r.split, 100)) / 100));
+  let feeTotal = feeAmounts.reduce((a, b) => a + b, 0);
+  // Fees can never leave nothing for the podcasters themselves.
+  if (feeTotal > totalSats || (feeTotal === totalSats && shares.length)) {
+    feeAmounts.fill(0);
+    feeTotal = 0;
+  }
+  const remaining = totalSats - feeTotal;
+  const shareSum = shares.reduce((a, r) => a + r.split, 0);
+  const out: SplitPayment[] = [];
+  fees.forEach((recipient, i) => out.push({ recipient, sats: feeAmounts[i]! }));
+  for (const recipient of shares) out.push({ recipient, sats: shareSum > 0 ? Math.floor((remaining * recipient.split) / shareSum) : 0 });
+  return out.filter((p) => p.sats >= 1);
+}
+
+/** The block that applies to an episode: its own if it has one, else the show's. */
+export function effectiveValue(show: ValueBlock | undefined, episode: ValueBlock | undefined): ValueBlock | undefined {
+  return episode ?? show;
+}
+
+/** Suggested sats per minute, from the spec's BTC figure (0.00000005 BTC = 5 sats). */
+export function suggestedSatsPerMinute(block: ValueBlock | undefined): number | null {
+  if (!block?.suggested) return null;
+  const sats = Math.round(block.suggested * 100_000_000);
+  return sats >= 1 ? sats : null;
+}
