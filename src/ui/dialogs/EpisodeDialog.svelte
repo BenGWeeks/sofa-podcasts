@@ -7,6 +7,7 @@
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import { effectiveValue } from '../../lib/value.ts';
   import { openShow, playEpisode } from '../actions.ts';
+  import Comments from '../parts/Comments.svelte';
   import Icon from '../parts/Icon.svelte';
   import Frame from './Frame.svelte';
   let { dialog }: { dialog: Extract<Dialog, { kind: 'episode' }> } = $props();
@@ -40,7 +41,7 @@
 <Frame title={episode.title} wide>
   <p class="muted small">{[show?.title, formatDate(episode.pubDate), formatDuration(episode.duration), episode.chaptersUrl && 'Chapters', episode.transcripts.length && 'Transcript', value && '⚡ Value for value'].filter(Boolean).join(' · ')}</p>
   <div class="row">
-    <button class="btn primary" data-focusable data-autofocus onclick={() => playEpisode(episode, show)}><Icon name="play" />Play</button>
+    <button class="btn primary" data-focusable data-autofocus={dialog.focus === 'comments' ? undefined : ''} onclick={() => playEpisode(episode, show)}><Icon name="play" />Play</button>
     <button class="btn" data-focusable onclick={() => { lib.addToQueue(episode, 'next'); app.toast('Playing next', 'ok'); }}><Icon name="queue" />Play next</button>
     <button class="btn" data-focusable onclick={() => { lib.addToQueue(episode); app.toast('Added to Up next', 'ok'); }}><Icon name="plus" />Add to end</button>
     {#if value}<button class="btn" data-focusable onclick={() => app.router.openDialog({ kind: 'boost', episode, show })}><Icon name="bolt" />Boost</button>{/if}
@@ -56,6 +57,7 @@
     <span class="fade bottom" class:on={moreBelow} aria-hidden="true"></span>
     {#if moreBelow || moreAbove}<span class="hint small" aria-hidden="true">{moreBelow ? '▼' : '▲'} Scroll</span>{/if}
   </div>
+  <Comments {episode} {show} focus={dialog.focus === 'comments'} />
 </Frame>
 
 <style>

@@ -38,6 +38,8 @@ export interface Episode {
   image: string;
   link: string;
   chaptersUrl?: string;
+  /** podcast:socialInteract protocol="nostr": the uri of the publisher's root note for comments. */
+  nostrThread?: string;
   transcripts: TranscriptLink[];
   value?: ValueBlock;
   season?: number;

@@ -5,6 +5,7 @@
   import { app, VERSION } from '../../lib/app.svelte.ts';
   import { parseOpml } from '../../lib/feed/opml.ts';
   import { sats } from '../actions.ts';
+  import { comments } from '../comments.ts';
   import Icon from '../parts/Icon.svelte';
 
   const router = app.router;
@@ -219,6 +220,10 @@
         <button class="btn" class:on={app.nostrShareStatus} data-focusable data-key="n-status" disabled={!app.nostrApproved} onclick={toggleStatus}>{app.nostrShareStatus ? 'On' : 'Off'}</button>
       </div>{/if}
     {/if}
+    <div class="item">
+      <div><h3>Show comments from Nostr</h3><p class="muted small">Comments and boosts people posted about an episode, in its details. Read only: nothing is posted, and the relays are asked about the episode only, never about you.</p></div>
+      <button class="btn" class:on={comments.enabled} data-focusable data-key="n-comments" aria-pressed={comments.enabled} onclick={() => comments.setEnabled(!comments.enabled)}>{comments.enabled ? 'On' : 'Off'}</button>
+    </div>
   </div>
 
   <div class="group">

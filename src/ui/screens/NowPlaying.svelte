@@ -8,6 +8,7 @@
   import { effectiveValue } from '../../lib/value.ts';
   import Artwork from '../parts/Artwork.svelte';
   import Icon from '../parts/Icon.svelte';
+  import { comments } from '../comments.ts';
 
   const p = app.player;
   /** An episode stays in Up next until it really plays: not counted again while it loads. */
@@ -17,6 +18,8 @@
   const value = $derived(PAYMENTS && p.episode ? effectiveValue(p.show?.value, p.episode.value) : undefined);
   const toc = $derived(tocChapters(p.chapters));
   const fraction = $derived(p.duration ? Math.min(1, p.position / p.duration) : 0);
+  /** Comments from Nostr on what is playing (read-only): the count, and a way to read them. */
+  const said = $derived(p.episode ? comments.for(p.episode, p.show) : null);
 
   // Video: the controls fade after a few seconds without a key press; any key brings them back.
   let controlsVisible = $state(true);
@@ -87,6 +90,7 @@
         <button class="btn" data-focusable data-key="np-queue" onclick={() => router.openTab({ name: 'library' })}><Icon name="queue" />Up next ({upNext})</button>
         {#if PAYMENTS}<button class="btn" data-focusable data-key="np-boost" disabled={!value} onclick={() => router.openDialog({ kind: 'boost', episode: p.episode!, show: p.show })}><Icon name="bolt" />Boost</button>{/if}
         <button class="btn" data-focusable data-key="np-share" onclick={() => router.openDialog({ kind: 'share', episode: p.episode!, show: p.show })}><Icon name="share" />Share</button>
+        {#if said && (said.status === 'loading' || said.status === 'ready' || said.status === 'failed')}<button class="btn" data-focusable data-key="np-comments" disabled={said.status === 'ready' && !said.comments.length} onclick={() => router.openDialog({ kind: 'episode', episode: p.episode!, show: p.show, focus: 'comments' })}><Icon name="comments" />Comments{said.status === 'ready' ? ` (${said.comments.length})` : ''}</button>{/if}
       </div>
     </div>
   </section>

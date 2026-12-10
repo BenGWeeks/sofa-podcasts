@@ -117,6 +117,19 @@ function number(value: string): number | undefined {
   return Number.isInteger(n) && n >= 0 && n < 100000 ? n : undefined;
 }
 
+/**
+ * The uri of the episode's Nostr comment thread: its podcast:socialInteract with protocol "nostr"
+ * (the lowest priority number first). Only the episode's own: a show-wide thread is not about it.
+ */
+function nostrThread(item: Element): string | undefined {
+  const order = (el: Element) => { const n = Number(attr(el, 'priority')); return Number.isFinite(n) && attr(el, 'priority') !== '' ? n : Infinity; };
+  const uri = children(item, 'podcast', 'socialInteract')
+    .filter((el) => attr(el, 'protocol').toLowerCase() === 'nostr' && attr(el, 'uri'))
+    .sort((a, b) => order(a) - order(b))
+    .map((el) => attr(el, 'uri'))[0];
+  return uri && uri.length <= 500 ? uri : undefined;
+}
+
 const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv)(\?|$)/i;
 
 function parseItem(item: Element, show: Show, base: string): Episode | null {
@@ -150,6 +163,8 @@ function parseItem(item: Element, show: Show, base: string): Episode | null {
   const ep = number(text(child(item, 'itunes', 'episode')) || text(child(item, 'podcast', 'episode')));
   if (season !== undefined) episode.season = season;
   if (ep !== undefined) episode.episode = ep;
+  const thread = nostrThread(item);
+  if (thread) episode.nostrThread = thread;
   return episode;
 }
 
