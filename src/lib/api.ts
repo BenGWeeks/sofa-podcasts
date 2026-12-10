@@ -69,10 +69,11 @@ const call = async <T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: u
   (await get(path, body === undefined ? { method } : { method, body: JSON.stringify(body) })).json() as Promise<T>;
 
 /**
- * Payments, made by the server (server/payments/routes.ts), only when they are unlocked in the
- * build. The page only asks; it never holds the wallet's connection string or pays an invoice.
+ * The wallet kept by the server (server/payments/routes.ts), only when WALLET is unlocked in the
+ * build. The page only asks; it never holds the wallet's connection string. Kept apart from qrApi
+ * so that a build with WALLET off holds none of these paths: every use is behind WALLET.
  */
-export const payApi = {
+export const walletApi = {
   wallet: () => call<WalletStatus>('GET', '/api/wallet'),
   removeWallet: () => call<WalletStatus>('DELETE', '/api/wallet'),
   openPairing: () => call<PairingReply>('POST', '/api/wallet/pairing'),
@@ -88,6 +89,10 @@ export const payApi = {
   prepareBoost: (req: BoostRequest) => call<PreparedPayment>('POST', '/api/boost/prepare', req),
   confirmBoost: (confirmId: string) => call<PaymentResult>('POST', '/api/boost/confirm', { confirmId }),
   cancelBoost: (confirmId: string) => call<{ ok: true }>('POST', '/api/boost/cancel', { confirmId }),
+};
+
+/** Boosts by QR code (QR_BOOSTS): the server asks the address for an invoice and checks it; the phone pays. */
+export const qrApi = {
   qrInvoice: (req: QrBoostRequest) => call<QrInvoice>('POST', '/api/qr/invoice', req),
   /** The feed read again for a boost (https on every hop, never cached), and the address it was finally read from. */
   paymentFeed: async (feedUrl: string): Promise<{ xml: string; finalUrl: string }> => {

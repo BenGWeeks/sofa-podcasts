@@ -65,13 +65,13 @@ It is its own app with its own design, and is not affiliated with any other podc
   Podcasting 2.0 chapters (with chapter art, and next/previous jump by chapter), and
   transcripts shown as a big "lyrics" view of the line being spoken. Full-screen Now playing
   with artwork.
-- **Value for value (Lightning): locked off in this version.** The code is here, but nothing
-  can pay and the screens don't show it; see [Payments are locked off](#payments-are-locked-off).
-  When unlocked: reads `podcast:value` blocks (recipients and splits). A boost is paid by
-  **QR code** with your phone's own wallet, by default. A wallet added from your phone with
-  Nostr Wallet Connect, kept by the server, adds keysend splits and one-press boosts, off by
-  default and with a daily budget (see [Payment safety](#payment-safety)). Streaming sats (per
-  minute of listening) are not in this version; they come later.
+- **Value for value (Lightning): boosts by QR code.** Reads `podcast:value` blocks (recipients
+  and splits). A boost to a show whose feed names a Lightning address is shown as a **QR code**
+  and paid with your phone's own wallet: the TV itself pays nothing. The wallet kept by the
+  server (Nostr Wallet Connect, keysend splits, one-press boosts, a daily budget; see
+  [Payment safety](#payment-safety)) is locked off in this version; see
+  [QR boosts on, wallet locked off](#qr-boosts-on-wallet-locked-off). Streaming sats (per minute
+  of listening) are not in this version; they come later.
 - **Nostr.** A Share button (a plain kind 1 note with the time you're at), and boost messages can also go to Nostr. Signing only through a NIP-46 remote
   signer such as Amber: your key stays on your phone (see [Nostr](#nostr)).
 
@@ -442,23 +442,29 @@ To rebuild after changing `logo.svg` (needs `rsvg-convert` and `uv`):
 uv run --with fonttools --with brotli --with uharfbuzz python assets/brand/build.py
 ```
 
-## Payments are locked off
+## QR boosts on, wallet locked off
 
-Two constants in `shared/features.ts`, both `false`, so QR boosts can be unlocked first and the
-wallet later. They are constants in the source on purpose: nothing in `.env`, in the browser's
-saved settings or in a link can turn them on.
+Two constants in `shared/features.ts`: `QR_BOOSTS` is `true` and `WALLET` is `false`. They are
+constants in the source on purpose: nothing in `.env`, in the browser's saved settings or in a
+link can change them.
 
-- `QR_BOOSTS` off: no boost screen and no `/api/qr` routes; no Lightning address is asked for
-  anything.
+- `QR_BOOSTS` on: Boost on an episode reads the show's feed again, asks you to confirm the feed
+  the first time (or when it has changed), and shows a QR code for an invoice the server got
+  from the recipient's Lightning address and checked. Your phone's wallet pays it; the TV never
+  does. `/api/qr` and `/api/payment-details` are there for it.
 - `WALLET` off: no `/api/wallet` or `/api/boost` routes, no phone pairing page, `wallet.json`
   and the keyring are never read, the payment service refuses every call, and no NWC client is
-  ever made. Settings shows no wallet section, and the boost screen offers no wallet.
+  ever made. Settings shows no wallet section, and the boost screen offers no wallet. The built
+  page holds none of the wallet's paths or screens.
 
-With both off the screens show no payment controls at all. Payment settings an earlier version
-kept in the browser are deleted when the app starts. `tests/payments-lock.test.ts` starts the
-whole app with old "payments on" settings to prove it, and checks the server with QR boosts
-alone (QR routes only, no wallet file, pairing or wallet route); `tests/payments-qr-only.test.ts`
-checks the page in that state.
+Payment settings an earlier version kept in the browser are deleted when the app starts.
+`tests/payments-lock.test.ts` starts the whole app with old "payments on" settings to prove it,
+and checks the server as built: the QR routes, and no wallet, boost or pairing route, with no
+wallet file, keyring, wallet pairing or NWC client ever made (a build with both off has no
+payment route at all). `tests/payments-qr-only.test.ts` checks the page in this state. After
+the build, `npm run check` scans `dist/` (`scripts/check-build.ts`): the QR paths must be
+there, and no wallet string (`nostr+walletconnect`, `/api/wallet`, `/api/boost`, the add-wallet
+screen, the wallet's steps) may be.
 
 They stay off until Ben has approved a first real payment. For trying the screens there is a
 test build, `npm run build:unlocked` (into `dist-unlocked/`, with `shared/features.unlocked.ts`,
@@ -705,7 +711,7 @@ Not yet:
 - Not yet tried on the TV with a real remote, a real wallet or a real signer. The UI has been
   driven with arrow keys in a headless browser at 1920×1080. The keyring has been seen from the
   TV's user service, but a key has not been stored in it.
-- Payments ([locked off](#payments-are-locked-off)).
+- The wallet kept by the server ([locked off](#qr-boosts-on-wallet-locked-off)).
 - Voice search has been tried only with a pretend Sofa, not with a microphone.
 - `podcast:valueTimeSplit` (value splits that change during an episode, such as for music in
   a show), `podcast:liveItem`, `podcast:alternateEnclosure`, `podcast:remoteItem` and

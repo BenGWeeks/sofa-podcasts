@@ -3,7 +3,7 @@
   import { QR_BOOSTS, WALLET } from '../../shared/features.ts';
   import { app } from '../lib/app.svelte.ts';
   import { focusContent, focusEl, focusInitial, focusables, moveFocus, topScope } from '../lib/nav/focus.ts';
-  import { isArrow, isBrowserBack, withModifier } from '../lib/nav/keys.ts';
+  import { isArrow, isBrowserBack, withModifier, zeroOpensNowPlaying } from '../lib/nav/keys.ts';
   import type { Tab } from '../lib/nav/router.svelte.ts';
   import AccountButton from './parts/AccountButton.svelte';
   import Icon from './parts/Icon.svelte';
@@ -156,6 +156,12 @@
     // nothing here cancels the key; a dialog that is waiting for something is told straight away.
     if (isBrowserBack(e)) { router.leaving(); return; }
     if (withModifier(e)) return;
+    // The remote's 0: Now Playing, from anywhere (the bar's button says so).
+    if (zeroOpensNowPlaying(e, { episode: !!app.player.episode, dialogs: router.dialogs.length, screen: router.current.screen.name })) {
+      e.preventDefault();
+      router.push({ name: 'player' });
+      return;
+    }
     if (isArrow(e)) {
       e.preventDefault();
       router.contentFocus = false; // the user is moving focus themselves

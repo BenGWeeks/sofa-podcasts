@@ -72,7 +72,19 @@ beforeAll(async () => {
 });
 afterAll(() => unmount(component));
 beforeEach(async () => {
-  if (app.router.current.screen.name !== 'home' || app.router.stack.length > 1 || app.router.dialogs.length) { app.router.openTab({ name: 'home' }); await settle(); }
+  if (app.router.current.screen.name !== 'home' || app.router.stack.length > 1 || app.router.dialogs.length) {
+    // Going to Home drops the screens' history entries (history.go, which a browser does a moment
+    // later). Wait for it: under a busy test run it can come after the next test's own steps, and
+    // then their history no longer matches the screens.
+    const extra = app.router.stack.length - 1 + app.router.dialogs.length;
+    const popped = extra > 0 ? new Promise<void>((done, fail) => {
+      const timer = setTimeout(() => fail(new Error('Going to Home never went back in history')), 5000);
+      addEventListener('popstate', () => { clearTimeout(timer); done(); }, { once: true });
+    }) : null;
+    app.router.openTab({ name: 'home' });
+    if (popped) await popped;
+    await settle();
+  }
   app.toasts = [];
   dictated = [];
 });
@@ -131,6 +143,86 @@ describe('Back (Alt+Left) goes back one step, from everywhere', () => {
     const before = focused();
     expect(keydown(key, init).defaultPrevented).toBe(false);
     expect(focused()).toBe(before);
+  });
+});
+
+describe('the remote’s 0 key opens Now Playing', () => {
+  const zero = (code = 'Digit0') => keydown('0', { code });
+
+  it('from a show and from Home, with an episode loaded (either 0 key); on Now Playing it does nothing', async () => {
+    await openShow();
+    await openPlayer();
+    await back();
+    expect(where()).toEqual(['show', 0]);
+    expect(zero().defaultPrevented).toBe(true);
+    await settle();
+    expect(where()).toEqual(['player', 0]);
+    // On Now Playing itself: nothing (no second Now Playing stacked).
+    const depth = app.router.stack.length;
+    expect(zero().defaultPrevented).toBe(false);
+    await settle();
+    expect(app.router.stack.length).toBe(depth);
+    app.router.openTab({ name: 'home' });
+    await settle(200);
+    expect(zero('Numpad0').defaultPrevented).toBe(true);
+    await settle();
+    expect(where()).toEqual(['player', 0]);
+  });
+
+  it('on Search: types a 0 in the keyboard; opens Now Playing from a result, a tab or the bar', async () => {
+    await openShow();
+    await openPlayer();
+    app.router.openTab({ name: 'search' });
+    await settle(200);
+    const field = () => document.querySelector('.kb .field')!.textContent!.trim();
+    // In the keyboard: a 0 is typed.
+    byKey('search-1-0').focus();
+    expect(zero().defaultPrevented).toBe(true);
+    await settle();
+    expect(where()).toEqual(['search', 0]);
+    expect(field()).toBe('0');
+    keydown('Backspace');
+    for (const c of 'rome') keydown(c);
+    keydown('Enter');
+    await settle();
+    // Away from it: Now Playing, and the words stay as they were.
+    for (const key of ['res-https://example.com/r2', 'tab-home', 'mini-stop']) {
+      byKey(key).focus();
+      expect(zero().defaultPrevented, key).toBe(true);
+      await settle();
+      expect(where(), key).toEqual(['player', 0]);
+      await back();
+      expect(where(), key).toEqual(['search', 0]);
+      expect(field(), key).toBe('rome');
+    }
+  });
+
+  it('is a 0 while typing, does nothing with a dialog open, or with nothing loaded', async () => {
+    await openShow();
+    await openPlayer();
+    await back();
+    // Typing: an input on the page.
+    const input = document.createElement('input');
+    document.querySelector('main')!.append(input);
+    input.focus();
+    expect(zero().defaultPrevented).toBe(false);
+    await settle();
+    expect(where()).toEqual(['show', 0]);
+    input.remove();
+    // A dialog open (Share), the focus in it.
+    app.router.openDialog({ kind: 'share', episode: app.library.episodes[FEED]![0]!, show: app.library.show(FEED) });
+    await settle();
+    expect(zero().defaultPrevented).toBe(false);
+    await settle();
+    expect(where()).toEqual(['show', 1]);
+    await back();
+    // Nothing loaded.
+    app.player.stop();
+    await settle();
+    byKey('show-latest').focus();
+    expect(zero().defaultPrevented).toBe(false);
+    await settle();
+    expect(where()).toEqual(['show', 0]);
   });
 });
 
