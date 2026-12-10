@@ -82,76 +82,69 @@ describe('boost by QR code', () => {
     await settle(2200);
     expect(qr()).toBeNull();
     // The invoice may still be paid: it doesn't claim otherwise.
-    expect(text()).toContain('Code hidden. If you haven’t paid it, make a new code.');
+    expect(text()).toContain('Code hidden. If you haven’t paid it, check your phone before making a new code.');
     expect(text()).not.toMatch(/can be paid|can't be paid|expired/);
     expect(asked).not.toContain('GET /api/qr/paid'); // the recipient can't say: not asked
   });
 
-  it('says the invoice expired when it has', async () => {
-    replies['POST /api/qr/invoice'] = invoice(1200);
-    open('boost');
-    byKey('boost-qr')!.click();
-    await settle(1100);
-    expect(qr()).toBeNull(); // hidden a second before its signed expiry, never on screen past it
-    expect(text()).toContain('Code hidden');
-    await settle(1200);
-    expect(text()).toContain('That invoice expired'); // and called expired once it has
-  });
+  const HIDDEN = 'Code hidden. If you haven’t paid it, check your phone before making a new code.';
+  /** The TV never says an invoice expired or can't be paid (its clock may be wrong; the phone may still pay it). */
+  const claimsNothing = () => expect(text()).not.toMatch(/expired|can.t be paid|nothing can be paid|no longer/i);
 
-  it('never shows a code that has already expired', async () => {
-    replies['POST /api/qr/invoice'] = invoice(0);
+  it('a code with a second or less to show is not shown: "too little time left"', async () => {
+    replies['POST /api/qr/invoice'] = invoice(900);
     open('boost');
     byKey('boost-qr')!.click();
     await settle();
     expect(qr()).toBeNull();
-    expect(text()).toContain('already expired');
+    expect(text()).toContain('That code had too little time left. Make a new one.');
+    claimsNothing();
   });
 
   it('time spent on the way counts: an answer that took long is shown for less, or not at all', async () => {
-    // Made by the server with 1.5 s left, but it took 1 s to arrive: half a second is not shown.
     replies['POST /api/qr/invoice'] = () => new Promise((ok) => setTimeout(() => ok(invoice(1500)()), 1000));
     open('boost');
     byKey('boost-qr')!.click();
     await settle(1100);
     expect(qr()).toBeNull();
-    // Its signed expiry hasn't passed: it isn't called expired.
-    expect(text()).toContain('nearly out of time');
-    expect(text()).not.toMatch(/expired/);
+    expect(text()).toContain('too little time left');
+    claimsNothing();
   });
 
-  describe('with controlled clocks', () => {
+  describe('with controlled clocks (the review’s cases)', () => {
     beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] }); });
     afterEach(() => { vi.useRealTimers(); });
     const tick = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); flushSync(); };
+    /** Frozen monotonic clock (a sleep on a platform that pauses it). */
+    const freezeMonotonic = () => vi.spyOn(performance, 'now').mockReturnValue(performance.now());
 
-    it('an 8 s request with 60 s left: hidden early (conservative), but not called expired while it may be paid', async () => {
-      // The server answers 8 s after the ask; the invoice it signed has 60 s left from then.
+    it('an 8 s request with 60 s left: hidden on the conservative deadline, never called expired', async () => {
       replies['POST /api/qr/invoice'] = () => new Promise((ok) => setTimeout(() => ok(invoice(60_000)()), 8000));
       open('boost');
       byKey('boost-qr')!.click();
       await tick(8000);
       expect(qr()).not.toBeNull();
-      await tick(52_500); // 60.5 s after the ask: past the conservative deadline, 7.5 s of the invoice left
+      await tick(52_500);
       expect(qr()).toBeNull();
-      expect(text()).toContain('Code hidden. If you haven’t paid it, make a new code.');
-      expect(text()).not.toMatch(/expired|nothing can be paid/);
+      expect(text()).toContain(HIDDEN);
+      await tick(30_000); // well past the invoice's own expiry: still no claim
+      claimsNothing();
     });
 
-    it('a sleep past the signed expiry (the monotonic clock frozen): hidden at the next tick, and called expired', async () => {
+    it('the PC clock stepped forward two minutes, one second in (59 s still payable on the phone): hidden, no claim', async () => {
       replies['POST /api/qr/invoice'] = invoice(60_000);
       open('boost');
       byKey('boost-qr')!.click();
-      await tick(10);
+      await tick(1000);
       expect(qr()).not.toBeNull();
-      // Suspended for two minutes: the wall clock moves, performance.now() doesn't, no visibility event.
       vi.setSystemTime(Date.now() + 120_000);
-      vi.spyOn(performance, 'now').mockReturnValue(performance.now());
       await tick(1000);
       expect(qr()).toBeNull();
-      expect(text()).toContain('That invoice expired');
+      expect(text()).toContain(HIDDEN);
+      claimsNothing();
     });
 
-    it('on resume it is checked at once, before the next tick', async () => {
+    it('the clock stepped and the window focused: hidden at once, before the next tick', async () => {
       replies['POST /api/qr/invoice'] = invoice(60_000);
       open('boost');
       byKey('boost-qr')!.click();
@@ -160,17 +153,67 @@ describe('boost by QR code', () => {
       window.dispatchEvent(new Event('focus'));
       flushSync();
       expect(qr()).toBeNull();
-      expect(text()).toContain('That invoice expired');
+      expect(text()).toContain(HIDDEN);
+      claimsNothing();
+    });
+
+    it('a PC two minutes slow asks for a 60 s invoice: shown no longer than its deadline, and never called expired', async () => {
+      // The server shares the slow clock: it thinks the invoice has three minutes left.
+      replies['POST /api/qr/invoice'] = invoice(180_000);
+      open('boost');
+      byKey('boost-qr')!.click();
+      await tick(10);
+      expect(qr()).not.toBeNull();
+      await tick(181_000);
+      expect(qr()).toBeNull();
+      expect(text()).toContain(HIDDEN);
+      claimsNothing();
+    });
+
+    it('a 15-minute sleep with a one-hour invoice (monotonic clock frozen): hidden on resume and on the next tick, past the ten-minute cap', async () => {
+      for (const wake of ['focus', 'tick'] as const) {
+        replies['POST /api/qr/invoice'] = invoice(3600_000);
+        open('boost');
+        byKey('boost-qr')!.click();
+        await tick(10);
+        expect(qr()).not.toBeNull();
+        const frozen = freezeMonotonic();
+        vi.setSystemTime(Date.now() + 15 * 60_000);
+        if (wake === 'focus') { window.dispatchEvent(new Event('focus')); flushSync(); } else await tick(1000);
+        expect(qr(), wake).toBeNull();
+        expect(text()).toContain(HIDDEN);
+        claimsNothing();
+        frozen.mockRestore();
+        await unmount(component!);
+        component = null;
+        document.body.innerHTML = '';
+      }
+    });
+
+    it('the ten-minute cap holds on the wall clock too (a monotonic clock that runs slow)', async () => {
+      replies['POST /api/qr/invoice'] = invoice(3600_000);
+      open('boost');
+      byKey('boost-qr')!.click();
+      await tick(10);
+      // Each second, the wall clock moves 1 s but the monotonic clock only 0.996 s: never 5 s apart in one step.
+      const now = performance.now.bind(performance);
+      let lag = 0;
+      vi.spyOn(performance, 'now').mockImplementation(() => now() - lag);
+      for (let i = 0; i < 601 && qr(); i++) { lag += 4; await tick(1000); }
+      expect(qr()).toBeNull();
+      expect(text()).toContain(HIDDEN);
     });
   });
 
-  it('the server’s own expiry counts too, if it is sooner', async () => {
-    replies['POST /api/qr/invoice'] = () => ({ ...invoice(600_000)(), expiresAt: Date.now() + 500 });
+  it('the server refuses an invoice with 20 s left (its minimum): "too little time left", never "expired"', async () => {
+    replies['POST /api/qr/invoice'] = () => ({ error: 'That code had too little time left. Make a new one.' });
+    statuses['POST /api/qr/invoice'] = 400;
     open('boost');
     byKey('boost-qr')!.click();
     await settle();
     expect(qr()).toBeNull();
-    expect(text()).toContain('nearly out of time');
+    expect(text()).toContain('That code had too little time left. Make a new one.');
+    claimsNothing();
   });
 
   it('the amount and message can’t change while the code is being made', async () => {

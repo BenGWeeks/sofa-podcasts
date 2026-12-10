@@ -111,14 +111,16 @@ there is no budget for this: every payment is approved on the phone.
 - The TV says "Paid" only with proof: the recipient's verify address (LUD-21, https only)
   returns a preimage that hashes to this invoice's payment hash. Otherwise it says "Paid on
   your phone? Thanks!".
-- The code is shown for ten minutes at most, never past the invoice's expiry. It is timed on the
-  PC's monotonic clock from when the code was asked for (so time on the way only shortens it,
-  and a clock change doesn't stretch it). The invoice's signed expiry (its timestamp plus
-  expiry) is checked as well, every second and at once when the screen comes back (after a
-  sleep, say), so the code is never on screen past it; a code with a second or less left is not
-  shown. It is hidden at once on Back and on Home. Only that signed expiry decides the words:
-  before it, "Code hidden. If you haven't paid it, make a new code." (the phone may still be
-  able to pay it); after it, that the invoice expired.
+- The code is shown for ten minutes at most (on both the PC's clocks), never past the invoice's
+  expiry as the server worked it out. It is timed on the PC's monotonic clock from when the code
+  was asked for (so time on the way only shortens it). It is also hidden at once when the wall
+  clock and the monotonic clock disagree by more than five seconds (after a sleep, or the clock
+  being set), checked every second and when the screen comes back. A code with a second or
+  less left is not shown, and the server refuses an invoice with under 30 seconds left: both say
+  "That code had too little time left. Make a new one." It is hidden at once on Back and on Home.
+  When it goes, the TV says only "Code hidden. If you haven't paid it, check your phone before
+  making a new code." It never says an invoice expired or can't be paid: the PC's clock may be
+  wrong, and the phone may still be able to pay it.
 
 **A wallet (optional)**, for what a QR code can't do: keysend splits and one-press boosts.
 

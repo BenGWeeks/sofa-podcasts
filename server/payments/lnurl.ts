@@ -76,7 +76,7 @@ export async function requestInvoice(address: string, amountMsats: number, comme
   const metadataHash = createHash('sha256').update(params.metadata, 'utf8').digest('hex');
   if (decoded.descriptionHash !== metadataHash) throw new LnurlError('The invoice is not for this Lightning address (its description hash does not match)');
   const expiresAt = (decoded.timestamp + (decoded.expirySeconds ?? DEFAULT_EXPIRY_SECONDS)) * 1000;
-  if (expiresAt - now() < MIN_INVOICE_LIFE_MS) throw new LnurlError('The recipient sent an invoice that has expired');
+  if (expiresAt - now() < MIN_INVOICE_LIFE_MS) throw new LnurlError('That code had too little time left. Make a new one.');
   const result: LnurlInvoice = { invoice: answer.pr, decoded, expiresAt };
   // Only an https verify address is asked; any other is ignored (the TV then can't say it was paid).
   if (typeof answer.verify === 'string') { try { result.verify = https(answer.verify, 'verify address').href; } catch { /* not asked */ } }

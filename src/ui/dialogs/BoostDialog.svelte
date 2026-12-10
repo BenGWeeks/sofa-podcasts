@@ -39,13 +39,19 @@
   let step = $state<'unresolved' | 'choose' | 'qr' | 'paid' | 'review' | 'sending' | 'done'>(WALLET && app.wallet.unresolved?.length ? 'unresolved' : 'choose');
   let invoice = $state<QrInvoice | null>(null);
   /**
-   * When the code goes (performance.now(), timed from when it was asked for: conservative). The
-   * invoice's own signed expiry (timestamp + x, wall clock) is checked too on every tick and on
-   * resume, so a code is never on screen past it, even after a sleep that froze the other clock.
-   * Only that signed time decides whether to say "expired".
+   * When the code goes: on this PC's monotonic clock, timed from when it was asked for (time on
+   * the way only shortens it). It also goes at the ten-minute cap measured on both clocks, and
+   * whenever the two clocks disagree (a sleep, or the PC's clock set): then nothing about the
+   * invoice's time can be trusted. The TV never says an invoice expired or can't be paid: the PC's
+   * clock may be wrong, and the phone may still pay it.
    */
   let showUntil = 0;
-  let signedExpiry = 0;
+  /** When the code was asked for, on both clocks. */
+  let askedMono = 0;
+  let askedWall = 0;
+  const DISPLAY_CAP_MS = 10 * 60_000;
+  const CLOCKS_DISAGREE_MS = 5000;
+  const HIDDEN = 'Code hidden. If you haven’t paid it, check your phone before making a new code.';
   let now = $state(performance.now());
   let busy = $state(false);
   let prepared = $state<PreparedPayment | null>(null);
@@ -87,25 +93,26 @@
     busy = true;
     const asked = { amount, message };
     // Timed from when it was asked for, not when the answer came: time on the way only shortens it.
-    const askedAt = performance.now();
+    const askedAt = performance.now(), askedAtWall = Date.now();
     try {
       const got = await payApi.qrInvoice({ sats: amount, message, value });
       const at = performance.now();
       if (gone || asked.amount !== amount || asked.message !== message || got.sats !== amount) return;
-      // The server's clock is this PC's: its signed expiry, and a deadline that only shortens with
-      // time on the way.
-      signedExpiry = got.expiresAt;
-      showUntil = Math.min(askedAt + got.showForMs, askedAt + got.expiresInMs, at + (signedExpiry - Date.now()));
-      if (showUntil - at <= 1000) {
-        error = Date.now() >= signedExpiry ? 'That invoice had already expired. Try again.' : 'That invoice was nearly out of time, so it isn’t shown. Try again.';
-        return;
-      }
+      askedMono = askedAt;
+      askedWall = askedAtWall;
+      showUntil = askedAt + Math.min(got.showForMs, got.expiresInMs, DISPLAY_CAP_MS);
+      if (showUntil - at <= 1000 || clocksDisagree()) { error = 'That code had too little time left. Make a new one.'; return; }
       now = at;
       invoice = got;
       step = 'qr';
     } catch (e) {
       error = (e as Error).message;
     } finally { busy = false; }
+  }
+
+  /** A sleep, or the PC's clock set, since the code was asked for. */
+  function clocksDisagree(): boolean {
+    return Math.abs((Date.now() - askedWall) - (performance.now() - askedMono)) > CLOCKS_DISAGREE_MS;
   }
 
   /** Time up, Back or Home: the code is not shown again. */
@@ -193,17 +200,14 @@
     const hidden = () => { if (document.visibilityState === 'hidden' && !gone) close(); };
     document.addEventListener('visibilitychange', hidden);
     let asking = false;
-    /** Is the code's time up (either clock)? Then hide it, and say "expired" only if it has. */
-    const HIDDEN = 'Code hidden. If you haven’t paid it, make a new code.';
-    const EXPIRED = 'That invoice expired: nothing can be paid with it now. Make a new code if you like.';
+    /** The code's time up (its deadline, the cap on either clock, or the clocks disagreeing)? Then it goes. */
     const timeUp = () => {
       now = performance.now();
-      const wall = Date.now();
-      // A hidden code's invoice that has since run out is now called expired.
-      if (!invoice) { if (error === HIDDEN && wall >= signedExpiry) error = EXPIRED; return true; }
-      if (now < showUntil && wall < signedExpiry - 1000) return false;
+      if (!invoice) return true;
+      const capped = now - askedMono >= DISPLAY_CAP_MS || Date.now() - askedWall >= DISPLAY_CAP_MS;
+      if (now < showUntil && !capped && !clocksDisagree()) return false;
       hideCode();
-      error = wall >= signedExpiry ? EXPIRED : HIDDEN;
+      error = HIDDEN;
       return true;
     };
     // Back from a sleep or a hidden window: checked at once, not at the next tick.

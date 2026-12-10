@@ -458,9 +458,9 @@ describe('Lightning addresses: the invoice is checked in full', () => {
   it('an invoice with no expiry field lasts BOLT 11’s hour; an expired one is refused', async () => {
     const got = await ask({ expiry: null });
     expect(got.expiresAt).toBe(Math.floor(WALL / 1000) * 1000 + 3600_000);
-    await expect(ask({ expiry: null, invoice: (g) => ({ ...g, timestamp: g.timestamp - 3590 }) })).rejects.toThrow(/expired/);
-    await expect(ask({ expiry: 20 })).rejects.toThrow(/expired/);
-    await expect(ask({ invoice: (g) => ({ ...g, timestamp: g.timestamp - 3600 }) })).rejects.toThrow(/expired/);
+    await expect(ask({ expiry: null, invoice: (g) => ({ ...g, timestamp: g.timestamp - 3590 }) })).rejects.toThrow(/too little time left/);
+    await expect(ask({ expiry: 20 })).rejects.toThrow(/too little time left/);
+    await expect(ask({ invoice: (g) => ({ ...g, timestamp: g.timestamp - 3600 }) })).rejects.toThrow(/too little time left/);
   });
 
   it('refuses anything that is not a valid signed invoice', async () => {

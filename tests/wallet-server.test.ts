@@ -609,7 +609,7 @@ describe('boost by QR code (paid on the phone)', () => {
     const noField = lnurl([params(), { pr: signedInvoice({ amount: '1u', timestamp: at - 3500, descriptionHash: sha256(ALICE) }).invoice }]);
     expect(await noField.qr.invoice({ sats: 100, value: shared })).toMatchObject({ expiresInMs: 100_000, showForMs: 100_000 });
     const old = lnurl([params(), { pr: inv('1u', at - 700, 600) }]);
-    await expect(old.qr.invoice({ sats: 100, value: shared })).rejects.toThrow(/expired/);
+    await expect(old.qr.invoice({ sats: 100, value: shared })).rejects.toThrow(/too little time left/);
   });
 
   it('says "paid" only with proof: a preimage that hashes to this invoice’s payment hash', async () => {
