@@ -10,3 +10,23 @@ export const isArrow = (e: KeyboardEvent): boolean => e.key.startsWith('Arrow') 
 
 /** The browser is about to go back because of this key, unless it is cancelled. */
 export const isBrowserBack = (e: KeyboardEvent): boolean => (e.key === 'ArrowLeft' && e.altKey && !e.ctrlKey && !e.metaKey) || e.key === 'BrowserBack';
+
+/** The remote's 0 key (the top row's, or the number pad's). */
+export const isZeroKey = (e: KeyboardEvent): boolean => !withModifier(e) && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0');
+
+/** Somewhere typing goes: a 0 there is a 0, not a shortcut. */
+export function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || typeof el.closest !== 'function') return false;
+  return el.isContentEditable || !!el.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
+}
+
+/**
+ * Should the 0 key open Now Playing? Only with an episode loaded, not while typing, not with a
+ * dialog open (or the focus in one), and not on Now Playing itself.
+ */
+export function zeroOpensNowPlaying(e: KeyboardEvent, state: { episode: boolean; dialogs: number; screen: string }): boolean {
+  if (!isZeroKey(e) || !state.episode || state.dialogs > 0 || state.screen === 'player') return false;
+  if (isTypingTarget(e.target)) return false;
+  return !(e.target as HTMLElement | null)?.closest?.('[role="dialog"], dialog');
+}

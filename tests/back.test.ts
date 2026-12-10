@@ -134,6 +134,58 @@ describe('Back (Alt+Left) goes back one step, from everywhere', () => {
   });
 });
 
+describe('the remote’s 0 key opens Now Playing', () => {
+  const zero = (code = 'Digit0') => keydown('0', { code });
+
+  it('from a show and from Home, with an episode loaded (either 0 key); on Now Playing it does nothing', async () => {
+    await openShow();
+    await openPlayer();
+    await back();
+    expect(where()).toEqual(['show', 0]);
+    expect(zero().defaultPrevented).toBe(true);
+    await settle();
+    expect(where()).toEqual(['player', 0]);
+    // On Now Playing itself: nothing (no second Now Playing stacked).
+    const depth = app.router.stack.length;
+    expect(zero().defaultPrevented).toBe(false);
+    await settle();
+    expect(app.router.stack.length).toBe(depth);
+    app.router.openTab({ name: 'home' });
+    await settle(200);
+    expect(zero('Numpad0').defaultPrevented).toBe(true);
+    await settle();
+    expect(where()).toEqual(['player', 0]);
+  });
+
+  it('is a 0 while typing, does nothing with a dialog open, or with nothing loaded', async () => {
+    await openShow();
+    await openPlayer();
+    await back();
+    // Typing: an input on the page.
+    const input = document.createElement('input');
+    document.querySelector('main')!.append(input);
+    input.focus();
+    expect(zero().defaultPrevented).toBe(false);
+    await settle();
+    expect(where()).toEqual(['show', 0]);
+    input.remove();
+    // A dialog open (Share), the focus in it.
+    app.router.openDialog({ kind: 'share', episode: app.library.episodes[FEED]![0]!, show: app.library.show(FEED) });
+    await settle();
+    expect(zero().defaultPrevented).toBe(false);
+    await settle();
+    expect(where()).toEqual(['show', 1]);
+    await back();
+    // Nothing loaded.
+    app.player.stop();
+    await settle();
+    byKey('show-latest').focus();
+    expect(zero().defaultPrevented).toBe(false);
+    await settle();
+    expect(where()).toEqual(['show', 0]);
+  });
+});
+
 describe('the microphone, with OK held, let go and pressed', () => {
   it('one request a press; Cancel is not pressed by the same hold; Back tells Sofa at once', async () => {
     byKey('tab-search').click();

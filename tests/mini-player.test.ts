@@ -1,5 +1,5 @@
-// The bar along the bottom: the remote's media keys (SofaBaton U1 order and shapes), and the
-// artwork and title as one button that opens Now Playing.
+// The bar along the bottom: the remote's media keys (SofaBaton U1 order and shapes), then
+// "Now playing" with the remote's 0 key drawn on it.
 import { readFileSync } from 'node:fs';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -45,10 +45,20 @@ afterEach(async () => {
 });
 
 describe('the bar along the bottom', () => {
-  it('in the remote’s order: open, Rewind, Play/Pause, Fast forward, Stop; no "Now playing" button', () => {
-    expect(bar().map((b) => b.dataset.key)).toEqual(['mini-open', 'mini-back', 'mini-play', 'mini-fwd', 'mini-stop']);
-    expect(bar().map((b) => b.getAttribute('aria-label'))).toEqual(['Open Now Playing', 'Back 30 seconds', 'Play', 'Forward 10 seconds', 'Stop']);
-    expect(document.querySelector('footer.mini')!.textContent).not.toMatch(/now playing/i);
+  it('in the remote’s order: Rewind, Play/Pause, Fast forward, Stop, then Now playing; the artwork and title are not buttons', () => {
+    expect(bar().map((b) => b.dataset.key)).toEqual(['mini-back', 'mini-play', 'mini-fwd', 'mini-stop', 'mini-open']);
+    expect(bar().map((b) => b.getAttribute('aria-label'))).toEqual(['Back 30 seconds', 'Play', 'Forward 10 seconds', 'Stop', 'Now playing (0 on the remote)']);
+    expect(document.querySelector('footer.mini .art')!.closest('button, [data-focusable]')).toBeNull();
+    expect(document.querySelector('footer.mini .title')!.closest('button, [data-focusable]')).toBeNull();
+  });
+
+  it('Now playing shows the remote’s 0 key, drawn as a key cap, before its text', () => {
+    const open = byKey('mini-open');
+    const cap = open.querySelector('svg.key-cap')!;
+    expect(cap.querySelector('rect')!.getAttribute('rx')).not.toBeNull();
+    expect(cap.querySelector('text')!.textContent).toBe('0');
+    expect(open.firstElementChild).toBe(cap);
+    expect(open.textContent!.trim()).toBe('0Now playing');
   });
 
   it('draws the remote’s shapes: two triangles each way, a triangle or two bars, a square', () => {
@@ -98,21 +108,17 @@ describe('the bar along the bottom', () => {
     expect(stop).toHaveBeenCalledTimes(1);
   });
 
-  it('the artwork and title open Now Playing on OK', () => {
+  it('Now playing opens the player on OK', () => {
     const push = vi.spyOn(app.router, 'push').mockReturnValue();
-    const open = byKey('mini-open');
-    expect(open.tagName).toBe('BUTTON');
-    expect(open.querySelector('img, .art')).not.toBeNull();
-    expect(open.textContent).toContain('One');
-    open.click();
+    byKey('mini-open').click();
     expect(push).toHaveBeenCalledWith({ name: 'player' });
   });
 
-  it('arrows: Left and Right run along the bar (Left from Rewind reaches the open button); Up leaves it for the page', () => {
+  it('arrows: Left and Right run along the bar and stay put at its ends; Up leaves it for the page', () => {
     // Laid out as on the TV: the page above, the bar along the bottom.
     const boxes: Record<string, [number, number, number, number]> = {
       'tab-home': [80, 20, 160, 60], 'page-first': [80, 300, 400, 80],
-      'mini-open': [80, 940, 990, 130], 'mini-back': [1270, 960, 120, 90], 'mini-play': [1420, 960, 120, 90], 'mini-fwd': [1570, 960, 120, 90], 'mini-stop': [1720, 960, 120, 90],
+      'mini-back': [1000, 960, 120, 90], 'mini-play': [1145, 960, 120, 90], 'mini-fwd': [1290, 960, 120, 90], 'mini-stop': [1435, 960, 120, 90], 'mini-open': [1580, 960, 260, 90],
     };
     for (const [k, [left, top, w, h]] of Object.entries(boxes)) {
       const r = { left, top, right: left + w, bottom: top + h, width: w, height: h } as DOMRect;
@@ -123,7 +129,7 @@ describe('the bar along the bottom', () => {
     main.scrollTo = () => undefined;
     byKey('mini-back').focus();
     const path = ['ArrowLeft', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowUp'].map((k) => { moveFocus(k); return (document.activeElement as HTMLElement).dataset.key; });
-    expect(path).toEqual(['mini-open', 'mini-back', 'mini-play', 'mini-fwd', 'mini-stop', 'mini-stop', 'page-first']);
+    expect(path).toEqual(['mini-back', 'mini-play', 'mini-fwd', 'mini-stop', 'mini-open', 'mini-open', 'page-first']);
   });
 
   it('every key is at least as big as before (the 3.64rem skip symbols), with the app’s focus fill', () => {
@@ -131,5 +137,6 @@ describe('the bar along the bottom', () => {
     expect(css).toMatch(/\.media[^{]*\{[^}]*min-width: 6\.4rem[^}]*min-height: 4\.6rem/);
     for (const k of ['mini-back', 'mini-play', 'mini-fwd', 'mini-stop']) expect(byKey(k).classList.contains('btn'), k).toBe(true);
     expect(byKey('mini-open').classList.contains('btn')).toBe(true); // .btn:focus: the lime fill
+    expect(css).toMatch(/\.open \{[^}]*min-height: 4\.6rem/);
   });
 });
