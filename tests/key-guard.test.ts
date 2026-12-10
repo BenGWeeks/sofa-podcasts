@@ -51,8 +51,22 @@ describe('keyGuard', () => {
     expect(guard('wss://nos.lol', [{ kinds: [0], authors: [B, C] }, { kinds: [1], '#k': ['x'] }])).toEqual([{ kinds: [0], authors: [C] }, { kinds: [1], '#k': ['x'] }]);
     expect(guard('wss://nos.lol', [{ kinds: [0], authors: [B.toUpperCase()] }])).toBeNull();
   });
-  it('relay addresses compare as addresses; the stored key is read as saved', () => {
-    expect(relayKey('WSS://Relay.Example.com/')).toBe(relayKey('wss://relay.example.com'));
+  it('relay endpoints compare exactly: scheme and host case, a default port, no path as "/"; nothing else', () => {
+    expect(relayKey('WSS://Relay.Example.com')).toBe(relayKey('wss://relay.example.com/'));
+    expect(relayKey('wss://relay.example.com:443/')).toBe(relayKey('wss://relay.example.com/'));
+    expect(relayKey('ws://relay.example.com:80')).toBe(relayKey('ws://relay.example.com/'));
+    expect(relayKey('wss://nos.lol//')).not.toBe(relayKey('wss://nos.lol/'));
+    expect(relayKey('wss://relay.example.com/Path')).not.toBe(relayKey('wss://relay.example.com/path'));
+    expect(relayKey('wss://relay.example.com/?A=1')).not.toBe(relayKey('wss://relay.example.com/?a=1'));
+    expect(relayKey('wss://relay.example.com:4443/')).not.toBe(relayKey('wss://relay.example.com/'));
+    // Configured as wss://nos.lol//: the root endpoint is still another relay, and guarded.
+    const g = keyGuard({ configured: () => ['wss://nos.lol//'], keys: () => [B] });
+    expect(g('wss://nos.lol/', [{ kinds: [0], authors: [B, C] }])).toEqual([{ kinds: [0], authors: [C] }]);
+    expect(g('wss://nos.lol', [{ kinds: [0], authors: [B] }])).toBeNull();
+    expect(g('wss://NOS.lol//', [{ kinds: [0], authors: [B] }])).toEqual([{ kinds: [0], authors: [B] }]);
+  });
+
+  it('the stored key is read as saved', () => {
     expect(storedUserPubkey({ getItem: () => JSON.stringify({ session: { userPubkey: B } }) }, 'k')).toBe(B);
     expect(storedUserPubkey({ getItem: () => 'not json' }, 'k')).toBeNull();
   });
@@ -81,6 +95,27 @@ describe('the app’s readers', () => {
     await asking;
     expect(sentAnywhere()).toHaveLength(2);
     for (const m of sentAnywhere()) { expect(m).toContain(C); expect(m).not.toContain(B); }
+  });
+
+  it('B kept out of the question while signed in: not remembered as having no profile; asked about after signing out', async () => {
+    const { addAuthors } = await import('../src/lib/nostr/comments.ts');
+    // Relays that answer at once: nothing more (EOSE).
+    class Answering extends FakeSocket {
+      override send(data: string) { super.send(data); const sub = (JSON.parse(data) as string[])[1]; setTimeout(() => this.onmessage?.({ data: JSON.stringify(['EOSE', sub]) } as MessageEvent), 1); }
+    }
+    const r = new SocketReader(Answering as unknown as typeof WebSocket, ownKeyGuard);
+    const profiles = new Map();
+    localStorage.setItem(NOSTR_KEY, JSON.stringify({ session: { userPubkey: B } })); // B signed in (saved)
+    const people = () => [{ pubkey: B, author: { name: 'b', picture: '' } }, { pubkey: C, author: { name: 'c', picture: '' } }];
+    await addAuthors(people(), { relays: FALLBACKS, reader: r, profiles, maxWaitMs: 50, now: Math.floor(Date.now() / 1000) });
+    expect(sentAnywhere().every((m) => !m.includes(B))).toBe(true);
+    expect(profiles.has(C)).toBe(true); // asked, and has none
+    expect(profiles.has(B)).toBe(false); // never asked: not taken as having none
+    localStorage.clear(); // B signs out
+    FakeSocket.all = [];
+    await addAuthors([{ pubkey: B, author: { name: 'b', picture: '' } }], { relays: FALLBACKS, reader: r, profiles, maxWaitMs: 50, now: Math.floor(Date.now() / 1000) });
+    expect(sentAnywhere().length).toBeGreaterThan(0);
+    for (const m of sentAnywhere()) expect(m).toContain(B);
   });
 
   it('B alone, signing in before the sockets open: nothing is sent', async () => {

@@ -10,14 +10,21 @@ import type { Filter } from 'nostr-tools';
 /** Called just before a REQ: the filters to send on this relay, or null to send nothing. */
 export type BeforeSend = (relay: string, filters: Filter[]) => Filter[] | null;
 
-/** A relay address compared as an address: scheme and host lowercased, no trailing slash. */
+/**
+ * A relay endpoint, compared exactly: only the scheme and host are lowercased, a default port
+ * (443 for wss, 80 for ws) dropped, and no path counted as "/". The path (trailing slashes too)
+ * and the query are kept as written: wss://nos.lol// is not wss://nos.lol/.
+ */
 export function relayKey(relay: string): string {
-  try {
-    const u = new URL(relay);
-    return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}${u.search}`.toLowerCase();
-  } catch {
-    return relay.trim().toLowerCase();
-  }
+  const m = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)(.*)$/i.exec(relay.trim());
+  if (!m) return relay.trim();
+  const scheme = m[1]!.toLowerCase();
+  const at = m[2]!.lastIndexOf('@');
+  const user = at >= 0 ? m[2]!.slice(0, at + 1) : '';
+  let host = m[2]!.slice(at + 1).toLowerCase();
+  if ((scheme === 'wss' && host.endsWith(':443')) || (scheme === 'ws' && host.endsWith(':80'))) host = host.slice(0, host.lastIndexOf(':'));
+  const rest = m[3]!.startsWith('/') ? m[3]! : `/${m[3]!}`;
+  return `${scheme}://${user}${host}${rest}`;
 }
 
 export function keyGuard({ configured, keys }: { configured: () => readonly string[]; keys: () => readonly (string | null | undefined)[] }): BeforeSend {
