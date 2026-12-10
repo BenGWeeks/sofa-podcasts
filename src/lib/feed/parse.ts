@@ -4,8 +4,7 @@
  */
 import type { Episode, Show, TranscriptLink } from '../types.ts';
 import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../value.ts';
-import { attr, child, children, parsedAsWritten, parseXml, plainText, safeUrl, text } from './xml.ts';
-import { channelGuidOf, rssChannel } from './strict.ts';
+import { attr, child, children, parseXml, plainText, safeUrl, text } from './xml.ts';
 
 export class FeedError extends Error {}
 
@@ -47,14 +46,15 @@ export function trimFeed(xml: string, max = MAX_FEED_CHARS): string {
   const dateAt = (from: number) => Date.parse(/<pubDate[^>]*>\s*(?:<!\[CDATA\[)?([^<\]]+)/i.exec(xml.slice(from, from + 100_000))?.[1]?.trim() ?? '') || 0;
   // The newest of a few at each end: one old trailer pinned to the top says nothing about the rest.
   const newest = (some: number[]) => Math.max(...some.map(dateAt));
-  const room = max - first;
+  // What follows the last episode closes the feed; it can hold channel details, but not megabytes.
+  // It is counted first: the episodes get what is left, so the whole stays within `max`.
+  const after = xml.slice(end), tail = after.length < 100_000 ? after : '</channel></rss>';
+  const room = max - first - tail.length;
   const newestLast = newest(starts.slice(-SAMPLE)) > newest(starts.slice(0, SAMPLE));
   const from = newestLast ? starts.find((s) => end - s <= room) : first;
   const to = newestLast || end - first <= room ? end : starts.findLast((s) => s > first && s - first <= room);
-  if (from === undefined || to === undefined) throw new FeedError('That feed is too big');
-  const tail = xml.slice(end);
-  // What follows the last episode closes the feed; it can hold channel details, but not megabytes.
-  return xml.slice(0, first) + xml.slice(from, to) + (tail.length < 100_000 ? tail : '</channel></rss>');
+  if (room <= 0 || from === undefined || to === undefined) throw new FeedError('That feed is too big');
+  return xml.slice(0, first) + xml.slice(from, to) + tail;
 }
 
 /** "1:02:03", "62:03", "3723" or "3723.5" → seconds. */
@@ -183,10 +183,6 @@ export function parseFeed(xml: string, feedUrl: string): ParsedFeed {
   };
   const guid = text(child(channel, 'podcast', 'guid'));
   if (guid) show.podcastGuid = guid;
-  // The strict one (the show's identity), from this same parse: only of XML as written, and only
-  // the one channel of an rss root. The feed is never parsed a second time, in full, for it.
-  const strict = parsedAsWritten(doc) && rssChannel(doc) === channel ? channelGuidOf(channel) : undefined;
-  if (strict) show.feedGuid = strict;
   const medium = text(child(channel, 'podcast', 'medium')).toLowerCase();
   if (medium) show.medium = medium;
   const value = lightningValue(channel);

@@ -11,14 +11,6 @@ export interface Show {
   description: string;
   link: string;
   podcastGuid?: string;
-  /**
-   * What this read of the feed said of its identity: the https address it was finally read from
-   * (after redirects) and its strict `podcast:guid`, if it has one. The show's identity itself is
-   * pinned apart from this, in the library (Library.pins): a read only adds to it or marks it moved.
-   */
-  finalUrl?: string;
-  feedGuid?: string;
-
   /** podcast:medium (podcast, music, video, audiobook…). */
   medium?: string;
   value?: ValueBlock;
@@ -51,12 +43,7 @@ export interface Episode {
   season?: number;
   episode?: number;
   isVideo: boolean;
-  /** Saved by earlier test versions: what this copy's read said of the feed. Only an upgrade reads it. */
-  feed?: SavedFeed;
 }
-
-/** A feed's identity: the https address it was finally read from (after redirects), and its podcast:guid. */
-export interface SavedFeed { finalUrl?: string; feedGuid?: string }
 
 export interface Progress {
   /** Seconds into the episode. */

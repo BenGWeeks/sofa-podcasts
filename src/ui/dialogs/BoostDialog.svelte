@@ -14,9 +14,7 @@
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost } from '../../../shared/payments.ts';
-  import { boostDetails } from '../../lib/feed/payment-details.ts';
-  import { channelGuidOf, named, rssChannel } from '../../lib/feed/strict.ts';
-  import { MAX_FEED_CHARS } from '../../lib/feed/parse.ts';
+  import { episodeDetails, readPaymentFeed, sameFeed, type FeedRead } from '../../lib/feed/payment-details.ts';
   import { qrRecipient, UNUSABLE_MESSAGE, type ValueBlock } from '../../lib/value.ts';
   import type { EventTemplate } from 'nostr-tools/pure';
   import { sats } from '../actions.ts';
@@ -30,26 +28,20 @@
   /** The show as the library has it now, else the one the dialog was opened with: its name. */
   const show = untrack(() => app.library.show(episode.showKey) ?? dialog.show);
   /**
-   * The show's pinned feed identity, followed live: if it is found to have moved while this is
-   * open (a refresh, or this dialog's own read), every way to pay goes at once.
-   */
-  const pin = $derived(app.library.pin(episode.showKey));
-  const moved = $derived(!!pin?.moved);
-  /**
    * Who to pay comes only from the feed, read and parsed afresh (by this version) when the dialog
    * opens: never from saved data (the library, the queue, history), whichever version saved it.
-   * Until that is done there is nothing to choose; if it can't be done, nothing can be paid.
+   * And only from the feed the owner confirmed for this show's tips (TipFeeds): a read that isn't
+   * exactly that one is shown to them to confirm first. Until all that is done there is nothing to
+   * choose; if it can't be done, nothing can be paid.
    */
-  let check = $state<'checking' | 'failed' | 'untippable' | 'confirm' | 'done'>('checking');
-  /**
-   * A show whose feed address isn't known (an older version saved it without): this dialog's own
-   * read of the feed, offered to the owner to confirm as the show's feed. Only a fresh read made
-   * here, within the library's size limit and well-formed as written.
-   */
-  interface FeedOffer { fetched: { xml: string; finalUrl: string }; finalUrl: string; feedGuid?: string; host: string; title: string }
-  let offer = $state.raw<FeedOffer | null>(null);
-  /** Why it is untippable, when the reason is the feed's identity. */
-  let why = $state<'other-feed' | 'moved' | 'not-pinned' | ''>('');
+  let check = $state<'checking' | 'failed' | 'untippable' | 'confirm' | 'not-saved' | 'done'>('checking');
+  /** This dialog's read, offered to the owner: first for this show, or the feed has changed since they confirmed one. */
+  let offer = $state.raw<FeedRead | null>(null);
+  let changed = $state(false);
+  /** The read in use: the confirmed feed, as read here. Everything paid comes from it. */
+  let read: FeedRead | null = null;
+  /** Why it is untippable, when the reason is the feed itself. */
+  let why = $state<'too-big' | 'not-https' | ''>('');
   let value = $state<ValueBlock | undefined>(undefined);
   let checks = 0;
   // Each way to pay only when it is unlocked in the build. The QR choice is named from the same
@@ -122,9 +114,10 @@
 
   /** The invoice for the phone to pay. The amount and message can't change while it is fetched. */
   async function showCode() {
+    if (busy) return;
     error = '';
     busy = true;
-    if (check !== 'done' || !value || value.unusable) { busy = false; return; }
+    if (check !== 'done' || !value || value.unusable || !(await stillConfirmed())) { busy = false; return; }
     const asked = { amount, message, address: recipient?.address };
     // Timed from when it was asked for, not when the answer came: time on the way only shortens it.
     const askedAt = performance.now(), askedAtWall = Date.now();
@@ -160,106 +153,89 @@
   }
 
   /**
-   * The feed, read again (https on every hop) and parsed strictly now, for this dialog. Only this
-   * exact episode in it will do, found by its whole guid: its own block (even an unusable one:
-   * then nothing is paid), else the show's. If the feed can't be read, isn't well-formed XML, or
-   * hasn't got exactly one such episode, there is nothing to pay.
+   * The feed, read again (https on every hop) and parsed strictly now, for this dialog: its size
+   * first (too big, and it is never parsed), then one parse for both its identity and who to pay.
+   * Not exactly the feed confirmed for this show's tips (or none confirmed yet): the owner is asked.
+   * Then only this exact episode in it will do, found by its whole guid: its own block (even an
+   * unusable one: then nothing is paid), else the show's. If the feed can't be read, isn't
+   * well-formed XML, or hasn't got exactly one such episode, there is nothing to pay.
    */
   async function checkDetails() {
     const mine = ++checks;
     check = 'checking';
     value = undefined;
+    read = null;
+    offer = null;
+    why = '';
     error = '';
     try {
       const fetched = await payApi.paymentFeed(episode.showKey);
       if (gone || mine !== checks) return;
-      // What this read says of the feed goes into the pin first: another address or guid marks the
-      // show moved (for good), wherever it is seen.
-      app.library.observe(episode.showKey, { finalUrl: fetched.finalUrl, feedGuid: strictGuid(fetched.xml) });
-      // No address pinned (and not moved): the owner may confirm this read as the show's feed.
-      const now = untrack(() => pin);
-      if (!now?.moved && !now?.finalUrl) {
-        const read = offerOf(fetched);
-        if (read) { offer = read; check = 'confirm'; return; }
+      const got = readPaymentFeed(fetched);
+      if (typeof got === 'string') {
+        why = got === 'too-big' || got === 'not-https' ? got : '';
+        check = why ? 'untippable' : 'failed';
+        return;
       }
-      settleCheck(fetched);
+      const confirmed = await app.tipFeeds.get(episode.showKey);
+      if (gone || mine !== checks) return;
+      if (!sameFeed(confirmed, got)) { offer = got; changed = !!confirmed; check = 'confirm'; return; }
+      settleCheck(got);
     } catch {
       if (!gone && mine === checks) check = 'failed';
     }
   }
 
-  /** The pinned feed, and in it the episode as it was opened: its saved guid, unique, with its saved audio address. */
-  function settleCheck(fetched: { xml: string; finalUrl: string }) {
-    const found = boostDetails(fetched, untrack(() => pin), episode);
-    if (!found.found) {
-      why = found.reason === 'other-feed' || found.reason === 'moved' || found.reason === 'not-pinned' ? found.reason : '';
-      check = found.reason === 'not-xml' || found.reason === 'not-a-feed' ? 'failed' : 'untippable';
-      return;
-    }
+  /** In the confirmed read, the episode as it was opened: its saved guid, unique, with its saved audio address. */
+  function settleCheck(got: FeedRead) {
+    const found = episodeDetails(got.channel, { guid: episode.guid, audioUrl: episode.enclosure.url });
+    if (!found.found) { check = 'untippable'; return; }
+    read = got;
     value = found.value;
     check = 'done';
   }
 
-  /** This read, as an offer to confirm: https, within the size limit, well-formed RSS as written. */
-  function offerOf(fetched: { xml: string; finalUrl: string }): FeedOffer | null {
-    if (!fetched.finalUrl.startsWith('https://') || fetched.xml.length > MAX_FEED_CHARS) return null;
+  /**
+   * "Use this feed for tips": saved as the show's tip feed, and only once that is saved does
+   * anything follow (the usual choices; nothing is paid in this step). Not saved: says so, and stops.
+   */
+  async function confirmFeed() {
+    const got = offer, mine = checks;
+    if (!got || gone || busy) return;
+    busy = true;
     try {
-      const doc = new DOMParser().parseFromString(fetched.xml, 'application/xml');
-      if (doc.getElementsByTagName('parsererror').length) return null;
-      const channel = rssChannel(doc);
-      if (!channel) return null;
-      const title = (named(channel, null, 'title')[0]?.textContent ?? '').trim().slice(0, 200);
-      const feedGuid = channelGuidOf(channel);
-      return { fetched, finalUrl: fetched.finalUrl, ...(feedGuid ? { feedGuid } : {}), host: new URL(fetched.finalUrl).host, title };
-    } catch { return null; }
-  }
-
-  /** "Use this feed for tips": pinned from this dialog's read. Nothing is paid: the usual choices follow. */
-  function confirmFeed() {
-    const read = offer;
+      await app.tipFeeds.confirm(episode.showKey, { finalUrl: got.finalUrl, feedGuid: got.feedGuid });
+    } catch {
+      if (!gone && mine === checks) { offer = null; check = 'not-saved'; }
+      return;
+    } finally { busy = false; }
+    if (gone || mine !== checks) return;
     offer = null;
-    if (!read || gone || untrack(() => pin)?.moved) return;
-    if (!app.library.confirmPin(episode.showKey, { finalUrl: read.finalUrl, feedGuid: read.feedGuid })) { check = 'untippable'; why = 'not-pinned'; return; }
-    settleCheck(read.fetched);
-  }
-
-  /** The feed's strict podcast:guid (only of XML as written: the payment check parses it so too). */
-  function strictGuid(xml: string): string | undefined {
-    try {
-      const doc = new DOMParser().parseFromString(xml, 'application/xml');
-      if (doc.getElementsByTagName('parsererror').length) return undefined;
-      const channel = rssChannel(doc);
-      return channel ? channelGuidOf(channel) : undefined;
-    } catch { return undefined; }
+    settleCheck(got);
   }
 
   /**
-   * Moved while open: nothing more can be paid. A code on screen goes, a review is cancelled, and
-   * it says why. A payment already sent is left to finish and be reported.
+   * Before every payment action: the feed in use is still exactly the one confirmed for this show
+   * (read from storage afresh: another dialog may have confirmed another meanwhile). If not, it
+   * reads the feed afresh (asking the owner again if it differs), and nothing is paid now.
    */
-  $effect(() => {
-    if (!moved) return;
-    untrack(() => {
-      if (step === 'sending' || step === 'done' || step === 'paid') return;
-      checks++; // a check under way is not used
-      hideCode();
-      if (prepared) void payApi.cancelBoost(prepared.confirmId).catch(() => undefined);
-      prepared = null;
-      note = null;
-      value = undefined;
-      offer = null;
-      why = 'moved';
-      check = 'untippable';
-      step = 'choose';
-    });
-  });
+  async function stillConfirmed(): Promise<boolean> {
+    const using = read;
+    let confirmed;
+    try { confirmed = await app.tipFeeds.get(episode.showKey); } catch { confirmed = undefined; }
+    if (gone) return false;
+    if (using && read === using && check === 'done' && sameFeed(confirmed, using)) return true;
+    void checkDetails();
+    return false;
+  }
 
   async function review() {
+    if (busy) return;
     error = '';
     busy = true;
     const asked = { amount, message };
     try {
-      if (check !== 'done' || !value || value.unusable || gone) return;
+      if (check !== 'done' || !value || value.unusable || gone || !(await stillConfirmed())) return;
       const got = await app.prepareBoost({ sats: amount, message, value, meta: app.meta(episode, show) });
       if (gone || asked.amount !== amount || asked.message !== message || got.totalSats > amount) { void payApi.cancelBoost(got.confirmId).catch(() => undefined); return; }
       prepared = got;
@@ -279,12 +255,24 @@
   }
 
   async function send() {
-    if (!prepared) return;
+    if (!prepared || busy) return;
     // What the review showed: the note is posted as it is, or not at all.
-    const shown = note, total = prepared.totalSats;
+    const shown = note, total = prepared.totalSats, confirmId = prepared.confirmId;
+    busy = true;
+    const ok = await stillConfirmed();
+    busy = false;
+    if (!ok) {
+      // The confirmed feed changed since the review: nothing is sent; a fresh read is under way.
+      void payApi.cancelBoost(confirmId).catch(() => undefined);
+      prepared = null;
+      note = null;
+      step = 'choose';
+      return;
+    }
+    if (gone || prepared?.confirmId !== confirmId) return;
     step = 'sending';
     try {
-      result = await app.confirmBoost(prepared.confirmId);
+      result = await app.confirmBoost(confirmId);
       step = 'done';
       if (shown && result.paidSats === total && !result.unknownSats) {
         noteStatus = 'Posting to Nostr (sign on your phone)…';
@@ -297,9 +285,13 @@
     } catch (e) {
       // 400: refused before anything was sent. Anything else (the server unreachable or failing
       // part-way): it can't be known whether money moved.
-      error = e instanceof ApiError && e.status === 400 ? e.message : 'Not sure this went through: check your wallet before trying again.';
+      const said = e instanceof ApiError && e.status === 400 ? e.message : 'Not sure this went through: check your wallet before trying again.';
       prepared = null;
+      note = null;
       step = 'choose';
+      // Never back to the old choices: the feed is read afresh (and checked against the confirmed one) first.
+      if (!gone) void checkDetails();
+      error = said;
     }
   }
 
@@ -388,24 +380,33 @@
     <p class="muted" aria-busy="true">Checking payment details…</p>
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if check === 'confirm' && offer}
-    <p>Tips need this show’s feed confirmed.</p>
-    <p class="muted" data-key="boost-feed">Feed: <b>{offer.host}</b>{#if offer.title}, “{offer.title}”{/if}</p>
-    <p class="muted small">An earlier version didn’t keep where this show’s feed comes from. If this is the show you subscribed to, its feed decides who is paid from now on, and tips stop if it ever moves.</p>
+    {#if changed}
+      <p data-key="boost-feed">This show’s feed has changed to <b>{offer.host}</b>{#if offer.title}, “{offer.title}”{/if}. Use the new feed for tips?</p>
+      <p class="muted small">Its feed decides who is paid. Nothing is paid until you choose an amount.</p>
+    {:else}
+      <p>Tips need this show’s feed confirmed.</p>
+      <p class="muted" data-key="boost-feed">Feed: <b>{offer.host}</b>{#if offer.title}, “{offer.title}”{/if}</p>
+      <p class="muted small">If this is the show you mean, its feed decides who is paid. Sofa asks again whenever the feed changes.</p>
+    {/if}
+    {#if error}<p class="err">{error}</p>{/if}
     <div class="row">
-      <button class="btn primary" data-focusable data-autofocus data-key="boost-confirm-feed" onclick={confirmFeed}>Use this feed for tips</button>
+      <button class="btn primary" data-focusable data-autofocus data-key="boost-confirm-feed" disabled={busy} onclick={confirmFeed}>{changed ? 'Use the new feed for tips' : 'Use this feed for tips'}</button>
       <button class="btn" data-focusable data-key="boost-confirm-cancel" onclick={close}>Cancel</button>
     </div>
+  {:else if check === 'not-saved'}
+    <p data-key="boost-not-saved">Couldn’t save that, nothing was paid.</p>
+    <div class="row">
+      <button class="btn primary" data-focusable data-autofocus data-key="boost-recheck" onclick={checkDetails}>Try again</button>
+      <button class="btn" data-focusable onclick={close}>Close</button>
+    </div>
   {:else if check === 'untippable'}
-    {#if why === 'moved'}
-      <p>This show’s feed has moved, so tips are off for it.</p>
-      <p class="muted small">Its address now leads to a different feed from the one this show was first read from.</p>
-    {:else}
-      <p>This episode can’t be tipped from here.</p>
-      <p class="muted small">{why === 'not-pinned' ? 'Sofa doesn’t know which feed this show was first read from, and its feed couldn’t be read well enough to confirm it here.' : why === 'other-feed' ? 'Its feed was read from somewhere other than where this show was first read from.' : 'Its feed has no single item with both its id and its audio address, or that item’s payment details are given more than once.'}</p>
-    {/if}
+    <p>This episode can’t be tipped from here.</p>
+    <p class="muted small">{why === 'too-big' ? 'Its feed is too large to check here.' : why === 'not-https' ? 'Its feed isn’t read over https all the way.' : 'Its feed has no single item with both its id and its audio address, or that item’s payment details are given more than once.'}</p>
+    {#if error}<p class="err">{error}</p>{/if}
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if check === 'failed'}
     <p>Couldn’t check this episode’s payment details. Try again.</p>
+    {#if error}<p class="err">{error}</p>{/if}
     <div class="row">
       <button class="btn primary" data-focusable data-autofocus data-key="boost-recheck" onclick={checkDetails}>Try again</button>
       <button class="btn" data-focusable onclick={close}>Close</button>

@@ -4,7 +4,6 @@
  */
 import { api } from '../api.ts';
 import { parseFeed, type ParsedFeed } from '../feed/parse.ts';
-import type { FeedPin } from '../feed/payment-details.ts';
 import type { OpmlFeed } from '../feed/opml.ts';
 import type { KV } from '../kv.ts';
 import type { Episode, Progress, Show } from '../types.ts';
@@ -14,10 +13,6 @@ import { dequeue, enqueue, inProgress, isPartHeard, KEEP_STARTED, moveInQueue, n
 export const KEEP_BROWSED = 5;
 const PROGRESS = 'progress:';
 const STARTED = 'started:';
-/** The shows' pinned feed identities, saved apart from the shows (see #observe). */
-const PINS = 'pins';
-/** What a read says of a feed's identity. */
-export interface FeedRead { finalUrl?: string; feedGuid?: string }
 /** After a failed save. */
 const SAVE_RETRY_MS = 30_000;
 
@@ -29,17 +24,8 @@ interface Started {
 
 export type FeedLoader = (feedUrl: string) => Promise<ParsedFeed>;
 
-/**
- * A feed through the server, with what this read says of its identity: where it was finally read
- * from (https only) and its strict podcast:guid (read inside the one size-bounded parse). The
- * library pins the show's identity from the first such read (see #observe).
- */
-export const loadFeedViaServer: FeedLoader = async (feedUrl) => {
-  const { text, finalUrl } = await api.fetchFeed(feedUrl);
-  const parsed = parseFeed(text, feedUrl);
-  if (finalUrl.startsWith('https://')) parsed.show.finalUrl = finalUrl;
-  return parsed;
-};
+/** A feed through the server. Which feed gets tips is never decided here: only in Boost (see TipFeeds). */
+export const loadFeedViaServer: FeedLoader = async (feedUrl) => parseFeed(await api.fetchText(feedUrl), feedUrl);
 
 /** Run `fn` over `items`, `limit` at a time. */
 async function pool<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -58,12 +44,6 @@ export class Library {
   loaded = $state(false);
   /** Shows whose feed did not answer (or was not a feed) last time, for the Library to say so. */
   stale = $state<Record<string, true>>({});
-  /**
-   * Each show's feed identity, pinned when it is first read and kept apart from the show (a
-   * refresh replaces the show, never this), for as long as the show is subscribed or any saved
-   * episode (Up next, Continue listening, progress) is one of its.
-   */
-  pins = $state<Record<string, FeedPin>>({});
 
   /** Shows seen while browsing (not subscribed): kept for this session only. The latest is last. */
   #browsed = new Map<string, Show>();
@@ -95,13 +75,12 @@ export class Library {
   continueListening = $derived(inProgress(this.progress, this.episodeIndex));
 
   async load(): Promise<void> {
-    const [shows, progress, old, queue, started, pins] = await Promise.all([
+    const [shows, progress, old, queue, started] = await Promise.all([
       this.#kv.get<Record<string, Show>>('shows'),
       this.#kv.list<Progress>(PROGRESS),
       this.#kv.get<Record<string, Progress>>('progress'),
       this.#kv.get<Episode[]>('queue'),
       this.#kv.list<Started>(STARTED),
-      this.#kv.get<Record<string, FeedPin>>(PINS),
     ]);
     this.shows = shows ?? {};
     this.progress = { ...old, ...progress };
@@ -111,9 +90,6 @@ export class Library {
     const lists: Record<string, Episode[]> = {};
     await Promise.all(Object.keys(this.shows).map(async (key) => { lists[key] = (await this.#kv.get<Episode[]>(`episodes:${key}`)) ?? []; }));
     this.episodes = lists;
-    this.pins = pins ?? this.#upgradePins(started);
-    this.#prunePins();
-    void this.#savePins();
     for (const e of this.continueListening) this.#keepStarted(e); // earlier versions did not keep all of them
     this.loaded = true;
     // Earlier versions kept all progress in one record, rewritten every few seconds: split it up.
@@ -122,97 +98,6 @@ export class Library {
     const split = Object.keys(old ?? {}).filter((id) => !progress[id] && this.progress[id]);
     await this.#kv.change(Object.fromEntries(split.map((id) => [PROGRESS + id, $state.snapshot(this.progress[id])])), [...drop.map((id) => PROGRESS + id), ...(old ? ['progress'] : [])]);
     await this.flush();
-  }
-
-  // --- the shows' pinned identities ---
-
-  /** A show's pin: none for a show never read here, nor for one an older version saved without its address. */
-  pin(key: string): FeedPin | undefined {
-    return this.pins[key];
-  }
-
-  /**
-   * The first start of this version: pins from what was saved, never from a fresh read (a
-   * subscription that now leads elsewhere would pin the wrong feed). A show pinned by a test
-   * version (`pinned`, strict) keeps that pin and whether it had moved. Otherwise the address its
-   * show or a saved episode copy was finally read from, with no guid: earlier copies' guids came
-   * from a lenient reader, so the guid is not known yet. With nothing saved, a pin that knows no
-   * address: no read fills it; only the owner can, confirming the feed in Boost (confirmPin).
-   */
-  #upgradePins(started: Record<string, Started>): Record<string, FeedPin> {
-    type Old = Show & { pinned?: { finalUrl?: string; feedGuid?: string }; moved?: true };
-    const now = Date.now(), pins: Record<string, FeedPin> = {};
-    const copies = [...this.queue, ...Object.values(started).map((s) => s.episode), ...Object.values(this.episodes).flat()];
-    const oldShows = new Map<string, Old>();
-    for (const s of Object.values(started)) if (s.show) oldShows.set(s.show.key, s.show as Old);
-    for (const [key, show] of Object.entries(this.shows)) oldShows.set(key, show as Old);
-    for (const key of new Set([...oldShows.keys(), ...copies.map((e) => e.showKey)])) {
-      const show = oldShows.get(key);
-      const https = (u?: string) => (u?.startsWith('https://') ? u : undefined);
-      if (https(show?.pinned?.finalUrl)) {
-        pins[key] = { finalUrl: show!.pinned!.finalUrl!, ...(show!.pinned!.feedGuid ? { feedGuid: show!.pinned!.feedGuid } : {}), ...(show!.moved ? { moved: true as const } : {}), firstSeen: now };
-        continue;
-      }
-      const finalUrl = https(show?.finalUrl) ?? copies.map((e) => (e.showKey === key ? https(e.feed?.finalUrl) : undefined)).find(Boolean);
-      // No address saved: a pin that knows none, so no read can make one (see subscribe).
-      pins[key] = finalUrl ? { finalUrl, firstSeen: now } : { firstSeen: now };
-    }
-    return pins;
-  }
-
-  /** Is any saved episode one of this show's? */
-  #referred(key: string): boolean {
-    const prefix = `${key}\u0001`;
-    return this.queue.some((e) => e.showKey === key) || Object.values(this.#started).some((s) => s.episode.showKey === key)
-      || Object.keys(this.progress).some((id) => id.startsWith(prefix));
-  }
-
-  /** Forget the pins of shows nothing refers to any more. */
-  #prunePins(): void {
-    const keep = Object.entries(this.pins).filter(([key]) => this.isSubscribed(key) || this.#referred(key));
-    if (keep.length !== Object.keys(this.pins).length) this.pins = Object.fromEntries(keep);
-  }
-
-  async #savePins(): Promise<void> {
-    try { await this.#kv.set(PINS, $state.snapshot(this.pins)); } catch { /* saved with the next change */ }
-  }
-
-  /**
-   * What a read said of a show's feed, held against its pin. No pin yet: this read makes it
-   * (only a library read, `create`, and only from an https address). A pin with no guid takes the
-   * first strict guid read at its address. A read from another address, or with another guid,
-   * marks the show moved, for good (tips are off for it). Nothing else ever changes a pin. Says
-   * whether this read is the pinned feed.
-   */
-  observe(key: string, read: FeedRead, create = false): boolean {
-    const pin = this.pins[key];
-    if (!pin) {
-      if (!create || !read.finalUrl?.startsWith('https://')) return false;
-      this.pins = { ...this.pins, [key]: { finalUrl: read.finalUrl, ...(read.feedGuid ? { feedGuid: read.feedGuid } : {}), firstSeen: Date.now() } };
-      void this.#savePins();
-      return true;
-    }
-    if (pin.moved || !pin.finalUrl) return false;
-    let next: FeedPin | undefined;
-    if (read.finalUrl !== pin.finalUrl || (pin.feedGuid && read.feedGuid && read.feedGuid !== pin.feedGuid)) next = { ...pin, moved: true };
-    else if (!pin.feedGuid && read.feedGuid) next = { ...pin, feedGuid: read.feedGuid };
-    if (next) {
-      this.pins = { ...this.pins, [key]: next };
-      void this.#savePins();
-    }
-    return !next?.moved;
-  }
-
-  /**
-   * The owner confirmed a read (Boost's own) as the show's feed: the pin, for a show with no
-   * address pinned. Never for a moved show, and never over a pin that knows its address.
-   */
-  confirmPin(key: string, read: FeedRead): boolean {
-    const pin = this.pins[key];
-    if (pin?.moved || pin?.finalUrl || !read.finalUrl?.startsWith('https://')) return false;
-    this.pins = { ...this.pins, [key]: { finalUrl: read.finalUrl, ...(read.feedGuid ? { feedGuid: read.feedGuid } : {}), firstSeen: Date.now() } };
-    void this.#savePins();
-    return true;
   }
 
   /** Keep the episodes of the last few shows looked at, not of every show ever opened. */
@@ -263,8 +148,6 @@ export class Library {
    */
   #follow(showKey: string, next: Episode[]): void {
     for (const e of this.episodes[showKey] ?? []) this.#keepStarted(e);
-    // A read of another feed than the pinned one (the show has moved) rewrites no saved copy.
-    if (this.#otherRead.has(next)) return;
     const latest = new Map(next.map((e) => [e.id, e]));
     const changed = (old: Episode): Episode | undefined => {
       const now = latest.get(old.id);
@@ -292,21 +175,10 @@ export class Library {
     return this.shows[key] ?? this.#browsed.get(key) ?? Object.values(this.#started).find((s) => s.episode.showKey === key)?.show;
   }
 
-  /** Episode lists from reads that aren't the pinned feed (it has moved): they update no saved copy (#follow). */
-  #otherRead = new WeakSet<Episode[]>();
-
-  /** A read, held against the show's pin (see observe). */
-  #pin(parsed: ParsedFeed): ParsedFeed {
-    const { show } = parsed;
-    const same = this.observe(show.key, { finalUrl: show.finalUrl, feedGuid: show.feedGuid }, true);
-    if (!same && this.pins[show.key]?.finalUrl) this.#otherRead.add(parsed.episodes);
-    return parsed;
-  }
-
   #fetch(feedUrl: string): Promise<ParsedFeed> {
     let fetching = this.#fetching.get(feedUrl);
     if (!fetching) {
-      fetching = this.#load(feedUrl).then((parsed) => this.#pin(parsed)).finally(() => this.#fetching.delete(feedUrl));
+      fetching = this.#load(feedUrl).finally(() => this.#fetching.delete(feedUrl));
       this.#fetching.set(feedUrl, fetching);
     }
     return fetching;
@@ -337,8 +209,6 @@ export class Library {
     this.shows = rest;
     delete this.stale[key];
     if (removed) this.#browse(removed);
-    this.#prunePins();
-    void this.#savePins();
     await this.#kv.set('shows', $state.snapshot(this.shows));
     await this.#kv.del(`episodes:${key}`);
     await this.flush();

@@ -93,34 +93,33 @@ there is no budget for this: every payment is approved on the phone.
   The screen says who and where, next to the amount: "Boost to Alice (alice@example.com)". A
   show whose recipients are all keysend nodes can't be paid this way: the screen says "This
   show needs a connected wallet" and offers Add wallet.
-- **The trust model: the feed's publisher decides who gets paid for their show.** The TV never
-  takes recipients from another feed, pays nothing when it can't tell which item is meant, and
-  shows who will be paid before anything is. What a publisher contradicts in their own feed
-  (two items sharing an audio file, an XHTML guid beside a real one) is accepted as theirs.
-- **Each show's feed identity is pinned once, and kept apart from the show.** The library keeps
-  a pin per show (`pins`: the https address its feed was finally read from after redirects, its
-  `podcast:guid`, whether it has moved, and when it was first seen), for as long as the show is
-  subscribed or any saved episode (Up next, Continue listening, progress) is one of its; a
-  refresh replaces the show but never the pin.
-  - The first read of a show pins it. The guid is read strictly (exactly one, in the podcast
-    namespace, directly in the channel), inside the library's one size-bounded parse of the feed.
-  - A pin with no guid takes the first strict guid read at its address.
-  - A read from another address, or with a different guid, marks the show **moved**, for good,
-    whether a refresh sees it or Boost's own read of the feed. Boost then says "This show's feed
-    has moved, so tips are off for it", at once, even while it is open (a code on screen goes).
-  - A read of a moved feed rewrites no saved episode (Up next, Continue listening).
-  - **Upgrading** pins from what was saved, never from a fresh read: the address a show or a
-    saved episode was finally read from (an earlier copy's guid isn't trusted: the guid is then
-    not known yet). A show saved with no such address (any show saved by an earlier release), and
-    any show never read by the library, has no pin: Boost then reads the feed and asks "Tips need
-    this show's feed confirmed. Feed: <host>, <title>", with **Use this feed for tips** and
-    Cancel. Only that dialog's own fresh read can be confirmed (https, within the library's size
-    limit, well-formed XML as written); confirming pins its address and strict guid and pays
-    nothing: the usual choices follow, naming the recipient. Cancel pins nothing. A moved show is
-    never offered this: it stays refused.
-
-  Boost reads the feed again and pays only if it was finally read from exactly the pinned address
-  (and, where both have one, with the same `podcast:guid`).
+- **The trust model: the feed's publisher decides who gets paid for their show, and the owner
+  confirms which feed that is.** The TV never takes recipients from another feed, pays nothing
+  when it can't tell which item is meant, and shows who will be paid before anything is. What a
+  publisher contradicts in their own feed (two items sharing an audio file, an XHTML guid beside a
+  real one) is accepted as theirs.
+- **The owner confirms which feed gets tips, and Sofa asks again whenever the feed changes.**
+  - The first tip for any show asks: Boost reads the feed and shows "Tips need this show's feed
+    confirmed. Feed: <host>, <title>" (the final host after redirects, and the channel's title,
+    both from that read), with **Use this feed for tips** and Cancel.
+  - Confirming saves that read's https address and its strict `podcast:guid` (exactly one, in the
+    podcast namespace, directly in the channel) as the show's tip feed (`tip-feed:<show>` in the
+    TV's browser storage). Only once that is saved do the usual choices follow, naming the
+    recipient; nothing is paid in that step. If it can't be saved, Boost says "Couldn't save
+    that, nothing was paid" and stops. Cancel saves nothing and pays nothing.
+  - Every later Boost must read exactly the confirmed feed: the same final address, and the same
+    guid when the confirmed one has one (one confirmed without a guid, now read with one, counts
+    as changed). Otherwise it says "This show's feed has changed to <new host>, "<title>". Use
+    the new feed for tips?", and only that explicit choice makes it the tip feed.
+  - Before every payment action (Show QR code, Pay from wallet, Send) Boost checks the saved tip
+    feed again; if another feed was confirmed meanwhile, it reads the feed afresh (asking again)
+    and pays nothing. A failed Send goes back to a fresh read too, never to the earlier choices.
+  - Nothing else ever sets the tip feed: library reads, refreshes and saved episodes play no part
+    in it, and records from earlier test versions are not read (the first tip asks).
+  - The episode is looked for only inside that confirmed read: by its exact guid, then its audio
+    address; two items with that guid pay nothing.
+  - The read's size is checked before it is parsed (over the library's 5,000,000-character limit,
+    it is refused unparsed); then one strict parse serves both who the feed is and who is paid.
 - **Who to pay comes only from the feed, read again when Boost opens.** The TV fetches the feed
   through its own route (`/api/payment-details`: https on every hop, a redirect to http refused
   before it is followed) and reads it there and then, and both the QR code and the wallet use

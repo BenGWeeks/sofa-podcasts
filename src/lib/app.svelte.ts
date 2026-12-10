@@ -6,6 +6,7 @@ import type { ServerConfig } from '../../shared/api.ts';
 import { AUTO_STATUS, WALLET } from '../../shared/features.ts';
 import { api, payApi } from './api.ts';
 import { idbKV } from './kv.ts';
+import { TipFeeds } from './feed/tip-feeds.ts';
 import { Library } from './library/library.svelte.ts';
 import { Router } from './nav/router.svelte.ts';
 import { NostrClient, RelayPublisher, StatusController, localNostrStorage, shareNote, boostNote, type SharedItem } from './nostr/index.ts';
@@ -42,6 +43,8 @@ class App {
 
   router = new Router();
   library = new Library(idbKV());
+  /** Which feed gets each show's tips: only what the owner confirmed in Boost. */
+  tipFeeds = new TipFeeds(idbKV());
   nostr: NostrClient;
   status: StatusController;
   player: Player;

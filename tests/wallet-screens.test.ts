@@ -17,9 +17,7 @@ let replies: Record<string, (init?: RequestInit) => unknown> = {};
 let statuses: Record<string, number> = {};
 /** Where the payment feed was finally read from (after redirects). */
 let finalUrl = FEED_URL;
-/** Where the library's own reads of a feed (/api/fetch) were finally read from. */
-let libraryFinalUrl = FEED_URL;
-/** The show as opened (its identity is pinned in the library: see beforeEach). */
+/** The show as opened (its feed is confirmed for tips: see beforeEach). */
 const OPENED_SHOW = { key: FEED_URL, feedUrl: FEED_URL, title: 'Show', author: '', image: '', description: '', link: '' } as Show;
 const asked: string[] = [];
 vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
@@ -30,11 +28,13 @@ vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
   // { raw }: sent as it is (a feed's XML).
   const text = body && typeof body === 'object' && 'raw' in body ? String((body as { raw: string }).raw) : JSON.stringify(body);
   // The payment feed says where it was finally read from: by default, where the episode was opened from.
-  const headers = key === 'GET /api/payment-details' ? { 'x-final-url': finalUrl } : key === 'GET /api/fetch' ? { 'x-final-url': libraryFinalUrl } : undefined;
+  const headers = key === 'GET /api/payment-details' ? { 'x-final-url': finalUrl } : undefined;
   return reply ? new Response(text, { status: statuses[key] ?? 200, headers }) : new Response('{"error":"Unknown"}', { status: 404 });
 });
 
 const { app } = await import('../src/lib/app.svelte.ts');
+const { TipFeeds } = await import('../src/lib/feed/tip-feeds.ts');
+const { memoryKV } = await import('../src/lib/kv.ts');
 const BoostDialog = (await import('../src/ui/dialogs/BoostDialog.svelte')).default;
 const WalletDialog = (await import('../src/ui/dialogs/WalletDialog.svelte')).default;
 
@@ -43,7 +43,7 @@ const lnaddress: ValueBlock = { type: 'lightning', method: 'lnaddress', recipien
   { name: 'Bob', type: 'lnaddress', address: 'bob@pay.example.com', split: 30, fee: false },
 ] };
 const keysendOnly: ValueBlock = { type: 'lightning', method: 'keysend', format: VALUE_FORMAT, recipients: [{ name: 'Host', type: 'node', address: `02${'a'.repeat(64)}`, split: 100, fee: false }] };
-const episode = (value: ValueBlock | undefined) => ({ id: EPISODE_ID, showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value, feed: { finalUrl: FEED_URL } }) as Episode;
+const episode = (value: ValueBlock | undefined) => ({ id: EPISODE_ID, showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value }) as Episode;
 const NOT_ADDED = { configured: false, walletLabel: null, keptIn: null, enabled: false, dailyBudgetSats: 1000, spentSats: 0, maxPaymentSats: 500 };
 
 const settle = async (ms = 20) => { await new Promise((r) => setTimeout(r, ms)); flushSync(); };
@@ -80,7 +80,7 @@ async function openSaved(saved: Episode, show: Show | undefined, feed: string) {
   await checked();
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   document.body.innerHTML = '';
   asked.length = 0;
   app.toasts = [];
@@ -89,8 +89,9 @@ beforeEach(() => {
   replies = { 'GET /api/wallet': () => app.wallet, 'POST /api/wallet/pairing/renew': () => ({ ...NOT_ADDED, pairing: true }) };
   statuses = {};
   finalUrl = FEED_URL;
-  // The show's identity, pinned when it was first read: at the feed's own address.
-  app.library.pins = { [FEED_URL]: { finalUrl: FEED_URL, firstSeen: 1 } };
+  // The owner confirmed this show's feed for tips (in Boost), at the feed's own address.
+  app.tipFeeds = new TipFeeds(memoryKV());
+  await app.tipFeeds.confirm(FEED_URL, { finalUrl: FEED_URL });
 });
 afterEach(async () => {
   if (component) await unmount(component);
@@ -274,6 +275,8 @@ describe('boost by QR code', () => {
     expect(amounts.length).toBeGreaterThan(1);
     expect(amounts.every((b) => b.disabled)).toBe(true);
     expect(byKey('boost-qr')!.hasAttribute('disabled')).toBe(true);
+    await vi.waitFor(() => expect(release).toBeDefined()); // asked for once the confirmed feed is checked again
+    expect(amounts.every((b) => b.disabled)).toBe(true);
     release();
     await settle();
     expect(qr()).not.toBeNull();
@@ -409,154 +412,202 @@ describe('boost by QR code', () => {
     expect(asked).not.toContain('POST /api/boost/confirm'); // nothing paid until Send
   });
 
-  it('a subscription that now redirects to another show (same episode guid and audio): no way to pay', async () => {
-    app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…' };
-    finalUrl = 'https://other.example.com/feed';
-    await open('boost');
-    // The dialog's own read found another feed: the show is marked moved, for good.
-    expect(text()).toContain('This show’s feed has moved, so tips are off for it.');
-    expect(app.library.pin(FEED_URL)!.moved).toBe(true);
-    expect(byKey('boost-qr')).toBeNull();
-    expect(byKey('boost-wallet')).toBeNull();
-    expect(text()).not.toContain('alice@pay.example.com');
-  });
-
-  it('the reviewer’s case: queued from show A, the subscription moves to B, a refresh, Boost from A’s details: refused, the show marked moved', async () => {
-    app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…' };
+  describe('the feed confirmed for tips: only by the owner, in Boost', () => {
     const B = 'https://b.example.com/feed';
-    // A show of its own (the library is shared by these tests): what is left of it touches no other test.
-    const SUB = 'https://example.com/moving-feed';
     const withGuid = (xml: string, guid: string) => xml.replace('<title>Show</title>', `<title>Show</title><podcast:guid>${guid}</podcast:guid>`);
-    replies['GET /api/fetch'] = () => ({ raw: withGuid(feedXml(lnaddress), 'guid-a') });
-    try {
-      const opened = await app.library.openShow(SUB);
-      await app.library.subscribe(opened);
-      const showA = app.library.show(SUB)!, fromA = app.library.episodes[SUB]![0]!;
-      app.library.addToQueue(fromA);
-      // The subscription now leads to B: the same episode (guid and audio), another recipient and guid.
-      libraryFinalUrl = finalUrl = B;
-      const bob = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Bob B', type: 'lnaddress', address: 'bob-b@pay.example.com', split: 100, fee: false }] } as ValueBlock;
-      replies['GET /api/fetch'] = () => ({ raw: withGuid(feedXml(bob), 'guid-b') });
-      await app.library.refreshAll();
-      expect(app.library.pin(SUB)!.moved).toBe(true);
-      // Boost from A's details: the episode and the show as they were opened.
-      await openSaved(fromA, showA, withGuid(feedXml(bob), 'guid-b'));
-      expect(text()).toContain('This show’s feed has moved, so tips are off for it.');
-      expect(byKey('boost-qr')).toBeNull();
-      expect(byKey('boost-wallet')).toBeNull();
-      expect(text()).not.toContain('bob-b@pay.example.com');
-    } finally {
-      await app.library.unsubscribe(SUB);
-      app.library.removeFromQueue(`${SUB}\u0001e`);
-      libraryFinalUrl = FEED_URL;
-      finalUrl = FEED_URL;
-    }
-  });
+    const bob = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Bob B', type: 'lnaddress', address: 'bob-b@pay.example.com', split: 100, fee: false }] } as ValueBlock;
+    const INVOICE = { id: 'q1', invoice: 'lnbc1u1pfake', recipient: 'Alice', address: 'alice@pay.example.com', sats: 1000, expiresAt: Date.now() + 300_000, expiresInMs: 300_000, showForMs: 300_000, verifiable: false };
+    const PREPARED = { confirmId: 'c1', totalSats: 1000, splits: [{ name: 'Alice', address: 'alice@pay.example.com', sats: 1000, type: 'lnaddress' }], budgetLeftSats: 1000 };
+    const noWayToPay = () => { expect(byKey('boost-qr')).toBeNull(); expect(byKey('boost-wallet')).toBeNull(); };
+    const sendButton = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith('Send'));
+    const payCalls = () => asked.filter((k) => k === 'POST /api/qr/invoice' || k === 'POST /api/boost/prepare' || k === 'POST /api/boost/confirm');
+    const fresh = async () => { if (component) await unmount(component); component = null; app.router.dialogs.length = 0; statuses = {}; };
+    const wallet = () => { app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…' }; };
 
-  describe('a show with no feed address pinned: the owner confirms the feed, explicitly', () => {
-    for (const [label, pins] of [['saved by an older version', { [FEED_URL]: { firstSeen: 1 } }], ['never read by the library', {}]] as const) {
-      it(`${label}: confirm this dialog’s read, then the usual choices (nothing paid in that step)`, async () => {
-        app.library.pins = { ...pins };
-        await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
-        expect(text()).toContain('Tips need this show’s feed confirmed.');
-        expect(byKey('boost-feed')!.textContent).toBe('Feed: example.com, “Show”');
-        expect(byKey('boost-qr')).toBeNull();
-        expect(byKey('boost-wallet')).toBeNull();
-        expect(app.library.pin(FEED_URL)?.finalUrl).toBeUndefined();
-        const before = asked.length;
+    it('the first tip for a show asks: the final host and the title from the dialog’s own read; nothing to pay until confirmed', async () => {
+      wallet();
+      app.tipFeeds = new TipFeeds(memoryKV()); // nothing confirmed yet
+      await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
+      expect(text()).toContain('Tips need this show’s feed confirmed.');
+      expect(byKey('boost-feed')!.textContent).toBe('Feed: example.com, “Show”');
+      noWayToPay();
+      expect(text()).not.toContain('alice@pay.example.com');
+      const before = asked.length;
+      byKey('boost-confirm-feed')!.click();
+      await settle();
+      expect(await app.tipFeeds.get(FEED_URL)).toMatchObject({ finalUrl: FEED_URL });
+      // The usual choices, naming the recipient; nothing asked of the server in that step.
+      expect(byKey('boost-qr')!.textContent).toContain('Show QR code');
+      expect(text()).toContain('alice@pay.example.com');
+      expect(asked.slice(before)).toEqual([]);
+    });
+
+    it('confirm, then review: nothing is paid until Send', async () => {
+      wallet();
+      app.tipFeeds = new TipFeeds(memoryKV());
+      replies['POST /api/boost/prepare'] = () => PREPARED;
+      await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
+      byKey('boost-confirm-feed')!.click();
+      await settle();
+      byKey('boost-wallet')!.click();
+      await settle();
+      expect(sendButton()).toBeDefined();
+      expect(asked).not.toContain('POST /api/boost/confirm');
+    });
+
+    it('the read’s strict guid is saved with it', async () => {
+      app.tipFeeds = new TipFeeds(memoryKV());
+      await openSaved(episode(lnaddress), undefined, withGuid(feedXml(lnaddress), 'show-guid'));
+      byKey('boost-confirm-feed')!.click();
+      await settle();
+      expect(await app.tipFeeds.get(FEED_URL)).toMatchObject({ finalUrl: FEED_URL, feedGuid: 'show-guid' });
+    });
+
+    const changes: [string, () => Promise<void>, string, string][] = [
+      ['another host', async () => { finalUrl = B; }, feedXml(bob), 'b.example.com'],
+      ['the same address, another guid', async () => { await app.tipFeeds.confirm(FEED_URL, { finalUrl: FEED_URL, feedGuid: 'guid-a' }); }, withGuid(feedXml(bob), 'guid-b'), 'example.com'],
+      ['confirmed without a guid, now read with one', async () => undefined, withGuid(feedXml(bob), 'guid-b'), 'example.com'],
+    ];
+    for (const [label, setup, xml, host] of changes) {
+      it(`the feed has changed (${label}): the new host is shown and the owner asked again; nothing paid until they choose it`, async () => {
+        wallet();
+        await setup();
+        await openSaved(episode(lnaddress), undefined, xml);
+        expect(byKey('boost-feed')!.textContent).toBe(`This show’s feed has changed to ${host}, “Show”. Use the new feed for tips?`);
+        noWayToPay();
+        expect(text()).not.toContain('bob-b@pay.example.com');
         byKey('boost-confirm-feed')!.click();
-        flushSync();
-        expect(app.library.pin(FEED_URL)).toMatchObject({ finalUrl: FEED_URL });
-        // The usual choice, naming the recipient; nothing asked of the server in that step.
-        expect(byKey('boost-qr')!.textContent).toContain('Show QR code');
-        expect(text()).toContain('alice@pay.example.com');
-        expect(asked.slice(before)).toEqual([]);
+        await settle();
+        // Chosen explicitly: now it is the confirmed feed, and its recipient is offered.
+        expect(await app.tipFeeds.get(FEED_URL)).toMatchObject({ finalUrl: finalUrl });
+        expect(text()).toContain('bob-b@pay.example.com');
+        expect(payCalls()).toEqual([]);
+        finalUrl = FEED_URL;
       });
     }
 
-    it('the strict guid of that read is pinned with it', async () => {
-      app.library.pins = { [FEED_URL]: { firstSeen: 1 } };
-      await openSaved(episode(lnaddress), undefined, feedXml(lnaddress).replace('<title>Show</title>', '<title>Show</title><podcast:guid>show-guid</podcast:guid>'));
-      byKey('boost-confirm-feed')!.click();
-      flushSync();
-      expect(app.library.pin(FEED_URL)).toMatchObject({ finalUrl: FEED_URL, feedGuid: 'show-guid' });
-    });
-
-    it('Cancel pins nothing', async () => {
-      app.library.pins = { [FEED_URL]: { firstSeen: 1 } };
-      await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
-      const closed = vi.spyOn(app.router, 'closeDialog');
-      byKey('boost-confirm-cancel')!.click();
-      flushSync();
-      expect(closed).toHaveBeenCalled();
-      expect(app.library.pin(FEED_URL)).toEqual({ firstSeen: 1 });
-    });
-
-    it('never offered for a moved show: it stays refused', async () => {
-      for (const pin of [{ firstSeen: 1, moved: true as const }, { finalUrl: FEED_URL, firstSeen: 1, moved: true as const }]) {
-        app.library.pins = { [FEED_URL]: pin };
-        await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
-        expect(text()).toContain('This show’s feed has moved, so tips are off for it.');
-        expect(byKey('boost-confirm-feed')).toBeNull();
-        expect(app.library.pin(FEED_URL)).toEqual(pin);
-        await unmount(component!);
-        component = null;
-        app.router.dialogs.length = 0;
+    it('Cancel pays nothing and saves nothing (first time, and when the feed has changed)', async () => {
+      for (const confirmed of [false, true]) {
+        app.tipFeeds = new TipFeeds(memoryKV());
+        if (confirmed) await app.tipFeeds.confirm(FEED_URL, { finalUrl: FEED_URL });
+        finalUrl = confirmed ? B : FEED_URL;
+        await openSaved(episode(lnaddress), undefined, feedXml(bob));
+        const closed = vi.spyOn(app.router, 'closeDialog');
+        byKey('boost-confirm-cancel')!.click();
+        await settle();
+        expect(closed).toHaveBeenCalled();
+        expect((await app.tipFeeds.get(FEED_URL))?.finalUrl).toBe(confirmed ? FEED_URL : undefined);
+        expect(payCalls()).toEqual([]);
+        closed.mockRestore();
+        await fresh();
       }
+      finalUrl = FEED_URL;
     });
 
-    it('a read that fails, needs repair, or is over the size limit offers nothing and pins nothing', async () => {
-      const cases: [string, () => void][] = [
-        ['fails', () => { statuses['GET /api/payment-details'] = 502; }],
-        ['needs repair (an undeclared prefix)', () => undefined],
-        ['too big', () => undefined],
+    it('a confirm that can’t be saved: “Couldn’t save that, nothing was paid”, and it stops there', async () => {
+      wallet();
+      app.tipFeeds = new TipFeeds(memoryKV());
+      vi.spyOn(app.tipFeeds, 'confirm').mockRejectedValue(new Error('quota'));
+      await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
+      byKey('boost-confirm-feed')!.click();
+      await settle();
+      expect(byKey('boost-not-saved')!.textContent).toBe('Couldn’t save that, nothing was paid.');
+      noWayToPay();
+      expect(text()).not.toContain('alice@pay.example.com');
+      expect(await app.tipFeeds.get(FEED_URL)).toBeUndefined();
+      expect(payCalls()).toEqual([]);
+    });
+
+    it('the reviewer’s conflicting copies: queued from A, the show’s saved copy and the subscription now B: it always asks first, showing B', async () => {
+      wallet();
+      app.tipFeeds = new TipFeeds(memoryKV()); // older versions’ pins and saved copies count for nothing
+      const showB = { ...OPENED_SHOW, title: 'Show B', value: bob } as Show;
+      finalUrl = B;
+      await openSaved(episode(lnaddress), showB, withGuid(feedXml(bob), 'guid-b'));
+      expect(byKey('boost-feed')!.textContent).toBe('Feed: b.example.com, “Show”');
+      noWayToPay();
+      expect(text()).not.toContain('bob-b@pay.example.com');
+      expect(payCalls()).toEqual([]);
+      finalUrl = FEED_URL;
+    });
+
+    it('a read that fails, needs repair, or is over the size limit: nothing offered, nothing saved; too big is never parsed', async () => {
+      const cases: [string, () => void, string][] = [
+        ['fails', () => { statuses['GET /api/payment-details'] = 502; }, feedXml(lnaddress)],
+        ['needs repair (an undeclared prefix)', () => undefined, feedXml(lnaddress).replace(' xmlns:podcast="https://podcastindex.org/namespace/1.0"', '')],
+        ['too big', () => undefined, feedXml(lnaddress).replace('</channel>', `<!--${'x'.repeat(5_000_001)}--></channel>`)],
       ];
-      for (const [label, setup] of cases) {
-        app.library.pins = { [FEED_URL]: { firstSeen: 1 } };
+      for (const [label, setup, xml] of cases) {
+        app.tipFeeds = new TipFeeds(memoryKV());
         setup();
-        const xml = label.startsWith('needs') ? feedXml(lnaddress).replace(' xmlns:podcast="https://podcastindex.org/namespace/1.0"', '')
-          : label === 'too big' ? feedXml(lnaddress).replace('</channel>', `<!--${'x'.repeat(5_000_001)}--></channel>`) : feedXml(lnaddress);
+        const parse = vi.spyOn(DOMParser.prototype, 'parseFromString');
         await openSaved(episode(lnaddress), undefined, xml);
         expect([label, byKey('boost-confirm-feed')]).toEqual([label, null]);
-        expect(byKey('boost-qr')).toBeNull();
-        expect(app.library.pin(FEED_URL)).toEqual({ firstSeen: 1 });
-        await unmount(component!);
-        component = null;
-        app.router.dialogs.length = 0;
-        statuses = {};
+        noWayToPay();
+        expect(await app.tipFeeds.get(FEED_URL)).toBeUndefined();
+        if (label === 'too big') {
+          expect(text()).toContain('Its feed is too large to check here.');
+          expect(parse.mock.calls.some(([source]) => (source as string).length > 5_000_000)).toBe(false);
+        }
+        parse.mockRestore();
+        await fresh();
       }
     });
-  });
 
-  for (const mode of ['qr', 'wallet'] as const) {
-    it(`moved while the dialog is open (${mode}): every way to pay goes, a code on screen too, and it says why`, async () => {
-      if (mode === 'wallet') app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…' };
-      replies['POST /api/qr/invoice'] = () => ({ id: 'q1', invoice: 'lnbc1u1pfake', recipient: 'Alice', address: 'alice@pay.example.com', sats: 1000, expiresAt: Date.now() + 300_000, expiresInMs: 300_000, showForMs: 300_000, verifiable: false });
-      await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
-      const button = byKey(mode === 'qr' ? 'boost-qr' : 'boost-wallet');
-      expect(button).not.toBeNull();
-      if (mode === 'qr') { button!.click(); await settle(); expect(byKey('boost-qr-done')).not.toBeNull(); }
-      // A refresh elsewhere finds the subscription leads to another feed.
-      app.library.observe(FEED_URL, { finalUrl: 'https://b.example.com/feed' });
-      flushSync();
-      expect(text()).toContain('This show’s feed has moved, so tips are off for it.');
-      expect(byKey('boost-qr')).toBeNull();
-      expect(byKey('boost-wallet')).toBeNull();
-      expect(byKey('boost-qr-done')).toBeNull(); // the code is gone
+    it('one strict parse of the read serves both who the feed is and who gets paid', async () => {
+      for (const confirmed of [true, false]) {
+        if (!confirmed) app.tipFeeds = new TipFeeds(memoryKV());
+        const parse = vi.spyOn(DOMParser.prototype, 'parseFromString');
+        await open('boost');
+        if (!confirmed) { byKey('boost-confirm-feed')!.click(); await settle(); }
+        expect(byKey('boost-qr')).not.toBeNull();
+        expect(parse.mock.calls.filter(([, type]) => type === 'application/xml')).toHaveLength(1);
+        parse.mockRestore();
+        await fresh();
+      }
     });
-  }
 
-  it('a move seen only by the dialog’s own read is kept: the show stays moved when its address comes back', async () => {
-    finalUrl = 'https://b.example.com/feed';
-    await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
-    expect(text()).toContain('This show’s feed has moved, so tips are off for it.');
-    expect(app.library.pin(FEED_URL)!.moved).toBe(true);
-    await unmount(component!);
-    component = null;
-    finalUrl = FEED_URL;
-    await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
-    expect(text()).toContain('This show’s feed has moved, so tips are off for it.');
-    expect(byKey('boost-qr')).toBeNull();
+    for (const action of ['qr', 'wallet', 'send'] as const) {
+      it(`another feed confirmed meanwhile (another dialog): ${action} reads the feed afresh and asks again; nothing paid`, async () => {
+        wallet();
+        replies['POST /api/qr/invoice'] = () => INVOICE;
+        replies['POST /api/boost/prepare'] = () => PREPARED;
+        replies['POST /api/boost/cancel'] = () => ({ ok: true });
+        replies['POST /api/boost/confirm'] = () => ({ paidSats: 1000, unknownSats: 0, budgetLeftSats: 0, outcomes: [] });
+        await open('boost');
+        if (action === 'send') { byKey('boost-wallet')!.click(); await settle(); expect(sendButton()).toBeDefined(); }
+        const reads = asked.filter((k) => k === 'GET /api/payment-details').length;
+        await app.tipFeeds.confirm(FEED_URL, { finalUrl: B });
+        (action === 'qr' ? byKey('boost-qr')! : action === 'wallet' ? byKey('boost-wallet')! : sendButton()!).click();
+        await settle();
+        expect(asked.filter((k) => k === 'GET /api/payment-details').length).toBe(reads + 1);
+        expect(byKey('boost-feed')!.textContent).toBe('This show’s feed has changed to example.com, “Show”. Use the new feed for tips?');
+        noWayToPay();
+        expect(asked).not.toContain('POST /api/boost/confirm');
+        expect(asked).not.toContain('POST /api/qr/invoice');
+        if (action === 'send') expect(asked).toContain('POST /api/boost/cancel');
+        if (action === 'wallet') expect(asked).not.toContain('POST /api/boost/prepare');
+      });
+    }
+
+    it('a send error goes back to a fresh read, never to the old choices: a feed changed meanwhile is asked about first', async () => {
+      wallet();
+      replies['POST /api/boost/prepare'] = () => PREPARED;
+      replies['POST /api/boost/confirm'] = () => ({ error: 'That did not work' });
+      statuses['POST /api/boost/confirm'] = 502;
+      await open('boost');
+      byKey('boost-wallet')!.click();
+      await settle();
+      const reads = asked.filter((k) => k === 'GET /api/payment-details').length;
+      finalUrl = B; // the feed now leads elsewhere
+      sendButton()!.click();
+      await settle();
+      expect(asked.filter((k) => k === 'GET /api/payment-details').length).toBe(reads + 1);
+      expect(text()).toContain('Not sure this went through: check your wallet before trying again.');
+      expect(byKey('boost-feed')!.textContent).toBe('This show’s feed has changed to b.example.com, “Show”. Use the new feed for tips?');
+      noWayToPay();
+      finalUrl = FEED_URL;
+    });
   });
 
   describe('the Nostr note', () => {

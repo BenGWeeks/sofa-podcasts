@@ -63,12 +63,12 @@ const ADDRESS = /[a-z][a-z0-9+.-]*:\/\/|\bwww\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[
 
 /**
  * The episode's and the show's titles, for a post: none at all if either title contains a web
- * address (`host/…`, `host?…`), or the feed's address (as subscribed or as last read) has a login, anything
+ * address (`host/…`, `host?…`), or the feed's address (as subscribed) has a login, anything
  * after a "?" or "#", or a piece that looks like a private token, or a title quotes one of those
  * tokens. A private feed's titles can carry the listener's own link.
  */
 export function publicTitles(episode: Episode, show?: Show): { title: string; by: string } | undefined {
-  const feeds = [episode.showKey, show?.key, show?.feedUrl, show?.finalUrl].filter((a): a is string => !!a);
+  const feeds = [episode.showKey, show?.key, show?.feedUrl].filter((a): a is string => !!a);
   if (feeds.some((address) => { const url = parse(address); return !url || url.username || url.password || /[?#]/.test(address) || url.pathname.split('/').some(looksLikeToken); })) return undefined;
   const title = episode.title, by = show?.title ?? '';
   if ([title, by].some((text) => ADDRESS.test(text))) return undefined;

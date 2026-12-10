@@ -105,8 +105,6 @@ describe('what a post may say about a private feed', () => {
     for (const address of ['https://example.com/feed.xml?auth=x', 'https://me:pw@example.com/feed.xml', 'https://example.com/feeds/a8f3k2m9q7x1z4w6/rss', 'https://example.com/feed.xml#me']) {
       expect(publicTitles(ep(address), show(address))).toBeUndefined();
     }
-    // Where it was finally read from counts too.
-    expect(publicTitles(ep(plain), show(plain, { finalUrl: 'https://cdn.example.com/feed.xml?token=abc123' }))).toBeUndefined();
     // A title that quotes the feed's address (the reviewer's private subscription in a show title).
     expect(publicTitles(ep(plain), show(plain, { title: `My feed ${plain}` }))).toBeUndefined();
   });

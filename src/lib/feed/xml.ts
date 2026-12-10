@@ -57,14 +57,10 @@ export function declareMissingPrefixes(source: string): string {
 }
 
 /** Parse XML; if it is not well formed, try again with missing prefixes declared, then leniently. */
-/** Documents that parsed as XML as they were, with no repair: only these are read strictly. */
-const asWritten = new WeakSet<Document>();
-export const parsedAsWritten = (doc: Document): boolean => asWritten.has(doc);
-
 export function parseXml(source: string): Document {
   const parser = new DOMParser();
   const doc = parser.parseFromString(source, 'application/xml');
-  if (!failed(doc)) { asWritten.add(doc); return doc; }
+  if (!failed(doc)) return doc;
   const fixed = parser.parseFromString(declareMissingPrefixes(source), 'application/xml');
   if (!failed(fixed)) return fixed;
   return parser.parseFromString(source, 'text/html');

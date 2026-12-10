@@ -22,17 +22,19 @@ vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
 });
 
 const { app } = await import('../src/lib/app.svelte.ts');
+const { TipFeeds } = await import('../src/lib/feed/tip-feeds.ts');
+const { memoryKV } = await import('../src/lib/kv.ts');
 const BoostDialog = (await import('../src/ui/dialogs/BoostDialog.svelte')).default;
 const Settings = (await import('../src/ui/screens/Settings.svelte')).default;
 const { parseFeed } = await import('../src/lib/feed/parse.ts');
 
 const lnaddress: ValueBlock = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Alice', type: 'lnaddress', address: 'alice@pay.example.com', split: 100, fee: false }] };
 const keysendOnly: ValueBlock = { type: 'lightning', method: 'keysend', recipients: [{ name: 'Host', type: 'node', address: `02${'a'.repeat(64)}`, split: 100, fee: false }] };
-const episode = (value: ValueBlock | undefined) => ({ id: EPISODE_ID, showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value, feed: { finalUrl: 'https://example.com/feed' } }) as Episode;
+const episode = (value: ValueBlock | undefined) => ({ id: EPISODE_ID, showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value }) as Episode;
 const text = () => document.body.textContent ?? '';
 let component: Record<string, unknown> | null = null;
 
-beforeEach(() => {
+beforeEach(async () => {
   document.body.innerHTML = '';
   asked.length = 0;
   // Even if the page somehow believed a wallet was on, it must not offer one.
@@ -43,7 +45,9 @@ afterEach(async () => { if (component) await unmount(component); component = nul
 /** Boost, with `value` saved on the episode and in the feed it reads again (or the feed given). */
 async function boost(value: ValueBlock | undefined, feedNow = feedXml(value), show?: unknown) {
   feed = feedNow;
-  app.library.pins = { 'https://example.com/feed': { finalUrl: 'https://example.com/feed', firstSeen: 1 } };
+  // The owner confirmed this show's feed for tips (in Boost).
+  app.tipFeeds = new TipFeeds(memoryKV());
+  await app.tipFeeds.confirm('https://example.com/feed', { finalUrl: 'https://example.com/feed' });
   const dialog = { kind: 'boost', episode: episode(value), show: show ?? { key: 'https://example.com/feed', feedUrl: 'https://example.com/feed', title: 'Show' } };
   component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
   flushSync();

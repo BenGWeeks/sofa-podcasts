@@ -36,11 +36,6 @@ export const api = {
   dictate: async (signal: AbortSignal): Promise<DictationReply> => (await get('/api/dictate', { method: 'POST', signal })).json(),
   /** Anything public on the internet, through the server (podcast hosts rarely allow CORS). */
   fetchText: async (url: string): Promise<string> => (await get(`/api/fetch?url=${encodeURIComponent(url)}`)).text(),
-  /** A feed, and the address it was finally read from (after redirects). */
-  fetchFeed: async (url: string): Promise<{ text: string; finalUrl: string }> => {
-    const res = await get(`/api/fetch?url=${encodeURIComponent(url)}`);
-    return { text: await res.text(), finalUrl: finalUrlOf(res) };
-  },
   fetchJson: async (url: string): Promise<unknown> => JSON.parse(await (await get(`/api/fetch?url=${encodeURIComponent(url)}`)).text()),
   opmlFiles: async (): Promise<{ folder: string; files: string[] }> => (await get('/api/opml/local')).json(),
   opmlFile: async (name: string): Promise<string> => (await get(`/api/opml/local?name=${encodeURIComponent(name)}`)).text(),
@@ -70,8 +65,7 @@ export const payApi = {
   confirmBoost: (confirmId: string) => call<PaymentResult>('POST', '/api/boost/confirm', { confirmId }),
   cancelBoost: (confirmId: string) => call<{ ok: true }>('POST', '/api/boost/cancel', { confirmId }),
   qrInvoice: (req: QrBoostRequest) => call<QrInvoice>('POST', '/api/qr/invoice', req),
-  /** A feed's XML for reading who to pay (https on every hop, never cached). */
-  /** The feed read again for a boost, and the https address it was finally read from. */
+  /** The feed read again for a boost (https on every hop, never cached), and the address it was finally read from. */
   paymentFeed: async (feedUrl: string): Promise<{ xml: string; finalUrl: string }> => {
     const res = await get(`/api/payment-details?feed=${encodeURIComponent(feedUrl)}`);
     return { xml: await res.text(), finalUrl: finalUrlOf(res) };

@@ -17,24 +17,62 @@
  * - an item, or the channel, with more than one value block pays nothing: which one is meant
  *   can't be known.
  *
- * The trust model: the feed's publisher decides who gets paid for their show. Recipients are
- * never taken from another feed, an ambiguous match pays nothing, and the recipient is shown
- * before anything is paid. What a publisher contradicts in their own feed (items sharing an
+ * The trust model: the feed's publisher decides who gets paid for their show, and the owner
+ * decides which feed that is. They confirm it in Boost (the final host and the channel's title,
+ * from Boost's own read), and Sofa asks again whenever a read differs from what they confirmed.
+ * Recipients come only from that confirmed read, an ambiguous match pays nothing, and the
+ * recipient is shown before anything is paid. What a publisher contradicts in their own feed (items sharing an
  * audio file, an XHTML guid beside a real one) is theirs to answer for.
  *
  * The answer is that episode's own block (unusable if it can't be paid as written: then nothing
  * is paid), else the show's, else none.
  */
-import { MAX_GUID } from './parse.ts';
+import { MAX_FEED_CHARS, MAX_GUID } from './parse.ts';
 import { channelGuidOf, named, PODCAST_NS, rssChannel } from './strict.ts';
-import type { Episode, SavedFeed } from '../types.ts';
+import type { TipFeed } from './tip-feeds.ts';
 import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../value.ts';
 
 export { channelGuidOf, PODCAST_NS };
 
 export type PaymentLookup =
-  | { found: true; value: ValueBlock | undefined; feedGuid?: string }
-  | { found: false; reason: 'not-xml' | 'not-a-feed' | 'not-found' | 'ambiguous' | 'cut-short' | 'several-blocks' | 'other-feed' | 'moved' | 'not-pinned' };
+  | { found: true; value: ValueBlock | undefined }
+  | { found: false; reason: ReadFailure | 'not-found' | 'ambiguous' | 'cut-short' | 'several-blocks' };
+
+/** Why a feed read can't be used at all. */
+export type ReadFailure = 'too-big' | 'not-https' | 'not-xml' | 'not-a-feed';
+
+/**
+ * One read of a show's feed for a boost, parsed once, strictly: what it says of its identity (the
+ * https address it was finally read from, its strict podcast:guid), what the owner is shown (the
+ * host and the channel's title), and its channel, where the episode is then looked for.
+ */
+export interface FeedRead { channel: Element; finalUrl: string; feedGuid?: string; host: string; title: string }
+
+/**
+ * Read `fetched` for a boost: its size first (a feed over the limit is never parsed), then https,
+ * then one strict parse, as received. That one parse serves both the identity and the recipients.
+ */
+export function readPaymentFeed(fetched: { xml: string; finalUrl: string }): FeedRead | ReadFailure {
+  if (fetched.xml.length > MAX_FEED_CHARS) return 'too-big';
+  if (!fetched.finalUrl.startsWith('https://')) return 'not-https';
+  let host: string;
+  try { host = new URL(fetched.finalUrl).host; } catch { return 'not-https'; }
+  const channel = channelOf(fetched.xml);
+  if (typeof channel === 'string') return channel;
+  const feedGuid = channelGuidOf(channel);
+  const title = (named(channel, null, 'title')[0]?.textContent ?? '').trim().slice(0, 200);
+  return { channel, finalUrl: fetched.finalUrl, ...(feedGuid ? { feedGuid } : {}), host, title };
+}
+
+/**
+ * Is this read exactly the feed the owner confirmed? The same final address, and the same
+ * podcast:guid when the confirmed one has one. One confirmed without a guid meeting a read with
+ * one is not the same: the feed has changed, so the owner is asked again.
+ */
+export function sameFeed(pin: Pick<TipFeed, 'finalUrl' | 'feedGuid'> | undefined, read: Pick<FeedRead, 'finalUrl' | 'feedGuid'>): boolean {
+  if (!pin || pin.finalUrl !== read.finalUrl) return false;
+  return pin.feedGuid ? read.feedGuid === pin.feedGuid : !read.feedGuid;
+}
 
 /** The opened episode, as it was saved: the two things that must both match one item. */
 export interface SavedIdentity { guid: string; audioUrl: string }
@@ -62,65 +100,31 @@ function channelOf(xml: string): Element | 'not-xml' | 'not-a-feed' {
   return rssChannel(doc) ?? 'not-a-feed';
 }
 
-/** The opened episode (`saved`) in the feed `xml`. */
+/** The opened episode (`saved`) in the feed `xml`, read alone (size first, then one strict parse). */
 export function paymentDetails(xml: string, saved: SavedIdentity): PaymentLookup {
+  if (xml.length > MAX_FEED_CHARS) return { found: false, reason: 'too-big' };
+  const channel = channelOf(xml);
+  if (typeof channel === 'string') return { found: false, reason: channel };
+  return episodeDetails(channel, saved);
+}
+
+/** The opened episode (`saved`) in a feed's channel, already read (readPaymentFeed). */
+export function episodeDetails(channel: Element, saved: SavedIdentity): PaymentLookup {
   const { guid, audioUrl } = saved;
   if (!guid || guid.length >= MAX_GUID) return { found: false, reason: 'cut-short' };
   if (!audioUrl) return { found: false, reason: 'not-found' };
-  const channel = channelOf(xml);
-  if (typeof channel === 'string') return { found: false, reason: channel };
   // The guid first: exactly one item in the feed may have it.
   const guidOf = (item: Element) => named(item, null, 'guid');
   const byGuid = named(channel, null, 'item').filter((item) => guidOf(item).some((g) => (g.textContent ?? '').trim() === guid));
   if (byGuid.length === 0) return { found: false, reason: 'not-found' };
   if (byGuid.length > 1) return { found: false, reason: 'ambiguous' };
   // Then that item: one guid, and one enclosure whose url is the opened episode's audio, exactly.
-  const g = guidOf(byGuid[0]!), e = named(byGuid[0]!, null, 'enclosure');
+  const item = byGuid[0]!, g = guidOf(item), e = named(item, null, 'enclosure');
   if (g.length !== 1 || e.length !== 1 || e[0]!.getAttribute('url') !== audioUrl) return { found: false, reason: 'ambiguous' };
-  const matches = byGuid;
-  const feedGuid = channelGuidOf(channel);
-  const ids = feedGuid ? { feedGuid } : {};
   // Both counted before either is chosen.
-  const own = named(matches[0]!, PODCAST_NS, 'value');
+  const own = named(item, PODCAST_NS, 'value');
   const show = named(channel, PODCAST_NS, 'value');
   if (own.length > 1 || show.length > 1) return { found: false, reason: 'several-blocks' };
-  if (own.length === 1) return { found: true, value: readBlock(own[0]!) ?? unusableValue((own[0]!.getAttribute('method') ?? '').trim().toLowerCase().slice(0, 40) || 'unknown'), ...ids };
-  return { found: true, value: show.length ? readBlock(show[0]!) ?? undefined : undefined, ...ids };
-}
-
-
-/**
- * The episode's payment details, only from the feed its show was pinned to. The publisher decides
- * who gets paid for their show, so recipients never come from another feed: the feed read again
- * must have been finally read from exactly the pinned address (after redirects), and if both have
- * a podcast:guid, the same one.
- */
-export function paymentDetailsFrom(fetched: { xml: string; finalUrl: string }, pinned: SavedFeed | undefined, saved: SavedIdentity): PaymentLookup {
-  if (!pinned?.finalUrl || !fetched.finalUrl || fetched.finalUrl !== pinned.finalUrl) return { found: false, reason: 'other-feed' };
-  const found = paymentDetails(fetched.xml, saved);
-  if (found.found && pinned.feedGuid && found.feedGuid && found.feedGuid !== pinned.feedGuid) return { found: false, reason: 'other-feed' };
-  return found;
-}
-
-/** A show's pinned feed identity, as the library keeps it (Library.pins). */
-export interface FeedPin {
-  /** Where the feed was finally read from when the show was first read. None: not known (an older version's show). */
-  finalUrl?: string;
-  /** Its strict podcast:guid: the first one seen at that address. */
-  feedGuid?: string;
-  /** A read from elsewhere, or with another guid, was seen: tips are off for good. */
-  moved?: true;
-  /** When the pin was made (ms). */
-  firstSeen: number;
-}
-
-/**
- * A boost of `episode`, checked against its show's pin: none known, or moved, pays nothing.
- * Otherwise the feed read again must be the pinned feed (paymentDetailsFrom), and in it this
- * episode, by its guid and its audio address.
- */
-export function boostDetails(fetched: { xml: string; finalUrl: string }, pin: FeedPin | undefined, episode: Pick<Episode, 'guid' | 'enclosure'>): PaymentLookup {
-  if (pin?.moved) return { found: false, reason: 'moved' };
-  if (!pin?.finalUrl) return { found: false, reason: 'not-pinned' };
-  return paymentDetailsFrom(fetched, pin, { guid: episode.guid, audioUrl: episode.enclosure.url });
+  if (own.length === 1) return { found: true, value: readBlock(own[0]!) ?? unusableValue((own[0]!.getAttribute('method') ?? '').trim().toLowerCase().slice(0, 40) || 'unknown') };
+  return { found: true, value: show.length ? readBlock(show[0]!) ?? undefined : undefined };
 }

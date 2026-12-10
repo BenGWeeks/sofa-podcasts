@@ -4,7 +4,7 @@
 // The reviewers' cases.
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_EPISODES, MAX_GUID, parseFeed } from '../src/lib/feed/parse.ts';
-import { boostDetails, paymentDetails, paymentDetailsFrom } from '../src/lib/feed/payment-details.ts';
+import { episodeDetails, paymentDetails, readPaymentFeed, sameFeed, type FeedRead } from '../src/lib/feed/payment-details.ts';
 
 const FEED_URL = 'https://example.com/feed';
 const NS = 'https://podcastindex.org/namespace/1.0';
@@ -148,74 +148,66 @@ describe('the episode’s payment details, read strictly', () => {
   });
 });
 
-describe('only from the feed the episode was opened from', () => {
+describe('only from the feed the owner confirmed', () => {
   const A = 'https://a.example.com/feed.xml', B = 'https://b.example.com/feed.xml';
   const guidTag = (g: string) => `<podcast:guid>${g}</podcast:guid>`;
   // The same syndicated interview (same guid, same audio) in two shows, each paying its own host.
   const showA = feed(item('interview'), { show: guidTag('guid-a') + block('Alice') });
   const showB = feed(item('interview'), { show: guidTag('guid-b') + block('Bob') });
-  const addresses = (r: ReturnType<typeof paymentDetailsFrom>): string[] | string | undefined => (r.found ? r.value?.recipients.map((x) => x.address) : r.reason);
+  const read = (xml: string, finalUrl = A) => readPaymentFeed({ xml, finalUrl }) as FeedRead;
 
-  it('the reviewer’s case: the subscription now redirects to another show with the same episode: refused', () => {
-    // Opened from A; the subscription address now leads to B.
-    expect(addresses(paymentDetailsFrom({ xml: showB, finalUrl: B }, { finalUrl: A, feedGuid: 'guid-a' }, opened('interview')))).toBe('other-feed');
+  it('one read: the final host, the channel’s title and its strict guid, with the channel the episode is found in', () => {
+    const r = read(showA);
+    expect([r.finalUrl, r.host, r.title, r.feedGuid]).toEqual([A, 'a.example.com', 'The Show', 'guid-a']);
+    const found = episodeDetails(r.channel, opened('interview'));
+    expect(found.found && found.value?.recipients.map((x) => x.address)).toEqual(['alice@pay.example.com']);
+  });
+
+  it('exactly the confirmed feed: the same final address, and the guid when the confirmed one has one', () => {
+    expect(sameFeed({ finalUrl: A, feedGuid: 'guid-a' }, read(showA))).toBe(true);
+    expect(sameFeed({ finalUrl: A }, read(feed(item('interview'))))).toBe(true);
+    // The reviewer's case: the subscription now leads to another show with the same episode.
+    expect(sameFeed({ finalUrl: A, feedGuid: 'guid-a' }, read(showB, B))).toBe(false);
     // Even if B claimed A's guid, its address is not A's.
-    expect(addresses(paymentDetailsFrom({ xml: showB.replace('guid-b', 'guid-a'), finalUrl: B }, { finalUrl: A, feedGuid: 'guid-a' }, opened('interview')))).toBe('other-feed');
-    // From A itself: A's host.
-    expect(addresses(paymentDetailsFrom({ xml: showA, finalUrl: A }, { finalUrl: A, feedGuid: 'guid-a' }, opened('interview')))).toEqual(['alice@pay.example.com']);
+    expect(sameFeed({ finalUrl: A, feedGuid: 'guid-a' }, read(showB.replace('guid-b', 'guid-a'), B))).toBe(false);
+    expect(sameFeed({ finalUrl: A }, read(showA, `${A}?x=1`))).toBe(false);
+    // Same address, another guid; or the guid gone: changed.
+    expect(sameFeed({ finalUrl: A, feedGuid: 'guid-a' }, read(showA.replace('guid-a', 'guid-x')))).toBe(false);
+    expect(sameFeed({ finalUrl: A, feedGuid: 'guid-a' }, read(feed(item('interview'))))).toBe(false);
+    // Confirmed without a guid, read with one: changed too (asked again).
+    expect(sameFeed({ finalUrl: A }, read(showA))).toBe(false);
+    // Nothing confirmed: never the same.
+    expect(sameFeed(undefined, read(showA))).toBe(false);
   });
 
-  it('the address must be exactly the same; a podcast:guid, where both have one, too', () => {
-    expect(addresses(paymentDetailsFrom({ xml: showA, finalUrl: `${A}?x=1` }, { finalUrl: A }, opened('interview')))).toBe('other-feed');
-    expect(addresses(paymentDetailsFrom({ xml: showA, finalUrl: A.replace('https', 'HTTPS') }, { finalUrl: A }, opened('interview')))).toBe('other-feed');
-    expect(addresses(paymentDetailsFrom({ xml: showA, finalUrl: '' }, { finalUrl: A }, opened('interview')))).toBe('other-feed');
-    // Same address, but the channel's guid changed: refused.
-    expect(addresses(paymentDetailsFrom({ xml: showA.replace('guid-a', 'guid-x'), finalUrl: A }, { finalUrl: A, feedGuid: 'guid-a' }, opened('interview')))).toBe('other-feed');
-    // Only one side has a guid: the address decides.
-    expect(addresses(paymentDetailsFrom({ xml: showA, finalUrl: A }, { finalUrl: A }, opened('interview')))).toEqual(['alice@pay.example.com']);
-    expect(addresses(paymentDetailsFrom({ xml: feed(item('interview'), { show: block('Alice') }), finalUrl: A }, { finalUrl: A, feedGuid: 'guid-a' }, opened('interview')))).toEqual(['alice@pay.example.com']);
-  });
-
-  it('an episode saved before the address was kept can’t be tipped until its show is read again', () => {
-    expect(addresses(paymentDetailsFrom({ xml: showA, finalUrl: A }, undefined, opened('interview')))).toBe('other-feed');
-    expect(addresses(paymentDetailsFrom({ xml: showA, finalUrl: A }, {}, opened('interview')))).toBe('other-feed');
+  it('too big is refused before it is parsed at all; not https, not XML, not one rss channel: refused', () => {
+    const parse = vi.spyOn(DOMParser.prototype, 'parseFromString');
+    const big = feed(item('interview') + `<!-- ${'x'.repeat(5_000_001)} -->`);
+    expect(readPaymentFeed({ xml: big, finalUrl: A })).toBe('too-big');
+    expect(paymentDetails(big, opened('interview'))).toEqual({ found: false, reason: 'too-big' });
+    expect(parse).not.toHaveBeenCalled();
+    parse.mockRestore();
+    expect(readPaymentFeed({ xml: showA, finalUrl: 'http://a.example.com/feed.xml' })).toBe('not-https');
+    expect(readPaymentFeed({ xml: showA, finalUrl: '' })).toBe('not-https');
+    expect(readPaymentFeed({ xml: showA.replace('<channel>', '<channel>&'), finalUrl: A })).toBe('not-xml');
+    expect(readPaymentFeed({ xml: '<?xml version="1.0"?><feed/>', finalUrl: A })).toBe('not-a-feed');
   });
 
   it('the channel’s guid is read strictly: exactly one, in the podcast namespace, directly in the channel', () => {
-    const guidOf = (xml: string) => { const r = paymentDetails(xml, opened('interview')); return r.found ? r.feedGuid : r.reason; };
+    const guidOf = (xml: string) => read(xml).feedGuid;
     expect(guidOf(showA)).toBe('guid-a');
     expect(guidOf(feed(item('interview'), { show: guidTag('one') + guidTag('two') }))).toBeUndefined();
     expect(guidOf(feed(item('interview'), { show: '<guid>plain</guid>' }))).toBeUndefined();
     expect(guidOf(feed(item('interview'), { show: '<podcast:guid>x</podcast:guid>', ns: 'xmlns:podcast="https://podcastindex.org/namespace/1.0/"' }))).toBeUndefined();
     expect(guidOf(feed(item('interview', guidTag('in-item'))))).toBeUndefined();
+    // An extension element beside the real one doesn't count.
+    expect(guidOf(feed(item('interview'), { show: `<ext:guid xmlns:ext="https://example.com/ext">extension-id</ext:guid>${guidTag('real-guid')}` }))).toBe('real-guid');
   });
 
-  it('a boost needs a pin that knows its address, and one that hasn’t moved', () => {
-    const ep = { guid: 'interview', enclosure: { url: audio(1), type: 'audio/mpeg', length: 1 } };
-    expect(addresses(boostDetails({ xml: showA, finalUrl: A }, { finalUrl: A, feedGuid: 'guid-a', firstSeen: 1 }, ep))).toEqual(['alice@pay.example.com']);
-    expect(addresses(boostDetails({ xml: showA, finalUrl: A }, { finalUrl: A, feedGuid: 'guid-a', moved: true, firstSeen: 1 }, ep))).toBe('moved');
-    expect(addresses(boostDetails({ xml: showA, finalUrl: A }, { firstSeen: 1 }, ep))).toBe('not-pinned');
-    expect(addresses(boostDetails({ xml: showA, finalUrl: A }, undefined, ep))).toBe('not-pinned');
-    expect(addresses(boostDetails({ xml: showB, finalUrl: B }, { finalUrl: A, firstSeen: 1 }, ep))).toBe('other-feed');
-  });
-
-  it('one strict channel-guid reader for the library and the boost: an extension element beside the real guid is tippable', async () => {
-    const ext = feed(item('interview'), { show: `<ext:guid xmlns:ext="https://example.com/ext">extension-id</ext:guid>${guidTag('real-guid')}${block('Alice')}` });
-    const { api } = await import('../src/lib/api.ts');
-    const { Library } = await import('../src/lib/library/library.svelte.ts');
-    const { memoryKV } = await import('../src/lib/kv.ts');
-    const spy = vi.spyOn(api, 'fetchFeed').mockResolvedValue({ text: ext, finalUrl: A });
-    const lib = new Library(memoryKV());
-    const parsed = await lib.openShow('https://subscribe.example.com/show');
-    expect(lib.pin(parsed.show.key)).toMatchObject({ finalUrl: A, feedGuid: 'real-guid' });
-    expect(addresses(boostDetails({ xml: ext, finalUrl: A }, lib.pin(parsed.show.key), parsed.episodes[0]!))).toEqual(['alice@pay.example.com']);
-    // Two of them, or one only in another namespace under the podcast prefix: no guid is pinned (the parser's own reading may differ).
-    for (const odd of [feed(item('interview'), { show: `${guidTag('first')}${guidTag('second')}${block('Alice')}` }), feed(item('interview'), { show: `<podcast:guid xmlns:podcast="https://example.com/not-podcast">fake</podcast:guid>${block('Alice')}` })]) {
-      spy.mockResolvedValue({ text: odd, finalUrl: A });
-      const other = new Library(memoryKV());
-      const read = await other.openShow('https://subscribe.example.com/odd');
-      expect(other.pin(read.show.key)!.feedGuid).toBeUndefined();
-    }
-    spy.mockRestore();
+  it('the item only in the confirmed read: an exact guid, then the enclosure; two with that guid is ambiguous', () => {
+    const two = feed(item('interview', '', 1) + item('interview', '', 2));
+    expect(episodeDetails(read(two).channel, opened('interview'))).toEqual({ found: false, reason: 'ambiguous' });
+    expect(episodeDetails(read(showA).channel, opened('interview', 2))).toEqual({ found: false, reason: 'ambiguous' });
+    expect(episodeDetails(read(showA).channel, opened('other'))).toEqual({ found: false, reason: 'not-found' });
   });
 });

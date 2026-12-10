@@ -1,7 +1,4 @@
-/**
- * The strict readers shared by the library (inside its one, size-bounded parse of a feed) and a
- * boost (which reads the feed again): exact namespaces, direct children only.
- */
+/** The strict readers a boost uses on its own read of the feed: exact namespaces, direct children only. */
 export const PODCAST_NS = 'https://podcastindex.org/namespace/1.0';
 
 /** Direct children of `el` with exactly this namespace (null: none) and local name. */
