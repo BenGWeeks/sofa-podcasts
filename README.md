@@ -37,10 +37,10 @@ podcasts by their feed address.
 | ![A show's page: subscribe, play latest, its episodes](docs/screenshots/show.png) | ![Now playing, with chapter marks on the progress bar](docs/screenshots/now-playing.png) |
 | A show's page, with its value-for-value recipients and its episodes. | Now playing: chapter marks on the progress bar, speed, chapters, transcript, Boost and Share. |
 
-| Transcript | Boost by QR code |
+| Transcript | Boost |
 |---|---|
-| ![The transcript as a big "lyrics" view of the line being spoken](docs/screenshots/transcript.png) | ![A boost shown as a Lightning invoice QR code, paid from the phone](docs/screenshots/boost-qr.png) |
-| The transcript, as a big "lyrics" view of the line being spoken. | A boost as a QR code, paid with the phone's own wallet, never from the TV. Signed in, it can go as a NIP-57 zap. |
+| ![The transcript as a big "lyrics" view of the line being spoken](docs/screenshots/transcript.png) | ![Boost: the recipient from the feed, the amounts, and Show QR code](docs/screenshots/boost.png) |
+| The transcript, as a big "lyrics" view of the line being spoken. | Boost: who the feed names to be paid, the amount, then a QR code paid with the phone's own wallet, never from the TV. |
 
 ## What it does
 
@@ -98,20 +98,23 @@ podcasts by their feed address.
 - **Value for value (Lightning): boosts by QR code.** Reads `podcast:value` blocks (recipients
   and splits). A boost to a show whose feed names a Lightning address is shown as a **QR code**
   and paid with your phone's own wallet: the TV itself pays nothing. When the Lightning address
-  takes zaps and a Nostr signer is paired with posting allowed, the boost goes as a NIP-57
-  **zap**, its zap request signed on your phone (see [Zaps](#zaps-zaps-on)). The wallet kept by the
+  takes zaps, a Nostr signer is paired with posting allowed, a relay can be named and the phone
+  signs, the boost can go as a NIP-57 **zap**, its zap request signed on your phone; otherwise it
+  is a plain boost (see [Zaps](#zaps-zaps-on)). The wallet kept by the
   server (Nostr Wallet Connect, keysend splits, one-press boosts, a daily budget; see
   [Payment safety](#payment-safety)) is locked off in this version; see
   [QR boosts on, wallet locked off](#qr-boosts-on-wallet-locked-off). Streaming sats (per minute
   of listening) are not in this version; they come later.
-- **Nostr.** A Share button (a plain kind 1 note with the time you're at), boost messages can
-  also go to Nostr, and a boost can go as a zap (NIP-57). Signing only through a NIP-46 remote
+- **Nostr.** A Share button (a plain kind 1 note with the time you're at), and a boost can go as
+  a zap (NIP-57), its message then public through the zap receipt. Boost messages as notes of their
+  own ("Also post on Nostr") come with the wallet. Signing only through a NIP-46 remote
   signer such as Amber: your key stays on your phone (see [Nostr](#nostr)).
 
 ## Quick start (a development PC)
 
 Needs Node.js 22.18 or newer (the small server is TypeScript that Node runs directly, with no
-flags: Node strips the types itself, by default since 22.18).
+flags: Node strips the types itself, by default since 22.18). For development, use Node.js 24.15.0
+or newer in the 24.x line: the tests' jsdom needs it.
 
 ```bash
 npm install
@@ -855,8 +858,8 @@ Not yet:
   Podcasting 2.0 "funding" links.
 - Downloads for offline listening; a sleep timer; per-show speed; skip-silence.
 - OPML export (the code exists, `toOpml`, but no button yet).
-- Nostr: showing other people's boosts and comments; watching zap receipts (kind 9735), so the
-  screen can say "Zapped"; zaps from the wallet instead of keysend.
+- Nostr: watching zap receipts (kind 9735), so the screen can say "Zapped"; zaps from the wallet
+  instead of keysend.
 - A balance display for the wallet (`get_balance` is allowed but not shown).
 
 ### Known issues

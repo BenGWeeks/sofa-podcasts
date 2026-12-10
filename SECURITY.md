@@ -97,11 +97,14 @@ app), then tell us.
   audio load from any host, and the page can open a socket to any `wss://` relay. (`npm run dev` sets no
   CSP.) Fetched feeds, chapters and transcripts
   are passed back as text, never as HTML. The font is bundled: the TV never calls a font host.
-- **A guarded feed fetcher:** http(s) only, no credentials in the address, every host name resolved and
+- **A guarded feed fetcher** for what feeds point to (feeds, chapters, transcripts, OPML) and for
+  payment lookups (reading who to pay, Lightning addresses): http(s) only, no credentials in the address, every host name resolved and
   refused if any address isn't public (loopback, private, link-local, `.local` and the like, however it
   is written), the connection made only to the addresses checked, every redirect checked the same way,
   and size and time limits. A failed fetch is logged by kind only, never with the address, which can hold
-  a private feed's token. Reading who to pay is https on every hop and strict UTF-8.
+  a private feed's token. Reading who to pay is https on every hop and strict UTF-8. Discovery (Apple's
+  charts and search, Podcast Index) uses an ordinary fetch to those fixed hosts, and the browser loads
+  artwork and audio straight from wherever the feed says.
 - **The Podcast Index key stays on the server:** it signs each request there, never follows a redirect
   with a signed request, and is never sent to the page (which is told only whether a key is set). The key
   and secret are scrubbed from the server's log.
@@ -112,27 +115,38 @@ app), then tell us.
   bunker's address, in its browser profile; anything that looks like a private key (`nsec1…`, 64 hex
   digits) is refused with a warning. It asks the signer only for `get_public_key`, `sign_event:1` and,
   with zaps on, `sign_event:9734`. Pairing itself sends NIP-46 requests through the relays, signed with
-  the pairing key. No note is posted from your account until you choose **Allow posting**; every note is
-  shown exactly before it is sent, and Share and boost notes carry no links, no tags and no episode or
-  show titles. A zap request, once paid, is made public by the recipient's zap receipt.
+  the pairing key. No note is posted from your account until you choose **Allow posting**, and every
+  note is shown exactly before it is sent. The text the app writes for a note names no link, tag,
+  episode or show; a message you type is posted as you typed it. In this version the only note is
+  Share: the separate "Also post on Nostr" boost note needs the wallet, which is off. A boost message
+  can still become public, in a zap: the recipient's zap receipt publishes the zap request, message
+  included.
 - **What relays and hosts can see:** reading comments, where they are on, asks the configured relays
   (and Fountain's) about the episodes you look at, and "From people you follow" sends your public key to the configured relays
   to read your follow list, then asks about the people on it. Podcast hosts see the server's requests
   for feeds and the browser's for artwork and audio, as with any podcast app.
 - **The TV pays nothing:** a boost is shown as a QR code for an invoice from the show's Lightning
   address, and you pay it with your phone's own wallet. The first tip for a show asks you to confirm
-  its feed, and asks again whenever the feed changes. The server checks that the Lightning address's
+  its feed: the address it was finally read from, and its `podcast:guid`. Boost asks again when either
+  differs. Recipients or anything else changed in the feed under the same address and guid don't ask
+  again: who is paid is whoever that feed names, shown before each boost. The server checks that the Lightning address's
   metadata names that address and no other, that the invoice is for exactly the amount asked, that its
   description hash matches, and that it has not expired.
-- **Zaps are signed on the phone, and still paid from it:** with a signer paired and posting allowed, a
-  boost to a Lightning address that takes zaps (`allowsNostr`, a `nostrPubkey`, and a NIP-05
-  answered by that same host naming the recipient) goes as a NIP-57 zap. The zap request (kind 9734) is signed by your phone's
-  signer; your key never reaches the TV, and the TV still pays nothing. Before a zap the screen says what becomes
-  public (your account, the amount, your message, and the episode or show only when they are known to be
-  public). The server accepts the signed request only in exactly the form the page makes, puts those
-  exact bytes in the LNURL callback, and checks that the invoice's description hash is the SHA-256 of
-  them. After any wait for the signer, the confirmed feed, the recipient and the account are checked
-  again; if anything changed, the signature isn't used. Anything missing makes it a plain boost.
+- **Zaps are signed on the phone, and still paid from it:** a boost **can** go as a NIP-57 zap when
+  all of these hold: a signer is paired and posting is allowed; the Lightning address takes zaps
+  (`allowsNostr`, a `nostrPubkey`, and a NIP-05 answered by that same host naming the recipient); at
+  least one configured relay can be named in public; and the phone's signer returns a valid signature.
+  Otherwise it is a plain boost, a declined or timed-out signature included. The zap request
+  (kind 9734) is signed by your phone's signer; your key never reaches the TV, and the TV still pays
+  nothing. Before a zap the screen says what becomes public: your account, the amount, your message,
+  and the episode or show ids only for a show opened from a public directory, or one whose comments
+  you turned on past the warning (turning comments on for a show you added by its address also lets
+  its ids go in a zap; the app can't tell for itself that such a feed is public). The server accepts
+  the signed request only in exactly the form the page makes, puts those exact bytes in the LNURL
+  callback, and checks that the invoice's description hash is the SHA-256 of them. After any wait for
+  the signer, the confirmed feed and the recipient are checked again: if either changed, nothing is
+  asked for, not even a plain boost. If the account, the posting approval or the permission for the
+  ids changed, the signature isn't used and it goes as a plain boost.
 - **Features are constants, not settings:** they live in `shared/features.ts`, so nothing in `.env`,
   the browser's storage or a link can switch one:
   - `QR_BOOSTS` (on): boosts by QR code, paid from the phone.
@@ -141,11 +155,12 @@ app), then tell us.
     pairing page for a wallet, and no wallet file or keyring is read. The TV can't pay.
   - `AUTO_STATUS` (off): no automatic "Now listening" (NIP-38) posts.
 
-  After every build, `npm run check` scans `dist/` (`scripts/check-build.ts`) to confirm the built page
-  matches them: the QR and zap paths (`/api/qr/zap-target`, `sign_event:9734`) are there, and no wallet
-  path or screen is.
+  `npm run check` (not a plain `npm run build`) then scans `dist/` (`scripts/check-build.ts`): it
+  requires `QR_BOOSTS` and `ZAPS` on and `WALLET` off, the QR and zap paths (`/api/qr/zap-target`,
+  `sign_event:9734`) in the built page, and no wallet path or screen. It doesn't check `AUTO_STATUS`.
 - **Voice search:** the server sends Sofa's control socket one fixed request, with nothing from the page
   in it, and only when the socket belongs to the same user. The app never touches a microphone.
 - **Pinned CI:** every GitHub Action is pinned to a full commit SHA, and each job gets only the permissions
-  it needs. gitleaks scans the whole history, and a check for the maintainer's private details runs on
-  every pull request and push to `main`.
+  it needs. gitleaks scans the whole history. A check for the maintainer's private details starts on
+  every pull request and push to `main`, and is skipped where its `PRIVACY_DENYLIST` secret isn't
+  available (pull requests from forks, for example).

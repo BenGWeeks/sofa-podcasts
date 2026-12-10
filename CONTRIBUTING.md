@@ -44,8 +44,9 @@ and screenshots, can be read by anyone and stays in the history.
 
 ## Development setup
 
-You need Node.js 22.18 or newer (CI uses Node 24) and npm. The small server is TypeScript that Node runs
-directly, with no build step.
+For development, use Node.js 24 (24.15.0 or newer in the 24.x line, as CI does) and npm: the tests'
+jsdom needs it. The app itself runs on Node.js 22.18 or newer (`engines` in package.json). The small
+server is TypeScript that Node runs directly, with no build step.
 
 ```sh
 git clone https://github.com/BenGWeeks/sofa-podcasts.git
@@ -68,19 +69,23 @@ npm run check        # svelte-check (zero warnings) + Vitest + production build 
 ```
 
 That is `npm run typecheck`, `npm test`, `npm run build` and `scripts/check-build.ts`, which scans `dist/`
-to confirm the built page matches the locks in `shared/features.ts`. CI also runs gitleaks over the whole
-history and a check for the maintainer's private details.
+to confirm the built page matches `QR_BOOSTS`, `ZAPS` and `WALLET` in `shared/features.ts` (a plain
+`npm run build` doesn't scan). CI also runs gitleaks over the whole history, and a check for the
+maintainer's private details (skipped where its secret isn't available, such as pull requests from
+forks).
 
 ## Code conventions
 
 - **TypeScript strict mode**, Svelte 5 runes, and no new runtime dependencies without discussion.
 - **Security first.** The server listens on 127.0.0.1 only and checks every API call's Host, Origin and
-  `x-sofa-podcasts` header (which keeps web pages in a browser out, not other programs on the PC). Anything fetched for the page goes through the guarded fetcher
+  `x-sofa-podcasts` header (which keeps web pages in a browser out, not other programs on the PC). Anything a feed points to (feeds,
+  chapters, transcripts, OPML) and every payment lookup goes through the guarded fetcher
   (`server/safe-fetch.ts`), and fetched text is never rendered as HTML. Treat everything in a feed as
   untrusted.
 - **Features are constants.** In `shared/features.ts`, `QR_BOOSTS` and `ZAPS` are on, and `WALLET`
   and `AUTO_STATUS` are off on purpose. Don't switch one, or add a way round one (a setting, an `.env`
-  value, a query string); `npm run check` fails if the build doesn't match them.
+  value, a query string). `npm run check` fails if the build doesn't match `QR_BOOSTS`, `ZAPS` and
+  `WALLET` (it doesn't check `AUTO_STATUS`).
 - **The signing key stays on the phone, and the TV pays nothing.** Nostr signing, zap requests
   included, goes through a NIP-46 remote signer only (the TV holds just a temporary pairing key); no
   note is posted from the user's account until they allow it, and every note is shown exactly before
