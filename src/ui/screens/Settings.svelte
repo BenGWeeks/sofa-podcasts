@@ -25,11 +25,17 @@
   void app.loadConfig();
   let retrying = $state(false);
   /** Ask the server for its config again, here and now (it may have started since). */
-  async function retryConfig() {
+  async function retryConfig(e: MouseEvent) {
+    const button = e.currentTarget as HTMLElement;
     retrying = true;
     try { await app.loadConfig(); } finally { retrying = false; }
-    // In: the button goes, so focus goes to the first switch (staying in Discovery).
-    if (app.sources.known) { await tick(); focusEl(document.querySelector<HTMLElement>('[data-key="src-apple"]')); }
+    if (!app.sources.known) return;
+    await tick();
+    // In: the button goes, so focus goes to the first switch (staying in Discovery), but only if the
+    // viewer is still there: focus still on Try again (or on nothing), and no dialog opened meanwhile.
+    const active = document.activeElement;
+    const waiting = active === button || !active || active === document.body;
+    if (waiting && !app.router.dialogs.length) focusEl(document.querySelector<HTMLElement>('[data-key="src-apple"]'));
   }
 
   async function importText(text: string, label: string) {

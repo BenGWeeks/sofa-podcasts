@@ -403,6 +403,30 @@ describe('the screens', () => {
     expect(byKey('src-lightning')!.textContent).toBe('Off'); // the key is known now too
   });
 
+  it('a slow retry never pulls focus out of a dialog opened meanwhile, nor from elsewhere on the page', async () => {
+    app.config = config(false);
+    app.sources.known = false;
+    let answer!: () => void;
+    vi.spyOn(api, 'config')
+      .mockRejectedValueOnce(new Error('down')) // asked on opening: still down
+      .mockImplementation(() => new Promise((ok) => { answer = () => ok({ ...config(true), sources: { apple: true, lightning: false } }); }));
+    component = mount(Settings, { target: document.body });
+    await settle();
+    byKey('src-retry')!.focus();
+    byKey('src-retry')!.click();
+    // A dialog opens while the answer is on its way, with focus in it.
+    const other = document.createElement('button');
+    document.body.append(other);
+    other.focus();
+    app.router.dialogs.push({ dialog: { kind: 'keyboard' } as never, returnFocus: null });
+    answer();
+    await settle();
+    expect(app.sources.known).toBe(true);
+    expect(document.activeElement).toBe(other);
+    app.router.dialogs.length = 0;
+    other.remove();
+  });
+
   it('Settings says when the saved sources couldn’t be read (both off), until one is changed', async () => {
     app.config = { ...config(true), sources: { apple: false, lightning: false }, sourcesUnreadable: true };
     app.sources.fromServer(app.config.sources, true);
