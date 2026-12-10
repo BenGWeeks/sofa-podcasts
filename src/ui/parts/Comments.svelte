@@ -4,6 +4,7 @@
    * comment take the focus, so Up and Down go through them with the remote. Text is shown as
    * plain text: links are not links. A result arriving later never moves the focus.
    */
+  import { app } from '../../lib/app.svelte.ts';
   import type { CommentsState } from '../../lib/comments.svelte.ts';
   import type { Episode, Show } from '../../lib/types.ts';
   import { sats } from '../actions.ts';
@@ -13,9 +14,11 @@
   /** `focus`: opened to read the comments: the head takes the focus first. */
   let { episode, show, focus = false }: { episode: Episode; show?: Show; focus?: boolean } = $props();
   let found = $state.raw<CommentsState>({ status: 'off', comments: [] });
-  // Held while shown: closing, or another episode, stops a lookup nobody else is showing.
+  // Held while shown: closing, or another episode, stops a lookup nobody else is showing. The
+  // library's latest copy: a feed read since may have turned comments off.
   $effect.pre(() => {
-    const handle = comments.open(episode, show);
+    const latest = app.library.latest(episode);
+    const handle = comments.open(latest, app.library.show(latest.showKey) ?? show);
     found = handle.state;
     return handle.release;
   });
@@ -25,7 +28,6 @@
       case 'loading': return 'Looking on Nostr…';
       case 'failed': return 'Couldn’t reach Nostr just now.';
       case 'show-off': return 'Comments are off for shows added by address. Turn on in the show’s page.';
-      case 'publisher-off': return 'The publisher has turned comments off for this episode.';
       case 'ready': return list.length ? '' : 'No comments yet';
       default: return '';
     }
@@ -42,7 +44,10 @@
   }
 </script>
 
-{#if found.status !== 'off' && found.status !== 'unavailable'}
+{#if found.status === 'publisher-off'}
+  <!-- Nothing to read or go through: a plain line, not a stop for the remote. -->
+  <p class="muted small off" data-key="comments-status" data-status="publisher-off">The publisher has turned comments off for this episode.</p>
+{:else if found.status !== 'off' && found.status !== 'unavailable'}
   <section class="comments" aria-label="Comments from Nostr">
     <!-- The head is read, not pressed: it takes the focus so the remote can land on it. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -70,6 +75,7 @@
 
 <style>
   .comments { display: grid; gap: 1rem; }
+  .off { padding: 0 0.2rem; }
   .head { display: grid; gap: 0.4rem; padding: 0.6rem 1rem; margin: 0 -1rem; border-radius: var(--radius); }
   .head:focus { background: var(--surface-2); }
   h3 { display: flex; align-items: center; gap: 1rem; font-size: 1.9rem; }

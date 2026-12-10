@@ -3,11 +3,12 @@
  * read-only: nothing is signed or posted here, and no key is involved.
  *
  * What counts as a comment (see the NIPs):
- * - NIP-22 comments (kind 1111) whose root `I` or parent `i` tag is one of the content's NIP-73
- *   ids, such as `podcast:item:guid:<episode guid>`.
- * - kind 1 notes carrying such an `i` tag (how podcast apps post boosts and shares).
+ * - NIP-22 comments (kind 1111) whose root `I` is the episode's NIP-73 id
+ *   (`podcast:item:guid:<episode guid>`), and that also carry the show's (`podcast:guid:<guid>`).
+ * - kind 1 notes carrying both as `i` tags (how podcast apps post boosts and shares).
  * - Replies to a root note the publisher named (podcast:socialInteract, protocol "nostr"):
  *   kind 1 replying to it the NIP-10 way, or kind 1111 whose root `E` is it.
+ * An episode guid alone is never enough: feeds reuse them, UUIDs included.
  *
  * Everything from a relay is untrusted. Budgets are kept while it arrives (events per
  * subscription, characters in all, size of one message), then every event is checked in small
@@ -36,21 +37,23 @@ export const MAX_EVENTS_PER_RELAY = 200;
 export const MAX_RECEIVED_CHARS = 2_000_000;
 /** One relay message longer than this is not even parsed. */
 export const MAX_MESSAGE_CHARS = 64_000;
+/** Messages of any kind taken from one relay for one question, beyond its events. */
+const SPARE_MESSAGES = 20;
+/** What a message costs at least, empty or not. */
+const MESSAGE_COST = 64;
 /** Events checked at a time before the page gets a turn. */
 const BATCH = 10;
 /** An event dated further ahead than this is someone's clock, or a trick: left out. */
 export const FUTURE_SLACK_S = 5 * 60;
 
 export interface CommentTarget {
-  /** NIP-73 ids of the content itself (e.g. podcast:item:guid:…): a comment must carry one. */
+  /** The episode's NIP-73 ids (podcast:item:guid:…): a comment must carry one, with the show's. */
   ids: string[];
   /**
-   * The show's ids (podcast:guid:…, lower case). A comment that names any other show is left out,
-   * whatever else it names.
+   * The show's ids (podcast:guid:…, lower case): a comment on the episode must carry one, and one
+   * that names any other show is left out, whatever else it names.
    */
-  showIds?: string[];
-  /** The content's id is not unique by itself ("episode-001"): a comment must name this show too. */
-  requireShow?: boolean;
+  showIds: string[];
   /** Hex id of the publisher's root note (podcast:socialInteract): its replies count too. */
   rootId?: string;
 }
@@ -87,7 +90,10 @@ export interface QueryOptions {
  * one lookup never cuts another short. Tests use a fake; nothing in tests reaches a relay.
  */
 export interface RelayReader {
-  /** Event-shaped objects the relays sent (not yet checked). Rejects if no relay could be reached, or on abort. */
+  /**
+   * Event-shaped objects the relays sent (not yet checked). Resolves only if at least one relay
+   * finished the question (its EOSE, or its event budget); rejects otherwise, and on abort.
+   */
   query(relays: string[], filters: Filter[], options: QueryOptions): Promise<Event[]>;
 }
 
@@ -111,8 +117,11 @@ function throwIfAborted(signal?: AbortSignal): void {
 
 /**
  * The real one: plain WebSockets, one REQ per relay, no AUTH and no reconnecting. Budgets are
- * kept as messages arrive: a relay is closed after MAX_EVENTS_PER_RELAY events or its EOSE, all
- * of them after MAX_RECEIVED_CHARS, and a message over MAX_MESSAGE_CHARS is dropped unparsed.
+ * kept as messages arrive, whatever they hold: a relay is closed after its EOSE, after
+ * MAX_EVENTS_PER_RELAY events or a few more messages of any kind, or on a binary message; all of
+ * them after MAX_RECEIVED_CHARS (every message costing at least MESSAGE_COST). A message over
+ * MAX_MESSAGE_CHARS is dropped unparsed. It succeeds only if some relay finished: CLOSED,
+ * AUTH, NOTICE or silence until the wait is over is a failure, never "no comments".
  */
 export class SocketReader implements RelayReader {
   #WS: typeof WebSocket | undefined;
@@ -129,7 +138,7 @@ export class SocketReader implements RelayReader {
       const events: Event[] = [];
       const sockets: WebSocket[] = [];
       const sub = `c${Math.random().toString(36).slice(2, 10)}`;
-      let chars = 0, opened = 0, pending = relays.length, settled = false;
+      let chars = 0, opened = 0, finished = 0, pending = relays.length, settled = false;
       const shut = (ws: WebSocket) => {
         ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
         try {
@@ -144,7 +153,7 @@ export class SocketReader implements RelayReader {
         signal?.removeEventListener('abort', onAbort);
         for (const ws of sockets) shut(ws);
         if (error) reject(error);
-        else if (!opened) reject(new Error('No relay answered'));
+        else if (!finished) reject(new Error(opened ? 'No relay finished' : 'No relay answered'));
         else resolve(events);
       };
       const onAbort = () => finish(abortError(signal));
@@ -155,7 +164,8 @@ export class SocketReader implements RelayReader {
         let ws: WebSocket;
         try { ws = new WS(url); } catch { relayDone(); continue; }
         sockets.push(ws);
-        let count = 0, ended = false;
+        let count = 0, messages = 0, ended = false;
+        const maxMessages = maxEventsPerRelay + SPARE_MESSAGES;
         const end = () => { if (ended) return; ended = true; shut(ws); relayDone(); };
         ws.onopen = () => {
           opened++;
@@ -164,17 +174,20 @@ export class SocketReader implements RelayReader {
         ws.onerror = end;
         ws.onclose = end;
         ws.onmessage = (m: MessageEvent) => {
-          if (ended || settled || typeof m.data !== 'string') return;
-          chars += m.data.length;
+          if (ended || settled) return;
+          if (typeof m.data !== 'string') { end(); return; } // relays speak text: not one to read
+          chars += Math.max(MESSAGE_COST, m.data.length);
           if (chars > maxChars) { finish(); return; }
+          if (++messages > maxMessages) { end(); return; }
           if (m.data.length > MAX_MESSAGE_CHARS) return;
           let msg: unknown;
           try { msg = JSON.parse(m.data); } catch { return; }
           if (!Array.isArray(msg) || msg[1] !== sub) return;
           if (msg[0] === 'EVENT') {
             if (eventShaped(msg[2])) events.push(msg[2]);
-            if (++count >= maxEventsPerRelay) end();
-          } else if (msg[0] === 'EOSE' || msg[0] === 'CLOSED') end();
+            if (++count >= maxEventsPerRelay) { finished++; end(); }
+          } else if (msg[0] === 'EOSE') { finished++; end(); }
+          else if (msg[0] === 'CLOSED') end();
         };
       }
       if (!relays.length) finish();
@@ -235,22 +248,29 @@ export function repliesTo(event: Event, rootId: string): boolean {
   return es.length > 0 && (es[0]![1] === rootId || es[es.length - 1]![1] === rootId);
 }
 
+const ITEM = 'podcast:item:guid:', SHOW = 'podcast:guid:';
+
 /**
  * Do its tags make it a comment on the target? (The signature is checked separately.) kind 1 or
- * 1111, not from the future, names no other show, and carries one of the target's ids (with
- * this show named too where the id alone is not unique), or replies to the root note.
+ * 1111, not from the future, naming no other show, and either:
+ * - about this episode of this show: kind 1 with both ids as `i` tags; kind 1111 whose root `I`
+ *   is the episode (any other episode as root or parent rules it out) and that names the show;
+ * - or a reply to the root note (repliesTo).
  */
 export function matchesTarget(event: Event, target: CommentTarget, nowSeconds = Math.floor(Date.now() / 1000)): boolean {
   if (event.kind !== 1 && event.kind !== 1111) return false;
   if (!Number.isSafeInteger(event.created_at) || event.created_at > nowSeconds + FUTURE_SLACK_S) return false;
   if (typeof event.content !== 'string' || !Array.isArray(event.tags)) return false;
-  const external = event.kind === 1111 ? values(event, 'i', 'I') : values(event, 'i');
-  const shows = external.filter((v) => v.startsWith('podcast:guid:')).map((v) => v.toLowerCase());
-  const ours = new Set(target.showIds ?? []);
-  if (ours.size && shows.some((v) => !ours.has(v))) return false;
-  const ids = new Set(target.ids);
-  const byId = external.some((v) => ids.has(v)) && (!target.requireShow || shows.some((v) => ours.has(v)));
-  return byId || (!!target.rootId && repliesTo(event, target.rootId));
+  const roots = event.kind === 1111 ? values(event, 'I') : [];
+  const parents = values(event, 'i');
+  const external = [...roots, ...parents];
+  const ids = new Set(target.ids), ours = new Set(target.showIds);
+  const shows = external.filter((v) => v.toLowerCase().startsWith(SHOW)).map((v) => v.toLowerCase());
+  if (shows.some((v) => !ours.has(v))) return false;
+  if (event.kind === 1111 && external.some((v) => v.startsWith(ITEM) && !ids.has(v))) return false;
+  const episode = (event.kind === 1111 ? roots : parents).some((v) => ids.has(v));
+  if (episode && shows.length > 0) return true;
+  return !!target.rootId && repliesTo(event, target.rootId);
 }
 
 /** matchesTarget, and signed. */
@@ -393,21 +413,20 @@ export async function fetchComments(target: CommentTarget, { relays, reader, pro
   const received = await reader.query(relays, filters, { maxWaitMs, signal });
   throwIfAborted(signal);
   // Cheap checks first, on a capped set; then the newest are signature-checked a few at a time.
-  const seen = new Set<string>();
-  const candidates: Event[] = [];
-  for (const event of received.slice(0, MAX_EVENTS_PER_RELAY * relays.length)) {
-    if (!eventShaped(event) || seen.has(event.id)) continue;
-    seen.add(event.id);
-    if (matchesTarget(event, target, now)) candidates.push(event);
-  }
-  candidates.sort((a, b) => b.created_at - a.created_at);
+  // An id counts as seen only once a copy of it has passed: a bad copy first can't hide the real one.
+  const candidates = received.slice(0, MAX_EVENTS_PER_RELAY * relays.length)
+    .filter((event) => eventShaped(event) && matchesTarget(event, target, now))
+    .sort((a, b) => b.created_at - a.created_at);
+  const accepted = new Set<string>();
   const comments: Comment[] = [];
   for (let i = 0; i < candidates.length && comments.length < MAX_COMMENTS; i += BATCH) {
     if (i) await yieldToPage();
     throwIfAborted(signal);
     for (const event of candidates.slice(i, i + BATCH)) {
       if (comments.length >= MAX_COMMENTS) break;
-      const comment = signedEvent(event) ? toComment(event) : null;
+      if (accepted.has(event.id) || !signedEvent(event)) continue;
+      accepted.add(event.id);
+      const comment = toComment(event);
       if (comment) comments.push(comment);
     }
   }

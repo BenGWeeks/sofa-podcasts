@@ -23,7 +23,9 @@
   let said = $state.raw<CommentsState | null>(null);
   $effect.pre(() => {
     if (!p.episode) { said = null; return; }
-    const handle = comments.open(p.episode, p.show);
+    // The library's latest copy, not the one the player kept: a feed read since may have said no.
+    const latest = app.library.latest(p.episode);
+    const handle = comments.open(latest, app.library.show(latest.showKey) ?? p.show);
     said = handle.state;
     return handle.release;
   });

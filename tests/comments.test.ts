@@ -8,7 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { nip19 } from 'nostr-tools';
 import type { Filter } from 'nostr-tools/filter';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
-import { Comments, FALLBACK_RELAYS, commentTarget, readRelays } from '../src/lib/comments.svelte.ts';
+import { Comments, ENABLED_KEY, FALLBACK_RELAYS, LISTED_KEY, RETRY_AFTER_MS, SHOW_KEY, commentTarget, readRelays, type CommentsStorage } from '../src/lib/comments.svelte.ts';
 import { parseFeed } from '../src/lib/feed/parse.ts';
 import type { KV } from '../src/lib/kv.ts';
 import {
@@ -18,6 +18,15 @@ import {
 } from '../src/lib/nostr/comments.ts';
 import type { Episode, Show } from '../src/lib/types.ts';
 
+/** Counts how often the feed parser lists the channel's podcast:socialInteract (should be once a feed). */
+const scans = vi.hoisted(() => ({ channel: 0 }));
+vi.mock('../src/lib/feed/xml.ts', async (original) => {
+  const xml = await original<typeof import('../src/lib/feed/xml.ts')>();
+  return { ...xml, children: (el: Element | null | undefined, prefix: Parameters<typeof xml.children>[1], name: string) => {
+    if (el?.localName === 'channel' && name === 'socialInteract') scans.channel++;
+    return xml.children(el, prefix, name);
+  } };
+});
 vi.mock('../src/lib/kv.ts', async (original) => {
   const kv = await original<{ memoryKV: () => KV }>();
   return { ...kv, idbKV: () => kv.memoryKV() };
@@ -37,6 +46,17 @@ const NOW = Math.floor(Date.now() / 1000);
 const alice = generateSecretKey(), bob = generateSecretKey();
 const ROOT = 'b'.repeat(64);
 
+/** localStorage, in memory: two stores sharing one are two tabs. */
+class MemoryStorage implements CommentsStorage {
+  map = new Map<string, string>();
+  get length() { return this.map.size; }
+  key(i: number) { return [...this.map.keys()][i] ?? null; }
+  getItem(k: string) { return this.map.get(k) ?? null; }
+  setItem(k: string, v: string) { this.map.set(k, String(v)); }
+  removeItem(k: string) { this.map.delete(k); }
+}
+/** A kind 1 note about this episode of this show (both ids, as podcast apps post them). */
+const about = [['i', ITEM], ['i', FEED]];
 const sign = (key: Uint8Array, kind: number, tags: string[][], content: string, created_at = NOW - 60): Event =>
   finalizeEvent({ kind, tags, content, created_at }, key);
 const settle = async (times = 6) => { for (let i = 0; i < times; i++) { await new Promise((r) => setTimeout(r, 0)); await tick(); } };
@@ -95,11 +115,31 @@ beforeAll(() => {
 beforeEach(() => { FakeSocket.all = []; });
 
 describe('which events count (only this episode)', () => {
-  it('takes kind 1 notes and kind 1111 comments that carry the episode id', () => {
-    expect(isCommentOn(sign(alice, 1, [['i', ITEM], ['k', 'podcast:item:guid']], 'Great episode'), target, NOW)).toBe(true);
-    expect(isCommentOn(sign(alice, 1111, [['I', ITEM], ['K', 'podcast:item:guid'], ['i', ITEM], ['k', 'podcast:item:guid']], 'Loved it'), target, NOW)).toBe(true);
+  it('takes kind 1 notes and kind 1111 comments that carry the episode id and the show id', () => {
+    expect(isCommentOn(sign(alice, 1, [['i', ITEM], ['k', 'podcast:item:guid'], ['i', FEED], ['k', 'podcast:guid']], 'Great episode'), target, NOW)).toBe(true);
+    expect(isCommentOn(sign(alice, 1111, [['I', ITEM], ['K', 'podcast:item:guid'], ['i', ITEM], ['k', 'podcast:item:guid'], ['i', FEED]], 'Loved it'), target, NOW)).toBe(true);
     // A reply to a comment keeps the root I, not the lowercase i.
-    expect(isCommentOn(sign(bob, 1111, [['I', ITEM], ['K', 'podcast:item:guid'], ['e', 'a'.repeat(64)], ['k', '1111']], 'Agreed'), target, NOW)).toBe(true);
+    expect(isCommentOn(sign(bob, 1111, [['I', ITEM], ['K', 'podcast:item:guid'], ['I', FEED], ['e', 'a'.repeat(64)], ['k', '1111']], 'Agreed'), target, NOW)).toBe(true);
+  });
+
+  it('the episode id alone is never enough, a UUID included: the show must be named', () => {
+    expect(isCommentOn(sign(alice, 1, [['i', ITEM]], 'Which show?'), target, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 1111, [['I', ITEM], ['i', ITEM]], 'Which show?'), target, NOW)).toBe(false);
+  });
+
+  it('a UUID reused by two shows: each sees only notes naming it', () => {
+    const otherShow: CommentTarget = { ids: [ITEM], showIds: [OTHER_SHOW] };
+    const onA = sign(alice, 1, [['i', ITEM], ['i', FEED]], 'About show A'), onB = sign(bob, 1, [['i', ITEM], ['i', OTHER_SHOW]], 'About show B');
+    expect([isCommentOn(onA, target, NOW), isCommentOn(onB, target, NOW)]).toEqual([true, false]);
+    expect([isCommentOn(onA, otherShow, NOW), isCommentOn(onB, otherShow, NOW)]).toEqual([false, true]);
+  });
+
+  it('kind 1111: the root I must be this episode; another as root or parent rules it out', () => {
+    const B = 'podcast:item:guid:11111111-2222-4333-8444-555555555555';
+    expect(isCommentOn(sign(alice, 1111, [['I', B], ['i', ITEM], ['i', FEED]], 'Rooted in B'), target, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 1111, [['I', ITEM], ['i', B], ['I', FEED]], 'Parent in B'), target, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 1111, [['I', ITEM], ['I', B], ['I', FEED]], 'Two roots'), target, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 1111, [['i', ITEM], ['i', FEED]], 'No root'), target, NOW)).toBe(false);
   });
 
   it('leaves out other episodes, the show as a whole, and other kinds', () => {
@@ -107,11 +147,11 @@ describe('which events count (only this episode)', () => {
     expect(isCommentOn(sign(alice, 1, [['i', other]], 'Other episode'), target, NOW)).toBe(false);
     expect(isCommentOn(sign(alice, 1, [['i', FEED]], 'About the show'), target, NOW)).toBe(false);
     expect(isCommentOn(sign(alice, 1, [['r', ITEM], ['t', ITEM]], 'Not an i tag'), target, NOW)).toBe(false);
-    expect(isCommentOn(sign(alice, 1, [['i', `${ITEM}x`]], 'Longer id'), target, NOW)).toBe(false);
-    expect(isCommentOn(sign(alice, 1, [['i', ITEM.toUpperCase()]], 'Not asked for'), target, NOW)).toBe(false);
-    expect(isCommentOn(sign(alice, 1, [['I', ITEM]], 'Uppercase I is NIP-22 only'), target, NOW)).toBe(false);
-    expect(isCommentOn(sign(alice, 7, [['i', ITEM]], '+'), target, NOW)).toBe(false);
-    expect(isCommentOn(sign(alice, 9735, [['i', ITEM]], ''), target, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 1, [['i', `${ITEM}x`], ['i', FEED]], 'Longer id'), target, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 1, [['i', ITEM.toUpperCase()], ['i', FEED]], 'Not asked for'), target, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 1, [['I', ITEM], ['I', FEED]], 'Uppercase I is NIP-22 only'), target, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 7, about, '+'), target, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 9735, about, ''), target, NOW)).toBe(false);
   });
 
   it('leaves out any note that names another show, even with this one', () => {
@@ -120,18 +160,12 @@ describe('which events count (only this episode)', () => {
     expect(isCommentOn(sign(alice, 1, [['i', ITEM], ['i', FEED.toUpperCase().replace('PODCAST:GUID:', 'podcast:guid:')]], 'This show, upper case'), target, NOW)).toBe(true);
   });
 
-  it('a guid that is not unique only counts when the note names this show too', () => {
-    const opaque: CommentTarget = { ids: ['podcast:item:guid:episode-001'], showIds: [FEED], requireShow: true };
-    expect(isCommentOn(sign(alice, 1, [['i', 'podcast:item:guid:episode-001']], 'Which show?'), opaque, NOW)).toBe(false);
-    expect(isCommentOn(sign(alice, 1, [['i', 'podcast:item:guid:episode-001'], ['i', FEED]], 'This one'), opaque, NOW)).toBe(true);
-  });
-
   it('refuses forged, altered and future-dated events (more than five minutes ahead)', () => {
-    const real = sign(alice, 1, [['i', ITEM]], 'Real');
+    const real = sign(alice, 1, about, 'Real');
     expect(isCommentOn({ ...real, content: 'Changed' }, target, NOW)).toBe(false);
     expect(isCommentOn({ ...real, pubkey: getPublicKey(bob) }, target, NOW)).toBe(false);
-    expect(isCommentOn(sign(alice, 1, [['i', ITEM]], 'Six minutes ahead', NOW + 360), target, NOW)).toBe(false);
-    expect(isCommentOn(sign(alice, 1, [['i', ITEM]], 'Four minutes ahead', NOW + 240), target, NOW)).toBe(true);
+    expect(isCommentOn(sign(alice, 1, about, 'Six minutes ahead', NOW + 360), target, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 1, about, 'Four minutes ahead', NOW + 240), target, NOW)).toBe(true);
   });
 
   it('replies to the root note follow NIP-10 (kind 1) and NIP-22 (kind 1111)', () => {
@@ -162,19 +196,20 @@ describe('which events count (only this episode)', () => {
 });
 
 describe('building the target from an episode', () => {
-  it('a UUID guid, as written and in lower case; the show guid to rule out other shows', () => {
+  it('a UUID guid, as written and in lower case, with the show id', () => {
     expect(commentTarget(ep(GUID), SHOW)).toEqual({ ids: [ITEM], showIds: [FEED] });
     expect(commentTarget(ep(GUID.toUpperCase()), SHOW)!.ids).toEqual([`podcast:item:guid:${GUID.toUpperCase()}`, ITEM]);
   });
 
-  it('an opaque guid keeps its case, has no alias, and needs the show named', () => {
-    expect(commentTarget(ep('Episode-ABC-001'), SHOW)).toEqual({ ids: ['podcast:item:guid:Episode-ABC-001'], showIds: [FEED], requireShow: true });
-    expect(commentTarget(ep('Episode-ABC-001'), { ...SHOW, podcastGuid: undefined })).toBeNull();
+  it('any other guid exactly as written, with no alias', () => {
+    expect(commentTarget(ep('Episode-ABC-001'), SHOW)).toEqual({ ids: ['podcast:item:guid:Episode-ABC-001'], showIds: [FEED] });
+    expect(commentTarget(ep('https://www.example.com/episodes/7'), SHOW)!.ids).toEqual(['podcast:item:guid:https://www.example.com/episodes/7']);
   });
 
-  it('a web address on the show’s own site is unique enough; on another site it is not', () => {
-    expect(commentTarget(ep('https://www.example.com/episodes/7'), { ...SHOW, podcastGuid: undefined })).toEqual({ ids: ['podcast:item:guid:https://www.example.com/episodes/7'] });
-    expect(commentTarget(ep('https://elsewhere.example.net/episodes/7'), { ...SHOW, podcastGuid: undefined })).toBeNull();
+  it('without a show guid nothing is asked, a UUID and a socialInteract root included', () => {
+    const noGuid = { ...SHOW, podcastGuid: undefined } as Show;
+    expect(commentTarget(ep(GUID), noGuid)).toBeNull();
+    expect(commentTarget(ep(GUID, { nostrThread: `nostr:${nip19.noteEncode('ab'.repeat(32))}` }), noGuid)).toBeNull();
   });
 
   it('asks nothing about a guid that may not be said in public', () => {
@@ -212,6 +247,14 @@ describe('socialInteract', () => {
     expect(all.One!.commentsOff).toBe(true);
     expect(all.Two!.commentsOff).toBeUndefined(); // the episode's own says otherwise
     expect(all.Two!.nostrThread).toBe('nostr:own');
+  });
+
+  it('a 500-episode feed: the show-wide setting is read once, not once an episode', () => {
+    const many = Array.from({ length: 500 }, (_, i) => item(`E${i}`)).join('');
+    scans.channel = 0;
+    const eps = parsed(feed('<podcast:socialInteract protocol="disabled" />', many));
+    expect(scans.channel).toBe(1);
+    expect(Object.values(eps).every((e) => e.commentsOff)).toBe(true);
   });
 
   it('finds the event id in the usual forms of uri', () => {
@@ -252,7 +295,7 @@ describe('plain, short text', () => {
   });
 
   it('drops control and hidden characters, and shortens nostr codes', () => {
-    expect(plainComment('a\u0000b\u0007c‮d⁦e​f﻿g')).toBe('abcdefg');
+    expect(plainComment('a\u0000b\u0007c\u202Ed\u2066e\u200Bf\uFEFFg')).toBe('abcdefg');
     expect(plainComment(`hi nostr:${nip19.npubEncode(getPublicKey(alice))} there`)).toMatch(/^hi npub1[a-z0-9]{6}… there$/);
     expect(plainComment('one\r\n\r\n\r\n\r\ntwo')).toBe('one\n\ntwo');
   });
@@ -265,7 +308,7 @@ describe('plain, short text', () => {
   });
 
   it('names are one short line; pictures are https only', () => {
-    expect(plainName('  Alice\n‮evil  ')).toBe('Alice evil');
+    expect(plainName('  Alice\n\u202Eevil  ')).toBe('Alice evil');
     expect([...plainName('n'.repeat(200))]).toHaveLength(MAX_NAME);
     expect(plainName(42)).toBe('');
     expect(safePicture('https://images.example.com/a.png')).toBe('https://images.example.com/a.png');
@@ -279,14 +322,14 @@ describe('plain, short text', () => {
   });
 
   it('a note with nothing to say is left out, a bare boost is kept', () => {
-    expect(toComment(sign(alice, 1, [['i', ITEM]], '  ​  '))).toBeNull();
+    expect(toComment(sign(alice, 1, [['i', ITEM]], '  \u200B  '))).toBeNull();
     expect(toComment(sign(alice, 1, [['i', ITEM], ['amount', '21000']], ''))).toMatchObject({ text: '', sats: 21 });
   });
 });
 
 describe('the relay connection (SocketReader, on a fake socket)', () => {
   const filters = commentFilters(target);
-  const ev = (n: number) => sign(alice, 1, [['i', ITEM]], `Comment ${n}`, NOW - n);
+  const ev = (n: number) => sign(alice, 1, about, `Comment ${n}`, NOW - n);
 
   it('sends one REQ with the filters only, and closes on EOSE', async () => {
     const answer = socketReader().query(['wss://a.example', 'wss://b.example'], filters, { maxWaitMs: 1000 });
@@ -312,14 +355,16 @@ describe('the relay connection (SocketReader, on a fake socket)', () => {
     expect(a!.closed).toBe(true);
     expect(await answer).toHaveLength(MAX_EVENTS_PER_RELAY);
 
+    // Over the size budget before any relay finished: all closed, and a failure, not "none".
     const big = socketReader().query(['wss://b.example', 'wss://c.example'], filters, { maxWaitMs: 1000, maxChars: 50_000 });
     const [, b, c] = FakeSocket.all;
     b!.open(); c!.open();
     const parse = vi.spyOn(JSON, 'parse');
-    for (let i = 0; i < 1000 && !b!.closed; i++) b!.emit(raw(b!.sub));
+    let sent = 0;
+    for (; sent < 1000 && !b!.closed; sent++) b!.emit(raw(b!.sub));
     expect(b!.closed && c!.closed).toBe(true);
-    expect((await big).length).toBeLessThanOrEqual(Math.floor(50_000 / raw(b!.sub).length));
-    expect((await big).length).toBeLessThan(MAX_EVENTS_PER_RELAY);
+    expect(sent).toBeLessThanOrEqual(Math.ceil(50_000 / raw(b!.sub).length));
+    await expect(big).rejects.toThrow('No relay finished');
     // One message over the limit is dropped without being parsed.
     parse.mockClear();
     const huge = socketReader().query(['wss://d.example'], filters, { maxWaitMs: 1000 });
@@ -332,6 +377,43 @@ describe('the relay connection (SocketReader, on a fake socket)', () => {
     expect(await huge).toEqual([]);
   });
 
+  it('binary or empty floods: closed, every message counted', async () => {
+    const answer = socketReader().query(['wss://a.example', 'wss://b.example', 'wss://c.example'], filters, { maxWaitMs: 1000 });
+    const [a, b, c] = FakeSocket.all;
+    a!.open(); b!.open(); c!.open();
+    a!.onmessage?.({ data: new ArrayBuffer(10_000_000) });
+    expect(a!.closed).toBe(true);
+    let empties = 0;
+    for (; empties < 100_000 && !b!.closed; empties++) b!.emit('');
+    expect(b!.closed).toBe(true);
+    expect(empties).toBeLessThanOrEqual(MAX_EVENTS_PER_RELAY + 21);
+    let junk = 0;
+    for (; junk < 100_000 && !c!.closed; junk++) c!.emit(junk % 2 ? '{not json' : JSON.stringify(['NOTICE', 'hello']));
+    expect(c!.closed).toBe(true);
+    expect(junk).toBeLessThanOrEqual(MAX_EVENTS_PER_RELAY + 21);
+    await expect(answer).rejects.toThrow('No relay finished');
+  });
+
+  it('refusal is a failure: every relay CLOSED, or only AUTH and NOTICE until the wait is over', async () => {
+    const closed = socketReader().query(['wss://a.example', 'wss://b.example'], filters, { maxWaitMs: 1000 });
+    for (const s of FakeSocket.all) { s.open(); s.emit(['CLOSED', s.sub, 'auth-required: sign in']); }
+    await expect(closed).rejects.toThrow('No relay finished');
+    vi.useFakeTimers();
+    try {
+      const chatty = socketReader().query(['wss://c.example'], filters, { maxWaitMs: 500 });
+      const c = FakeSocket.all.at(-1)!;
+      c.open();
+      c.emit(['AUTH', 'challenge']);
+      c.emit(['NOTICE', 'rate limited']);
+      const result = expect(chatty).rejects.toThrow('No relay finished');
+      await vi.advanceTimersByTimeAsync(501);
+      await result;
+      expect(c.sent.map((m) => m[0])).toEqual(['REQ', 'CLOSE']); // never AUTH
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('abort closes every connection at once', async () => {
     const stop = new AbortController();
     const answer = socketReader().query(['wss://a.example', 'wss://b.example'], filters, { maxWaitMs: 60_000, signal: stop.signal });
@@ -341,7 +423,7 @@ describe('the relay connection (SocketReader, on a fake socket)', () => {
     expect(FakeSocket.all.every((s) => s.closed)).toBe(true);
   });
 
-  it('no relay answering is a failure; a slow one is cut off at the wait', async () => {
+  it('no relay answering is a failure; one that never finishes is cut off at the wait, and fails', async () => {
     vi.useFakeTimers();
     try {
       const none = socketReader().query(['wss://a.example'], filters, { maxWaitMs: 500 });
@@ -351,8 +433,9 @@ describe('the relay connection (SocketReader, on a fake socket)', () => {
       const b = FakeSocket.all.at(-1)!;
       b.open();
       b.emit(['EVENT', b.sub, ev(1)]);
+      const result = expect(slow).rejects.toThrow('No relay finished');
       await vi.advanceTimersByTimeAsync(501);
-      expect(await slow).toHaveLength(1);
+      await result;
       expect(b.closed).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -363,8 +446,8 @@ describe('the relay connection (SocketReader, on a fake socket)', () => {
 describe('fetching', () => {
   it('keeps only this episode’s comments, newest first, with names', async () => {
     const reader = new FakeReader([
-      sign(alice, 1, [['i', ITEM]], 'First', NOW - 300),
-      sign(bob, 1111, [['I', ITEM], ['K', 'podcast:item:guid'], ['i', ITEM], ['k', 'podcast:item:guid']], 'Second', NOW - 100),
+      sign(alice, 1, about, 'First', NOW - 300),
+      sign(bob, 1111, [['I', ITEM], ['K', 'podcast:item:guid'], ['i', ITEM], ['k', 'podcast:item:guid'], ['i', FEED]], 'Second', NOW - 100),
       sign(bob, 1, [['i', 'podcast:item:guid:another']], 'Not this one', NOW - 50),
       sign(alice, 0, [], JSON.stringify({ name: 'Alice', picture: 'https://images.example.com/alice.png' }), NOW - 1000),
     ]);
@@ -378,7 +461,7 @@ describe('fetching', () => {
 
   it('a profile from the future is not believed', async () => {
     const reader = new FakeReader([
-      sign(alice, 1, [['i', ITEM]], 'Hi'),
+      sign(alice, 1, about, 'Hi'),
       sign(alice, 0, [], JSON.stringify({ name: 'Real Alice' }), NOW - 1000),
       sign(alice, 0, [], JSON.stringify({ name: 'Tomorrow Alice' }), NOW + 86_400),
     ]);
@@ -387,11 +470,17 @@ describe('fetching', () => {
   });
 
   it('shows at most 50, and each event once', async () => {
-    const many = Array.from({ length: 80 }, (_, i) => sign(alice, 1, [['i', ITEM]], `Comment ${i}`, NOW - i));
+    const many = Array.from({ length: 80 }, (_, i) => sign(alice, 1, about, `Comment ${i}`, NOW - i));
     const list = await fetchComments(target, { relays: ['wss://relay.example.com'], reader: new FakeReader([...many, ...many]), now: NOW });
     expect(list).toHaveLength(MAX_COMMENTS);
     expect(list[0]!.text).toBe('Comment 0');
     expect(new Set(list.map((c) => c.id)).size).toBe(MAX_COMMENTS);
+  });
+
+  it('a bad copy first does not hide the real one', async () => {
+    const real = sign(alice, 1, about, 'The real one');
+    const list = await fetchComments(target, { relays: ['wss://relay.example.com'], reader: new FakeReader([{ ...real, content: 'Altered' }, real]), now: NOW });
+    expect(list.map((c) => c.text)).toEqual(['The real one']);
   });
 
   it('aborted after the comments came: the profiles are never asked for', async () => {
@@ -399,7 +488,7 @@ describe('fetching', () => {
     const answer = fetchComments(target, { relays: ['wss://relay.example.com'], reader, now: NOW, signal: stop.signal });
     await settle(1);
     stop.abort();
-    reader.calls[0]!.answer([sign(alice, 1, [['i', ITEM]], 'Hi')]);
+    reader.calls[0]!.answer([sign(alice, 1, about, 'Hi')]);
     await expect(answer).rejects.toThrow();
     await settle();
     expect(reader.calls).toHaveLength(1);
@@ -413,19 +502,13 @@ describe('fetching', () => {
 });
 
 describe('the store: which shows, the switch, the cache, stopping', () => {
-  let storage: Map<string, string>;
-  const store = (reader: RelayReader, now = () => NOW * 1000, deadlineMs?: number) => {
-    const c = new Comments({
-      storage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => void storage.set(k, v) },
-      relays: () => ['wss://relay.example.com'],
-      reader,
-      now,
-      deadlineMs,
-    });
+  let storage: MemoryStorage;
+  const store = (reader: RelayReader, now = () => NOW * 1000, deadlineMs?: number, shared = storage) => {
+    const c = new Comments({ storage: shared, relays: () => ['wss://relay.example.com'], reader, now, deadlineMs });
     c.markListed(SHOW.key, 'podcastindex');
     return c;
   };
-  beforeEach(() => { storage = new Map(); });
+  beforeEach(() => { storage = new MemoryStorage(); });
 
   it('is on by default, and remembers being switched off', () => {
     const c = store(new FakeReader());
@@ -437,7 +520,7 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
   });
 
   it('off: no request at all', async () => {
-    const reader = new FakeReader([sign(alice, 1, [['i', ITEM]], 'Hi')]);
+    const reader = new FakeReader([sign(alice, 1, about, 'Hi')]);
     const c = store(reader);
     c.setEnabled(false);
     expect(c.open(ep(), SHOW).state.status).toBe('off');
@@ -448,7 +531,7 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
   it('a show added by address (OPML, typed) is off: a paid feed’s token in its guid is never sent', async () => {
     const reader = new FakeReader();
     const c = store(reader);
-    const paid = { ...SHOW, key: 'https://members.example.com/feed/membertoken', feedUrl: 'https://members.example.com/feed/membertoken', podcastGuid: undefined } as Show;
+    const paid = { ...SHOW, key: 'https://members.example.com/feed/membertoken', feedUrl: 'https://members.example.com/feed/membertoken', podcastGuid: 'e1e2e3e4-0000-4000-8000-000000000001' } as Show;
     for (const guid of ['membertoken-episode-7', 'https://members.example.com/ep/7/membertoken', GUID]) {
       expect(c.open(ep(guid, {}, paid), paid).state.status).toBe('show-off');
     }
@@ -459,7 +542,9 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     c.setShowAllowed(paid.key, true);
     expect(c.open(ep(GUID, {}, paid), paid).state.status).toBe('loading');
     expect(c.open(ep('https://cdn.example.com/7.mp3?token=abc123secret', {}, paid), paid).state.status).toBe('unavailable');
-    expect(JSON.parse(storage.get('sofa-podcasts:comments')!)).toMatchObject({ listed: { [SHOW.key]: 'podcastindex' }, shows: { [paid.key]: true } });
+    expect(storage.getItem(SHOW_KEY + paid.key)).toBe('true');
+    expect(JSON.parse(storage.getItem(LISTED_KEY + SHOW.key)!)).toMatchObject({ from: 'podcastindex' });
+    expect(storage.getItem(ENABLED_KEY)).toBeNull(); // never written by anything but the switch
   });
 
   it('the publisher’s no: nothing is asked', async () => {
@@ -471,7 +556,7 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
   });
 
   it('looks each episode up once per session', async () => {
-    const reader = new FakeReader([sign(alice, 1, [['i', ITEM]], 'Hi')]);
+    const reader = new FakeReader([sign(alice, 1, about, 'Hi')]);
     const c = store(reader);
     const first = c.open(ep(), SHOW);
     expect(first.state.status).toBe('loading');
@@ -495,7 +580,7 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     expect(s.state.status).toBe('failed');
     expect(c.open(ep(), SHOW).state).toBe(s.state);
     expect(reader.asked).toHaveLength(1);
-    now += 61_000;
+    now += RETRY_AFTER_MS + 1000;
     reader.fail = false;
     expect(c.open(ep(), SHOW).state.status).toBe('loading');
     expect(reader.asked).toHaveLength(2);
@@ -509,7 +594,7 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     expect(reader.calls).toHaveLength(1);
     c.setEnabled(false);
     expect(reader.calls[0]!.signal!.aborted).toBe(true);
-    reader.calls[0]!.answer([sign(alice, 1, [['i', ITEM]], 'Late')]);
+    reader.calls[0]!.answer([sign(alice, 1, about, 'Late')]);
     await settle();
     expect(reader.calls).toHaveLength(1);
     expect(h.state.status).toBe('loading'); // nobody is shown it: the section is gone
@@ -542,7 +627,7 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     await settle(1);
     expect(reader.calls[0]!.signal!.aborted).toBe(true);
     expect(reader.calls[1]!.signal!.aborted).toBe(false);
-    reader.calls[1]!.answer([sign(alice, 1, [['i', `podcast:item:guid:${other}`]], 'Second episode')]);
+    reader.calls[1]!.answer([sign(alice, 1, [['i', `podcast:item:guid:${other}`], ['i', FEED]], 'Second episode')]);
     await settle();
     reader.calls[2]?.answer([]);
     await settle();
@@ -563,9 +648,62 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     expect(reader.calls[0]!.signal!.aborted).toBe(true);
   });
 
+  it('two feeds with the same ids never share a lookup', async () => {
+    const reader = new HeldReader();
+    const c = store(reader);
+    const copy = { ...SHOW, key: 'https://mirror.example.org/feed.xml', feedUrl: 'https://mirror.example.org/feed.xml' } as Show;
+    c.setShowAllowed(copy.key, true);
+    const one = c.open(ep(GUID), SHOW), two = c.open(ep(GUID, {}, copy), copy);
+    expect(two.state).not.toBe(one.state);
+    await settle(1);
+    expect(reader.calls).toHaveLength(2);
+    c.setShowAllowed(copy.key, false);
+    expect(reader.calls[1]!.signal!.aborted).toBe(true);
+    expect(reader.calls[0]!.signal!.aborted).toBe(false);
+    reader.calls[0]!.answer([sign(alice, 1, about, 'Hi')]);
+    await settle();
+    reader.calls[2]?.answer([]);
+    await settle();
+    expect(one.state.status).toBe('ready');
+  });
+
+  it('another tab: a stale write can’t turn comments back on, and its change stops lookups here', async () => {
+    const reader = new HeldReader();
+    const tabA = store(reader), tabB = store(reader);
+    const live = tabB.open(ep(), SHOW);
+    await settle(1);
+    tabA.setEnabled(false);
+    // Tab B still thinks it is on, and opens a directory show: only that show's key is written.
+    tabB.markListed('https://feeds.example.org/other.xml', 'itunes');
+    expect(storage.getItem(ENABLED_KEY)).toBe('false');
+    expect(new Comments({ storage, relays: () => [], reader: new FakeReader() }).enabled).toBe(false);
+    // Before the storage event even arrives, tab B reads storage before any lookup.
+    expect(tabB.open(ep('aaaaaaaa-0000-4000-8000-000000000000'), SHOW).state.status).toBe('off');
+    // The storage event: tab B stops what it had running.
+    tabB.storageChanged(ENABLED_KEY);
+    expect(tabB.enabled).toBe(false);
+    expect(reader.calls[0]!.signal!.aborted).toBe(true);
+    expect(live.state.status).toBe('loading');
+    expect(reader.calls).toHaveLength(1);
+  });
+
+  it('another tab turning a show off stops its lookups here', async () => {
+    const reader = new HeldReader();
+    const paid = { ...SHOW, key: 'https://members.example.com/feed', feedUrl: 'https://members.example.com/feed' } as Show;
+    const tabA = store(reader), tabB = store(reader);
+    tabA.setShowAllowed(paid.key, true);
+    tabB.storageChanged(SHOW_KEY + paid.key);
+    tabB.open(ep(GUID, {}, paid), paid);
+    await settle(1);
+    tabA.setShowAllowed(paid.key, false);
+    tabB.storageChanged(SHOW_KEY + paid.key);
+    expect(reader.calls[0]!.signal!.aborted).toBe(true);
+    expect(tabB.open(ep(GUID, {}, paid), paid).state.status).toBe('show-off');
+  });
+
   it('directory shows are remembered', () => {
     store(new FakeReader());
-    const again = new Comments({ storage: { getItem: (k) => storage.get(k) ?? null, setItem: () => {} }, relays: () => [], reader: new FakeReader() });
+    const again = new Comments({ storage, relays: () => [], reader: new FakeReader() });
     expect(again.isListed(SHOW.key)).toBe(true);
     expect(again.isListed('https://typed.example.com/feed')).toBe(false);
   });
@@ -576,7 +714,7 @@ describe('on screen', () => {
   afterEach(() => { if (component) void unmount(component); component = undefined; document.body.innerHTML = ''; });
 
   function useStore(reader: RelayReader, { enabled = true, listed = true } = {}) {
-    const store = new Comments({ storage: null, relays: () => ['wss://relay.example.com'], reader });
+    const store = new Comments({ storage: new MemoryStorage(), relays: () => ['wss://relay.example.com'], reader });
     if (listed) store.markListed(SHOW.key, 'itunes');
     store.setEnabled(enabled);
     current.store = store;
@@ -595,8 +733,8 @@ describe('on screen', () => {
   it('lists the comments as focusable rows, with the count, as plain text', async () => {
     const now = Math.floor(Date.now() / 1000);
     await render(new FakeReader([
-      sign(alice, 1, [['i', ITEM]], 'Boosted “Episode” with 2,100 sats\n\n<b>bold?</b> https://example.com', now - 120),
-      sign(bob, 1111, [['I', ITEM], ['i', ITEM]], 'Nice one', now - 7200),
+      sign(alice, 1, about, 'Boosted “Episode” with 2,100 sats\n\n<b>bold?</b> https://example.com', now - 120),
+      sign(bob, 1111, [['I', ITEM], ['i', ITEM], ['i', FEED]], 'Nice one', now - 7200),
     ]));
     expect(document.querySelector('[data-key="comments-count"]')!.textContent).toBe('2');
     const rows = document.querySelectorAll<HTMLElement>('[data-focusable][data-key^="comment-"]');
@@ -617,17 +755,20 @@ describe('on screen', () => {
   });
 
   it('a show added by address, and the publisher’s no, say so and ask nothing', async () => {
-    const reader = new FakeReader([sign(alice, 1, [['i', ITEM]], 'Hi')]);
+    const reader = new FakeReader([sign(alice, 1, about, 'Hi')]);
     await render(reader, { listed: false });
     expect(statusText()).toBe('Comments are off for shows added by address. Turn on in the show’s page.');
     void unmount(component!); component = undefined; document.body.innerHTML = '';
     await render(reader, { episode: ep(GUID, { commentsOff: true }) });
     expect(statusText()).toBe('The publisher has turned comments off for this episode.');
+    // A plain line: nothing for the remote to stop on.
+    expect(document.querySelector('[data-focusable]')).toBeNull();
+    expect(document.querySelector('[data-key="comments-head"]')).toBeNull();
     expect(reader.asked).toHaveLength(0);
   });
 
   it('switched off: shows nothing and asks nothing', async () => {
-    const reader = new FakeReader([sign(alice, 1, [['i', ITEM]], 'Hi')]);
+    const reader = new FakeReader([sign(alice, 1, about, 'Hi')]);
     await render(reader, { enabled: false });
     expect(document.querySelector('.comments')).toBeNull();
     expect(reader.asked).toHaveLength(0);
@@ -643,7 +784,7 @@ describe('on screen', () => {
     const elsewhere = document.createElement('button');
     document.body.append(elsewhere);
     elsewhere.focus();
-    reader.calls[0]!.answer([sign(alice, 1, [['i', ITEM]], 'Late')]);
+    reader.calls[0]!.answer([sign(alice, 1, about, 'Late')]);
     await settle();
     reader.calls[1]?.answer([]);
     await settle();
@@ -671,12 +812,39 @@ describe('on screen', () => {
     await settle(1);
     const button = () => document.querySelector<HTMLButtonElement>('[data-key="np-comments"]')!;
     expect(button().disabled).toBe(true);
-    reader.calls[0]!.answer([sign(alice, 1, [['i', ITEM]], 'Hi')]);
+    reader.calls[0]!.answer([sign(alice, 1, about, 'Hi')]);
     await settle();
     reader.calls[1]?.answer([]);
     await settle();
     expect(button().disabled).toBe(false);
     expect(button().textContent).toContain('Comments (1)');
     app.player.episode = null;
+  });
+
+  it('Now Playing: an opt-out the feed says during playback stops the lookup and hides the button', async () => {
+    const reader = new HeldReader();
+    useStore(reader);
+    const { app } = await import('../src/lib/app.svelte.ts');
+    const NowPlaying = (await import('../src/ui/screens/NowPlaying.svelte')).default;
+    const playing = ep();
+    app.library.shows = { [SHOW.key]: SHOW };
+    app.library.episodes = { [SHOW.key]: [playing] };
+    app.player.episode = playing; // the player keeps this copy
+    app.player.show = SHOW;
+    component = mount(NowPlaying, { target: document.body });
+    flushSync();
+    await settle(1);
+    expect(document.querySelector('[data-key="np-comments"]')).not.toBeNull();
+    expect(reader.calls).toHaveLength(1);
+    // The feed is read again, and now says no comments.
+    app.library.episodes = { [SHOW.key]: [{ ...playing, commentsOff: true }] };
+    flushSync();
+    await settle(1);
+    expect(reader.calls[0]!.signal!.aborted).toBe(true);
+    expect(document.querySelector('[data-key="np-comments"]')).toBeNull();
+    expect(reader.calls).toHaveLength(1);
+    app.player.episode = null;
+    app.library.shows = {};
+    app.library.episodes = {};
   });
 });

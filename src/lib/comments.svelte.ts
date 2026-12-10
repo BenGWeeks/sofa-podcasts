@@ -3,10 +3,14 @@
  * shows may be asked about, what is asked (the episode's own ids, nothing about the listener),
  * and a cache per episode for the session.
  *
- * Only shows known to be public are asked about: ones added from a public directory (Apple or
- * Podcast Index: search, charts), recorded when opened from there. A show added by its address
- * (typed, or from an OPML file) may be a private, paid feed whose ids carry the listener's own
- * code, so it is off until turned on on its page. publicGuid still checks every id on top.
+ * Only shows known to be public are asked about: ones opened from a public directory (Apple or
+ * Podcast Index: search, charts). A show added by address (typed, or from an OPML file) may be a
+ * private, paid feed whose ids carry the listener's own code, so it is off until turned on on
+ * its page, past a warning. publicGuid still checks every id on top.
+ *
+ * Each permission is its own storage key, written alone, so nothing written in one tab (opening
+ * a directory show, say) can bring back what another tab switched off. Storage is read again
+ * before every lookup, and another tab's change (the storage event) stops lookups at once.
  *
  * Each lookup has its own AbortController: switching off, the deadline, or the last screen
  * showing it going away (closed, or another episode) stops it at once.
@@ -22,11 +26,15 @@ const MAX_RELAYS = 6;
 /** The whole lookup (comments, then names) is stopped after this. */
 export const COMMENTS_DEADLINE_MS = 12_000;
 /** A failed lookup is tried again when the episode is opened after this long. */
-const RETRY_AFTER_MS = 60_000;
-/** Directory shows remembered (the oldest are forgotten first). */
+export const RETRY_AFTER_MS = 60_000;
+/** Directory shows remembered (the longest unopened are forgotten first). */
 const MAX_LISTED = 2000;
-const KEY = 'sofa-podcasts:comments';
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+/** Storage keys: each written on its own. */
+export const ENABLED_KEY = 'sofa-podcasts:comments:enabled';
+export const SHOW_KEY = 'sofa-podcasts:comments:show:';
+export const LISTED_KEY = 'sofa-podcasts:comments:listed:';
 
 /** Where a public show was found. */
 export type Directory = 'itunes' | 'podcastindex';
@@ -48,6 +56,8 @@ export interface CommentsHandle {
   release(): void;
 }
 
+export type CommentsStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
+
 /** The relays to read from: the app's wss ones, else a couple of well-known public relays. */
 export function readRelays(configured: readonly string[]): string[] {
   const wss = configured.filter((r) => { try { return new URL(r).protocol === 'wss:'; } catch { return false; } });
@@ -55,43 +65,33 @@ export function readRelays(configured: readonly string[]): string[] {
   return list.length ? list : [...FALLBACK_RELAYS];
 }
 
-const hostOf = (address: string | undefined): string => {
-  try { return address ? new URL(address).hostname.replace(/^www\./, '').toLowerCase() : ''; } catch { return ''; }
-};
-
 /**
- * What to ask the relays about this episode, or null when there is nothing safe to ask.
- * - Its NIP-73 id, only if the guid may be said in public (publicGuid), exactly as the feed has
- *   it; a UUID also in lower case (the same id either way, and apps write it both ways).
- * - A guid that is not unique by itself (not a UUID, nor a web address on the show's own site)
- *   counts only on notes that also name the show's podcast:guid; without one, it is not asked.
- * - The show's id, to leave out notes that name another show; and the socialInteract root note.
+ * What to ask the relays about this episode, or null when there is nothing safe to ask. The show
+ * must have a podcast:guid: a comment counts only with it (episode guids are reused, UUIDs
+ * included), so without one nothing is asked. The episode's id is sent only if its guid may be
+ * said in public (publicGuid), exactly as the feed has it (a UUID also in lower case, the same id
+ * either way); and the socialInteract root note, if any.
  */
 export function commentTarget(episode: Episode, show?: Show): CommentTarget | null {
-  const guid = publicGuid(episode, show);
   const showGuid = publicShowGuid(episode, show);
+  if (!showGuid) return null;
+  const guid = publicGuid(episode, show);
   const rootId = rootNoteId(episode.nostrThread);
-  const target: CommentTarget = { ids: [] };
-  if (showGuid) target.showIds = [`podcast:guid:${showGuid.toLowerCase()}`];
-  if (guid) {
-    const uuid = UUID.test(guid);
-    const host = /^https:\/\//i.test(guid) ? hostOf(guid) : '';
-    const ownSite = !!host && [show?.link, show?.feedUrl, episode.showKey, episode.link].some((address) => hostOf(address) === host);
-    if (uuid) target.ids = [...new Set([guid, guid.toLowerCase()])].map((g) => `podcast:item:guid:${g}`);
-    else if (ownSite) target.ids = [`podcast:item:guid:${guid}`];
-    else if (showGuid) { target.ids = [`podcast:item:guid:${guid}`]; target.requireShow = true; }
-  }
+  const target: CommentTarget = { ids: [], showIds: [`podcast:guid:${showGuid.toLowerCase()}`] };
+  if (guid) target.ids = [...new Set([guid, ...(UUID.test(guid) ? [guid.toLowerCase()] : [])])].map((g) => `podcast:item:guid:${g}`);
   if (rootId) target.rootId = rootId;
   return target.ids.length || target.rootId ? target : null;
 }
 
 export interface CommentsDeps {
-  storage: Pick<Storage, 'getItem' | 'setItem'> | null;
+  storage: CommentsStorage | null;
   /** The app's configured relays (NOSTR_RELAYS). */
   relays: () => readonly string[];
   reader: RelayReader;
   now?: () => number;
   deadlineMs?: number;
+  /** Tell the store when another tab changed storage (the storage event's key; null: cleared). */
+  watchStorage?: (changed: (key: string | null) => void) => void;
 }
 
 interface Lookup {
@@ -104,12 +104,19 @@ interface Lookup {
 
 const fixed = (status: CommentsStatus): CommentsHandle => ({ state: Object.freeze({ status, comments: [] }) as CommentsState, release: () => {} });
 
-const record = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {});
+function listedFrom(raw: string | null): { from: Directory; at: number } | null {
+  try {
+    const v = JSON.parse(raw ?? 'null') as { from?: unknown; at?: unknown } | null;
+    return v && (v.from === 'itunes' || v.from === 'podcastindex') ? { from: v.from, at: typeof v.at === 'number' ? v.at : 0 } : null;
+  } catch {
+    return null;
+  }
+}
 
 export class Comments {
   /** "Show comments from Nostr". On unless switched off. */
   enabled = $state(true);
-  /** Shows added from a public directory, by show key (the feed address it was opened by). */
+  /** Shows opened from a public directory, by show key (the feed address it was opened by). */
   listed = $state<Record<string, Directory>>({});
   /** Shows added by address that comments were turned on for, on their page. */
   allowed = $state<Record<string, true>>({});
@@ -119,33 +126,59 @@ export class Comments {
 
   constructor(deps: CommentsDeps) {
     this.#deps = deps;
+    this.enabled = this.#storedEnabled();
+    const listed: [string, { from: Directory; at: number }][] = [];
+    const allowed: Record<string, true> = {};
     try {
-      const saved = record(JSON.parse(deps.storage?.getItem(KEY) ?? 'null'));
-      this.enabled = saved.show !== false;
-      this.listed = Object.fromEntries(Object.entries(record(saved.listed)).filter((e): e is [string, Directory] => e[1] === 'itunes' || e[1] === 'podcastindex'));
-      this.allowed = Object.fromEntries(Object.entries(record(saved.shows)).filter(([, v]) => v === true)) as Record<string, true>;
-    } catch { /* defaults */ }
+      const keys = Array.from({ length: deps.storage?.length ?? 0 }, (_, i) => deps.storage!.key(i)).filter((k): k is string => !!k);
+      for (const key of keys) {
+        if (key.startsWith(LISTED_KEY)) { const v = listedFrom(deps.storage!.getItem(key)); if (v) listed.push([key.slice(LISTED_KEY.length), v]); }
+        else if (key.startsWith(SHOW_KEY) && deps.storage!.getItem(key) === 'true') allowed[key.slice(SHOW_KEY.length)] = true;
+      }
+    } catch { /* storage unreadable: nothing remembered */ }
+    listed.sort((a, b) => b[1].at - a[1].at);
+    for (const [key] of listed.slice(MAX_LISTED)) this.#write(LISTED_KEY + key, null);
+    this.listed = Object.fromEntries(listed.slice(0, MAX_LISTED).map(([key, v]) => [key, v.from]));
+    this.allowed = allowed;
+    deps.watchStorage?.((key) => this.storageChanged(key));
   }
 
-  #save(): void {
-    try { this.#deps.storage?.setItem(KEY, JSON.stringify({ show: this.enabled, listed: this.listed, shows: this.allowed })); } catch { /* kept for this session */ }
+  #read(key: string): string | null {
+    try { return this.#deps.storage?.getItem(key) ?? null; } catch { return null; }
+  }
+
+  #write(key: string, value: string | null): void {
+    try {
+      if (value === null) this.#deps.storage?.removeItem(key);
+      else this.#deps.storage?.setItem(key, value);
+    } catch { /* kept for this session */ }
+  }
+
+  #storedEnabled(): boolean {
+    return this.#read(ENABLED_KEY) !== 'false';
+  }
+
+  /** As stored now (another tab may have changed it): opened from a directory, or turned on. */
+  #storedAllowed(showKey: string): boolean {
+    return !!listedFrom(this.#read(LISTED_KEY + showKey)) || this.#read(SHOW_KEY + showKey) === 'true';
+  }
+
+  #stopAll(which: (lookup: Lookup) => boolean = () => true): void {
+    for (const [key, lookup] of this.#lookups) if (lookup.state.status === 'loading' && which(lookup)) this.#drop(key, lookup);
   }
 
   /** Off stops every lookup still running; nothing more is asked of any relay. */
   setEnabled(on: boolean): void {
     this.enabled = on;
-    this.#save();
-    if (!on) for (const [key, lookup] of this.#lookups) if (lookup.state.status === 'loading') this.#drop(key, lookup);
+    this.#write(ENABLED_KEY, String(on));
+    if (!on) this.#stopAll();
   }
 
-  /** The show was opened from a public directory (search, charts): its ids are public. */
+  /** The show was opened from a public directory (search, charts): its ids are public. Writes only its own key. */
   markListed(showKey: string, from: Directory): void {
-    if (!showKey || this.listed[showKey] === from) return;
-    const { [showKey]: _, ...rest } = this.listed;
-    const keys = Object.keys(rest);
-    const kept = keys.length >= MAX_LISTED ? Object.fromEntries(keys.slice(keys.length - MAX_LISTED + 1).map((k) => [k, rest[k]!])) : rest;
-    this.listed = { ...kept, [showKey]: from };
-    this.#save();
+    if (!showKey) return;
+    this.#write(LISTED_KEY + showKey, JSON.stringify({ from, at: (this.#deps.now ?? Date.now)() }));
+    if (this.listed[showKey] !== from) this.listed = { ...this.listed, [showKey]: from };
   }
 
   isListed(showKey: string): boolean {
@@ -157,27 +190,48 @@ export class Comments {
     return !!this.listed[showKey] || !!this.allowed[showKey];
   }
 
-  /** "Show Nostr comments for this show", for a show added by address. */
+  /** "Show Nostr comments for this show", for a show added by address. Writes only its own key. */
   setShowAllowed(showKey: string, on: boolean): void {
+    this.#write(SHOW_KEY + showKey, on ? 'true' : null);
     const { [showKey]: _, ...rest } = this.allowed;
     this.allowed = on ? { ...rest, [showKey]: true } : rest;
-    this.#save();
-    if (!on) for (const [key, lookup] of this.#lookups) if (lookup.showKey === showKey && lookup.state.status === 'loading') this.#drop(key, lookup);
+    if (!on && !this.#storedAllowed(showKey)) this.#stopAll((l) => l.showKey === showKey);
+  }
+
+  /** Another tab changed storage: take it in, and stop whatever it no longer allows. */
+  storageChanged(key: string | null): void {
+    if (key === null || key === ENABLED_KEY) {
+      this.enabled = this.#storedEnabled();
+      if (!this.enabled) this.#stopAll();
+    }
+    if (key === null || key.startsWith(SHOW_KEY) || key.startsWith(LISTED_KEY)) {
+      const shows = key === null ? [...new Set([...Object.keys(this.allowed), ...Object.keys(this.listed), ...[...this.#lookups.values()].map((l) => l.showKey)])]
+        : [key.slice((key.startsWith(SHOW_KEY) ? SHOW_KEY : LISTED_KEY).length)];
+      for (const show of shows) {
+        const allowed = this.#read(SHOW_KEY + show) === 'true', listed = listedFrom(this.#read(LISTED_KEY + show));
+        if (allowed !== !!this.allowed[show]) { const { [show]: _, ...rest } = this.allowed; this.allowed = allowed ? { ...rest, [show]: true } : rest; }
+        if ((listed?.from ?? null) !== (this.listed[show] ?? null)) { const { [show]: _, ...rest } = this.listed; this.listed = listed ? { ...rest, [show]: listed.from } : rest; }
+        if (!allowed && !listed) this.#stopAll((l) => l.showKey === show);
+      }
+    }
   }
 
   /**
    * The comments on an episode (reactive), for a screen that shows them; call `release` when it
    * no longer does. The first ask in a session looks them up; later asks share the answer.
    * Off, a show not allowed, the publisher's no, or nothing safe to ask: no request at all.
+   * Pass the library's latest copy of the episode (a feed read since may have said no).
    */
   open(episode: Episode, show?: Show): CommentsHandle {
-    if (!this.enabled) return fixed('off');
-    if (episode.commentsOff) return fixed('publisher-off');
     const showKey = show?.key ?? episode.showKey;
-    if (!this.showAllowed(showKey)) return fixed('show-off');
+    // The reactive copies, so a screen follows changes; then storage itself decides.
+    if (!this.enabled || !this.#storedEnabled()) return fixed('off');
+    if (episode.commentsOff) return fixed('publisher-off');
+    if (!this.showAllowed(showKey) || !this.#storedAllowed(showKey)) return fixed('show-off');
     const target = commentTarget(episode, show);
     if (!target) return fixed('unavailable');
-    const key = JSON.stringify(target);
+    // Per episode as this library knows it: two feeds never share a lookup, whatever their ids.
+    const key = `${episode.id}\u0001${JSON.stringify(target)}`;
     return untrack(() => {
       let lookup = this.#lookups.get(key);
       if (lookup?.state.status === 'failed' && this.#now() - (lookup.failedAt ?? 0) >= RETRY_AFTER_MS) lookup = undefined;
@@ -228,7 +282,8 @@ export class Comments {
       lookup.state.comments = comments;
       lookup.state.status = 'ready';
     } catch {
-      // Still wanted (the deadline, or no relay answered): say so quietly. Dropped: nobody is looking.
+      // Still wanted (the deadline, no relay answered or finished): say so quietly, and try
+      // again a minute later. Dropped: nobody is looking.
       if (this.#lookups.get(key) === lookup) {
         lookup.failedAt = this.#now();
         lookup.state.status = 'failed';
