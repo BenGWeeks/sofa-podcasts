@@ -481,7 +481,10 @@ one of these must hold, or it is a plain QR boost, said as "Boost to", with no e
   and a valid `nostrPubkey`. Its NIP-05 (`/.well-known/nostr.json?name=` on the same name and
   domain, answered by that host itself with a 2xx status: a redirect is refused) names a valid
   key for the recipient, which is who is zapped.
-- A Nostr signer is paired, and posting from your account is approved.
+- A Nostr signer is paired, and posting from your account is approved. It is still the
+  account the dialog was opened for, read again from storage just before signing and again
+  after: signed in as someone else meanwhile (even in another window), the signer isn't asked,
+  or its signature isn't used and the boost goes as a plain one.
 - At least one relay can be named in public (below).
 - The screen said "Zap" when OK was pressed. The choice is fixed then: a zap target that turns
   up afterwards never turns a "Boost" into a signature.
@@ -504,13 +507,21 @@ Everything in the zap request becomes public with the receipt, so it names only 
   episode's guid if it may be said in public. On its own the episode's guid must also be a
   plain token (letters, digits, `-` and `_`, no long code), so a guid that is a link or a host
   name is not named; the show's id still is. Otherwise neither id is named. The ids signed are
-  at most those on screen when OK was pressed. Permission is read again from storage just
+  at most those of the request the screen (and its notice) showed when OK was pressed, taken
+  from that request itself rather than read again. Permission is read again from storage just
   before signing, and can only remove them: withdrawn in the meantime, even in another tab, an
   id is left out; granted in the meantime, it is still not named.
 
-Before the first zap the screen says exactly that, for example "Public on Nostr: your account,
-the amount, your message and this episode." It says "this show" when only the show's id is
-named, and neither when no id is. The message editor says a zap's message is public,
+After the phone signs, and before anything goes to the recipient, the feed confirmed for tips
+and the recipient are checked again: changed, nothing is sent at all, and the screen says the
+feed changed. Permission for the ids is read again too: withdrawn while the phone was signing,
+that signature isn't used and the boost goes as a plain one.
+
+Before a zap the screen says exactly that, for example "Public on Nostr: your account, the
+amount, your message and this episode." It says "this show" when only the show's id is named,
+and neither when no id is. It is said whenever a zap would make public something no zap code
+on this TV has yet (kept by kind: account and amount, a message, the show, the episode), so a
+first zap without ids doesn't stand for a later one with them. The message editor says a zap's message is public,
 or, while the zap target is still being looked up, that it will be if this becomes a zap. A
 message edited when the editor said neither is never signed: the boost stays a plain one.
 

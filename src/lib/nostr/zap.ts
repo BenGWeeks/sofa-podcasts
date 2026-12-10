@@ -112,6 +112,26 @@ export function zapDisclosure(template: EventTemplate): string {
   return `Public on Nostr: ${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}.`;
 }
 
+/** The ids a zap request (or its template) names. */
+export function zapIdsOf(template: Pick<EventTemplate, 'tags'>): ZapIds {
+  const id = (prefix: string) => template.tags.find((t) => t[0] === 'i' && t[1]?.startsWith(prefix))?.[1]?.slice(prefix.length);
+  const showGuid = id('podcast:guid:'), episodeGuid = id('podcast:item:guid:');
+  return { ...(showGuid ? { showGuid } : {}), ...(episodeGuid ? { episodeGuid } : {}) };
+}
+
+/** Does `signed` name only ids `allowed` names too (each the same)? */
+export function idsWithin(signed: ZapIds, allowed: ZapIds): boolean {
+  return (!signed.showGuid || signed.showGuid === allowed.showGuid) && (!signed.episodeGuid || signed.episodeGuid === allowed.episodeGuid);
+}
+
+/** What a zap makes public, by kind: the notice is said again whenever a zap would first make a kind public. */
+export type ZapCategory = 'account+amount' | 'message' | 'show' | 'episode';
+
+export function zapCategories(template: EventTemplate): ZapCategory[] {
+  const ids = zapIdsOf(template);
+  return ['account+amount', ...(template.content ? ['message' as const] : []), ...(ids.showGuid ? ['show' as const] : []), ...(ids.episodeGuid ? ['episode' as const] : [])];
+}
+
 export type ZapSigner = (template: EventTemplate, options: { signal: AbortSignal }) => Promise<VerifiedEvent>;
 
 /**

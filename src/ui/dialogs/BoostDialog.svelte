@@ -14,7 +14,7 @@
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import { cleanBoostMessage, type PaymentResult, type PreparedPayment, type QrInvoice, type RecentBoost, type ZapTarget } from '../../../shared/payments.ts';
-  import { narrowZapIds, planZap, publicZapIds, signZap, zapDisclosure } from '../../lib/nostr/zap.ts';
+  import { idsWithin, narrowZapIds, planZap, publicZapIds, signZap, zapCategories, zapDisclosure, zapIdsOf, type ZapCategory } from '../../lib/nostr/zap.ts';
   import { comments } from '../comments.ts';
   import { episodeDetails, readPaymentFeed, sameFeed, type FeedRead } from '../../lib/feed/payment-details.ts';
   import { TipFeedChanged, type TipFeed } from '../../lib/feed/tip-feeds.ts';
@@ -70,7 +70,9 @@
    */
   const zapIdsNow = () => (ZAPS ? publicZapIds(episode, show, (key) => comments.idsArePublic(key)) : {});
   /** The zap request this boost would sign (relays and all), or null: then it is a plain boost. */
-  const zapPlan = (now: number, ids = zapIdsNow()) => (ZAPS ? planZap({ enabled: ZAPS, target: zapTarget, address: recipient?.address, paired: app.nostrPaired, approved: app.nostrApproved, relays: app.config.nostrRelays, sats: amount, message, ...ids, now }) : null);
+  /** The Nostr pairing (signed-in account) this dialog was opened for: a zap is only ever for it. */
+  const openedFor = untrack(() => app.pairing);
+  const zapPlan = (now: number, ids = zapIdsNow()) => (ZAPS ? planZap({ enabled: ZAPS, target: zapTarget, address: recipient?.address, paired: app.nostrPaired && app.pairing === openedFor, approved: app.nostrApproved, relays: app.config.nostrRelays, sats: amount, message, ...ids, now }) : null);
   /**
    * The message as last edited was said to be public if this is a zap (its editor's hint said so).
    * A message whose editor didn't say that is never signed: the boost stays a plain one.
@@ -82,8 +84,20 @@
   const zapShown = $derived(ZAPS && (!cleanBoostMessage(message) || messageDisclosed) ? zapPlan(0) : null);
   const canZap = $derived(ZAPS && !!zapShown);
   /** The first zap is public: said until a zap's code has been shown once. */
+  /**
+   * What the notice has said will be public, by kind (account and amount, message, show, episode).
+   * It is said again whenever a zap would first make a kind public that it hasn't said yet.
+   */
   const ZAP_NOTICE_SEEN = 'sofa-podcasts:zap-public-seen';
-  let zapNoticeSeen = $state(ZAPS ? (() => { try { return localStorage.getItem(ZAP_NOTICE_SEEN) === '1'; } catch { return false; } })() : true);
+  const readSeen = (): ZapCategory[] => {
+    try { const v = JSON.parse(localStorage.getItem(ZAP_NOTICE_SEEN) ?? '[]') as unknown; return Array.isArray(v) ? v.filter((c): c is ZapCategory => typeof c === 'string') : []; } catch { return []; }
+  };
+  let zapSeen = $state<ZapCategory[]>(ZAPS ? readSeen() : []);
+  const zapNoticeDue = $derived(ZAPS && !!zapShown && zapCategories(zapShown).some((c) => !zapSeen.includes(c)));
+  function noteSeen(categories: ZapCategory[]) {
+    zapSeen = [...new Set([...readSeen(), ...zapSeen, ...categories])];
+    try { localStorage.setItem(ZAP_NOTICE_SEEN, JSON.stringify(zapSeen)); } catch { /* said again next time */ }
+  }
   /** Waiting for the phone's signer: Back stops the wait (and no zap is made). */
   let signing = $state(false);
   let signAbort: AbortController | null = null;
@@ -208,8 +222,9 @@
     // Zap or Boost is what the screen said when OK was pressed: a zap target that arrives after
     // that never turns a "Boost" into a signature.
     const asZap = ZAPS && canZap;
-    // The ids as on screen now: the most that may be signed (the check before signing only removes).
-    const disclosedIds = asZap ? zapIdsNow() : {};
+    // The ids of the very request the screen (and its notice) shows now: the most that may be
+    // signed. The checks before and after signing only remove.
+    const disclosedIds = asZap && zapShown ? zapIdsOf(zapShown) : {};
     error = '';
     busy = true;
     if (check !== 'done' || !value || value.unusable || !(await stillConfirmed())) { busy = false; return; }
@@ -219,7 +234,9 @@
       // A zap if it was one on screen: the phone's signer signs the request first. Anything short
       // of that, and it goes as a plain boost.
       let zap: string | null = null;
-      if (asZap) {
+      let zapped: ZapCategory[] = [];
+      // Still signed in to the account the dialog was opened for (read from storage now)?
+      if (asZap && app.stillSignedIn(openedFor)) {
         // Permission for the ids read again now, from storage: withdrawn since, they're left out;
         // granted since (not shown at OK), they still aren't named.
         const template = zapPlan(Date.now(), narrowZapIds(disclosedIds, zapIdsNow()));
@@ -230,7 +247,24 @@
           signing = false;
           signAbort = null;
           if (gone) return;
+          zapped = zapCategories(template);
         }
+      }
+      if (zap) {
+        // Signed: before anything goes to the recipient, everything again. The tip feed and who it
+        // pays must be the same, or nothing is sent at all.
+        const tipFeed = read !== using ? 'changed' : await confirmedIs(using);
+        if (gone) return;
+        if (tipFeed !== 'same' || recipient?.address !== asked.address) {
+          // No code was asked for: there is none on the phone to warn about.
+          if (tipFeed === 'unknown') { codeNotice = cantCheck(); return; }
+          codeNotice = FEED_CHANGED_PLAIN;
+          void checkDetails();
+          return;
+        }
+        // Signed out since, or the ids' permission withdrawn while the phone was signing: that
+        // signature is not used, and it goes as a plain boost.
+        if (!app.stillSignedIn(openedFor) || !idsWithin(zapIdsOf(JSON.parse(zap) as EventTemplate), narrowZapIds(disclosedIds, zapIdsNow()))) { zap = null; zapped = []; }
       }
       // Timed from when it was asked for (after any signing), not when the answer came: time on
       // the way only shortens it.
@@ -256,7 +290,7 @@
       if (Math.min(showUntil - at, leftOnWall) <= 1000 || clocksDisagree()) { error = 'That code had too little time left. Make a new one.'; return; }
       now = at;
       invoice = got;
-      if (ZAPS && got.zap) { zapNoticeSeen = true; try { localStorage.setItem(ZAP_NOTICE_SEEN, '1'); } catch { /* said again next time */ } }
+      if (ZAPS && got.zap) noteSeen(zapped);
       codeNotice = ''; // a code that can be vouched for is on screen now
       step = 'qr';
     } catch (e) {
@@ -616,7 +650,7 @@
       {/if}
     </div>
     {#if WALLET && wallet}{#each recent as r, i (i)}<p class="warn">{recentText(r)}</p>{/each}{/if}
-    {#if ZAPS && zapShown && !zapNoticeSeen}<p class="warn" data-key="zap-public">{zapDisclosure(zapShown)}</p>{/if}
+    {#if ZAPS && zapShown && zapNoticeDue}<p class="warn" data-key="zap-public">{zapDisclosure(zapShown)}</p>{/if}
     {#if ZAPS && signing}<p class="muted" data-key="zap-signing">Approve the zap on your phone’s Nostr signer…</p>{/if}
     {#if error}<p class="err">{noRetry(error)}</p>{/if}
     <div class="row">

@@ -57,6 +57,12 @@ const byKey = (key: string) => document.querySelector<HTMLElement>(`[data-key="$
 const settle = async (ms = 20) => { await new Promise((r) => setTimeout(r, ms)); flushSync(); };
 const SHOW_GUID = '7d9f5b8e-3c1a-4b2e-9f60-1a2b3c4d5e6f';
 const NOTICE = 'Public on Nostr: your account, the amount and this episode.';
+/** Signed in (and approved) as `user`, saved as another window would: read again from storage. */
+function signInAs(user: string) {
+  app.nostr.adopt({ getPublicKey: async () => user, signEvent: vi.fn(), close: vi.fn(async () => {}) } as never, { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://signer.example'], secret: null }, userPubkey: user });
+  app.nostr.approve();
+  app.nostrChanged();
+}
 let component: Record<string, unknown> | null = null;
 let sign: ReturnType<typeof vi.fn>;
 
@@ -71,8 +77,8 @@ beforeEach(() => {
   target = { pubkey: RECIPIENT, address: ADDRESS };
   targetGate = null;
   showForMs = 600_000;
-  app.nostrPaired = true;
-  app.nostrApproved = true;
+  app.accountReader = { query: async () => [] } as never; // no relay is ever asked
+  signInAs(getPublicKey(listener));
   app.config = { ...app.config, nostrRelays: ['wss://relay.example.com'] };
   sign = vi.fn(async (t: EventTemplate) => finalizeEvent(t, listener) as VerifiedEvent);
   app.nostr.sign = sign as never;
@@ -184,6 +190,97 @@ describe('permission for the ids, withdrawn while the dialog is open', () => {
     comments.setShowAllowed(FEED, false);
     await settle();
     expect(byKey('zap-public')!.textContent).toBe('Public on Nostr: your account and the amount.');
+  });
+});
+
+describe('the ids signed are those of the notice on screen', () => {
+  it('not in storage when the notice showed, back before OK (its notification not come yet): the notice said none, so none are signed', async () => {
+    localStorage.removeItem(`sofa-podcasts:comments:show:${FEED}`); // allowed here still; another tab took it back
+    await open();
+    expect(byKey('zap-public')!.textContent).toBe('Public on Nostr: your account and the amount.');
+    localStorage.setItem(`sofa-podcasts:comments:show:${FEED}`, 'true'); // and gave it again: nothing here has heard
+    await showCode();
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect((sign.mock.calls[0]![0] as EventTemplate).tags.map((t) => t[0])).toEqual(['relays', 'amount', 'p']);
+    expect((JSON.parse(invoiceAsks[0]!.zap as string) as EventTemplate).tags.some((t) => t[0] === 'i')).toBe(false);
+  });
+});
+
+describe('the notice, by what it has said', () => {
+  it('a first zap named no ids; the next would name them: the notice is said again', async () => {
+    comments.setShowAllowed(FEED, false);
+    await open();
+    expect(byKey('zap-public')!.textContent).toBe('Public on Nostr: your account and the amount.');
+    await showCode();
+    expect(byKey('qr-kind')!.textContent).toMatch(/^Zap Alice/);
+    await unmount(component!); component = null;
+    // The same, again: nothing new, nothing said.
+    await open();
+    expect(byKey('zap-public')).toBeNull();
+    await unmount(component!); component = null;
+    comments.setShowAllowed(FEED, true);
+    await open();
+    expect(byKey('zap-public')!.textContent).toBe(NOTICE);
+    await showCode();
+    expect((sign.mock.calls[1]![0] as EventTemplate).tags.filter((t) => t[0] === 'i')).toHaveLength(2);
+    await unmount(component!); component = null;
+    await open();
+    expect(byKey('zap-public')).toBeNull();
+  });
+
+  it('a message, when no zap has carried one yet: said again', async () => {
+    await open();
+    await showCode();
+    await unmount(component!); component = null;
+    await open();
+    expect(byKey('zap-public')).toBeNull();
+    await typeMessage('Great show');
+    expect(byKey('zap-public')!.textContent).toBe('Public on Nostr: your account, the amount, your message and this episode.');
+  });
+});
+
+describe('while the phone signs', () => {
+  it('permission for the ids withdrawn (another tab): that signature isn’t used; it goes as a plain boost', async () => {
+    await open();
+    sign.mockImplementation(async (t: EventTemplate) => { localStorage.removeItem(`sofa-podcasts:comments:show:${FEED}`); return finalizeEvent(t, listener); });
+    await showCode();
+    expect((sign.mock.calls[0]![0] as EventTemplate).tags.filter((t) => t[0] === 'i')).toHaveLength(2);
+    expect(invoiceAsks).toHaveLength(1);
+    expect(invoiceAsks[0]).not.toHaveProperty('zap'); // the recipient never sees the ids
+    expect(byKey('qr-kind')!.textContent).toMatch(/^Boost to Alice/);
+  });
+
+  it('the feed confirmed for tips changed (another dialog): nothing is sent, and it says so', async () => {
+    await open();
+    sign.mockImplementation(async (t: EventTemplate) => {
+      await app.tipFeeds.confirm('https://example.com/feed', { finalUrl: 'https://example.com/other-feed' }, await app.tipFeeds.get('https://example.com/feed'));
+      return finalizeEvent(t, listener);
+    });
+    await showCode();
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(invoiceAsks).toEqual([]); // the old recipient receives nothing
+    expect(text()).toContain('The feed confirmed for this show’s tips changed.');
+    expect(byKey('qr-kind')).toBeNull();
+  });
+
+  it('signed in as someone else (another window): that signature isn’t used; it goes as a plain boost', async () => {
+    await open();
+    sign.mockImplementation(async (t: EventTemplate) => { signInAs(getPublicKey(generateSecretKey())); return finalizeEvent(t, listener); });
+    await showCode();
+    expect(invoiceAsks).toHaveLength(1);
+    expect(invoiceAsks[0]).not.toHaveProperty('zap');
+  });
+
+  it('signed in as someone else before signing (stored, not yet heard): the signer isn’t asked', async () => {
+    await open();
+    const get = app.tipFeeds.get.bind(app.tipFeeds);
+    app.tipFeeds.get = (async (key: string) => {
+      localStorage.setItem('sofa-podcasts:nostr', JSON.stringify({ session: { clientSecret: 'd'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://signer.example'], secret: null }, userPubkey: getPublicKey(generateSecretKey()) }, settings: { approvedAt: 1, shareStatus: false } }));
+      return get(key);
+    }) as typeof app.tipFeeds.get;
+    await showCode();
+    expect(sign).not.toHaveBeenCalled();
+    expect(invoiceAsks[0] ?? {}).not.toHaveProperty('zap');
   });
 });
 
