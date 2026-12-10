@@ -8,8 +8,10 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DIST, scanBuild } from '../scripts/check-build.ts';
 
-const QR_APP = 'fetch("/api/qr/invoice");fetch("/api/qr/paid");fetch("/api/payment-details");"Show QR code for "';
-const RELEASE = { QR_BOOSTS: true, WALLET: false, ZAPS: false };
+const QR_ONLY = 'fetch("/api/qr/invoice");fetch("/api/qr/paid");fetch("/api/payment-details");"Show QR code for "';
+const QR_APP = QR_ONLY + ';fetch("/api/qr/zap-target");const p=["get_public_key","sign_event:1","sign_event:9734"]';
+const RELEASE = { QR_BOOSTS: true, WALLET: false, ZAPS: true };
+const ZAPS_OFF = { ...RELEASE, ZAPS: false };
 let dir = '';
 afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); dir = ''; });
 
@@ -44,15 +46,23 @@ describe('scanBuild', () => {
     expect(problems).toContain('assets/old.js holds "/api/wallet" (WALLET is off)');
   });
 
-  it('a zap string anywhere in the build: the route, or only the signer permission', () => {
-    const { problems } = scanBuild(build(page(ENTRY), { 'index-a.js': QR_APP + ';fetch("/api/qr/zap-target")' }), RELEASE);
-    expect(problems).toEqual(['assets/index-a.js holds "/api/qr/zap-target" (ZAPS is off)']);
+  it('zaps on: the app must hold the zap target route and the zap permission', () => {
+    const { problems } = scanBuild(build(page(ENTRY), { 'index-a.js': QR_ONLY + ';fetch("/api/qr/zap-target")' }), RELEASE);
+    expect(problems).toEqual(['the app index.html loads lacks "sign_event:9734" (ZAPS is on)']);
     rmSync(dir, { recursive: true, force: true });
-    const perms = scanBuild(build(page(ENTRY), { 'index-a.js': QR_APP + ';const p=["get_public_key","sign_event:1","sign_event:9734"]' }), RELEASE);
-    expect(perms.problems).toEqual(['assets/index-a.js holds "sign_event:9734" (ZAPS is off)']);
+    const stray = scanBuild(build(page(ENTRY), { 'index-a.js': QR_ONLY, 'stray.js': '"/api/qr/zap-target";"sign_event:9734"' }), RELEASE);
+    expect(stray.problems).toEqual(['the app index.html loads lacks "/api/qr/zap-target" (ZAPS is on)', 'the app index.html loads lacks "sign_event:9734" (ZAPS is on)']);
+  });
+
+  it('a build scanned as zaps off: no zap string anywhere (the route, the signer permission, the notices)', () => {
+    const { problems } = scanBuild(build(page(ENTRY), { 'index-a.js': QR_ONLY + ';fetch("/api/qr/zap-target")' }), ZAPS_OFF);
+    expect(problems).toEqual(['ZAPS must be true in this version (it is false)', 'assets/index-a.js holds "/api/qr/zap-target" (ZAPS is off)']);
     rmSync(dir, { recursive: true, force: true });
-    const hint = scanBuild(build(page(ENTRY), { 'index-a.js': QR_APP + ';"Optional. The podcaster sees it, and if this becomes a zap it is also public on Nostr with your account."' }), RELEASE);
-    expect(hint.problems).toEqual(['assets/index-a.js holds "if this becomes a zap" (ZAPS is off)']);
+    const perms = scanBuild(build(page(ENTRY), { 'index-a.js': QR_ONLY + ';const p=["get_public_key","sign_event:1","sign_event:9734"]' }), ZAPS_OFF);
+    expect(perms.problems).toContain('assets/index-a.js holds "sign_event:9734" (ZAPS is off)');
+    rmSync(dir, { recursive: true, force: true });
+    const hint = scanBuild(build(page(ENTRY), { 'index-a.js': QR_ONLY + ';"Optional. The podcaster sees it, and if this becomes a zap it is also public on Nostr with your account."' }), ZAPS_OFF);
+    expect(hint.problems).toContain('assets/index-a.js holds "if this becomes a zap" (ZAPS is off)');
   });
 
   it('flags other than this release’s: QR boosts off, or the wallet on', () => {
@@ -61,7 +71,7 @@ describe('scanBuild', () => {
     rmSync(dir, { recursive: true, force: true });
     expect(scanBuild(ok(), { ...RELEASE, QR_BOOSTS: false }).problems).toEqual(['QR_BOOSTS must be true in this version (it is false)']);
     rmSync(dir, { recursive: true, force: true });
-    expect(scanBuild(ok(), { ...RELEASE, ZAPS: true }).problems).toEqual(['ZAPS must be false in this version (it is true)']);
+    expect(scanBuild(ok(), { ...RELEASE, ZAPS: false }).problems).toContain('ZAPS must be true in this version (it is false)');
   });
 });
 

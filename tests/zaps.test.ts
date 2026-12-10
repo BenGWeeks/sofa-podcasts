@@ -190,10 +190,14 @@ describe('the signer’s requests wait 45 s (NIP-46), not the library’s 30', (
     expect(NIP46_TIMEOUT_MS).toBe(45_000);
     expect(ZAP_SIGN_TIMEOUT_MS).toBe(NIP46_TIMEOUT_MS);
     resumeSession({ clientSecret: '01'.repeat(32), bunker: { pubkey: RECEIPTS, relays: RELAYS, secret: null }, userPubkey: LISTENER });
-    expect(nip46.fromBunker).toHaveBeenCalledWith(expect.anything(), expect.anything(), { timeout: 45_000 });
-    const pairing = startPairing({ relays: RELAYS, appName: 'Test' });
+    expect(nip46.fromBunker).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ timeout: 45_000 }));
+    // Paired by QR code: the signer pinned to the phone's answer is given it too.
+    const { deliver, fakePool, phoneAnswer } = await import('./pairing-fakes.ts');
+    nip46.fromBunker.mockClear();
+    const pairing = startPairing({ relays: RELAYS, appName: 'Test', discoveryPool: fakePool, signerPool: fakePool });
+    deliver(phoneAnswer(pairing.uri));
     pairing.cancel(); // the made-up signer never answers: nothing more to wait for
-    expect(nip46.fromURI).toHaveBeenCalledWith(expect.anything(), expect.anything(), { timeout: 45_000 }, expect.anything());
+    expect(nip46.fromBunker).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ secret: null }), expect.objectContaining({ timeout: 45_000 }));
   });
 });
 

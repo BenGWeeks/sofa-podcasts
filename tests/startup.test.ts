@@ -47,7 +47,7 @@ it('feeds that fail at start-up are asked for again after a minute, then less of
   app.player.attach(media as unknown as HTMLMediaElement);
   // “Now listening” is locked off: switched on by an older version, it still posts nothing.
   const posted = vi.spyOn(app.nostr, 'publish').mockResolvedValue({ event: {} as never, result: { ok: ['r'], failed: [] } });
-  app.nostr.adopt({} as never, { clientSecret: '', bunker: { pubkey: '', relays: [], secret: null }, userPubkey: '' });
+  app.nostr.adopt({} as never, { clientSecret: '1'.repeat(64), bunker: { pubkey: '2'.repeat(64), relays: [], secret: null }, userPubkey: '3'.repeat(64) });
   app.nostr.approve();
   app.nostr.setShareStatus(true);
   await app.player.play(episodes[0]!, show);

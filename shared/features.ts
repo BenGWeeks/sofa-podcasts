@@ -31,10 +31,10 @@ export const WALLET = false as boolean;
 export const AUTO_STATUS = false as boolean;
 
 /**
- * ZAPS (off): a QR boost goes as a NIP-57 zap when everything for one is there: the recipient's
- * Lightning address takes zaps and names their Nostr account, and a Nostr signer is paired with
- * posting approved. The phone's signer signs the zap request; the TV still pays nothing. Without
- * any of that it is a plain QR boost, and is called one. Off: no /api/qr/zap-target route and no
- * zap request is ever made or passed on.
+ * ZAPS (on, as Ben approved with the pairing fix): a QR boost goes as a NIP-57 zap when
+ * everything for one is there: the recipient's Lightning address takes zaps and names their Nostr
+ * account, and a Nostr signer is paired with posting approved. The phone's signer signs the zap
+ * request; the TV still pays nothing. Without any of that it is a plain QR boost, and is called
+ * one. Off: no /api/qr/zap-target route and no zap request is ever made or passed on.
  */
-export const ZAPS = false as boolean;
+export const ZAPS = true as boolean;

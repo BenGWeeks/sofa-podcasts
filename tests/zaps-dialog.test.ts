@@ -7,6 +7,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, type EventTemplate, typ
 import type { Episode } from '../src/lib/types.ts';
 import type { ValueBlock } from '../src/lib/value.ts';
 import { EPISODE_ID, feedXml } from './value-feed.ts';
+import type { Dialog } from '../src/lib/nav/router.svelte.ts';
 
 const flags = vi.hoisted(() => ({ ZAPS: true }));
 vi.mock('../shared/features.ts', () => ({ QR_BOOSTS: true, WALLET: false, AUTO_STATUS: false, get ZAPS() { return flags.ZAPS; } }));
@@ -172,10 +173,10 @@ async function typeMessage(text: string): Promise<string> {
   const opened = vi.spyOn(app.router, 'openDialog').mockReturnValue();
   try {
     [...document.querySelectorAll<HTMLElement>('button')].find((b) => /Add a message|“/.test(b.textContent ?? ''))!.click();
-    const dialog = opened.mock.calls[0]![0] as { hint: string; onSubmit: (v: string) => void };
-    dialog.onSubmit(text);
+    const dialog = opened.mock.calls[0]![0] as Extract<Dialog, { kind: 'keyboard' }>;
+    void dialog.onSubmit(text, new AbortController().signal);
     await settle();
-    return dialog.hint;
+    return dialog.hint ?? '';
   } finally { opened.mockRestore(); }
 }
 
