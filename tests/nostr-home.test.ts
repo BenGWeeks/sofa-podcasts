@@ -269,6 +269,29 @@ describe('the rows', () => {
     expect(lists).toEqual([MY_KEY, OTHER, MY_KEY]);
   });
 
+  it('signed out after a refresh whose public row failed: On Nostr now is asked for again', async () => {
+    let publicFails = true;
+    const answer = (filters: Filter[]) => {
+      if (filters[0]!.kinds!.includes(3)) return [finalizeEvent({ kind: 3, created_at: NOW - 60, tags: [['p', FRIEND]], content: '' }, ME)];
+      if (filters[0]!.kinds!.includes(0)) return [];
+      return filters[0]!.authors ? [note(friend, SHOW_A, 'ep-1', NOW - 30)] : [note(people[1]!, SHOW_B, 'ep-2', NOW - 60)];
+    };
+    const reader: RelayReader = {
+      query: async (_relays, filters) => {
+        if (publicFails && !filters[0]!.authors) throw new Error('No relay answered');
+        return { events: answer(filters), complete: true };
+      },
+    };
+    const { home, signOut } = setup({ reader });
+    await home.refresh();
+    expect(home.shownEveryone).toEqual([]);
+    expect(home.shownFriends.map((e) => e.itemGuid)).toEqual(['ep-1']);
+    publicFails = false; // the relay is back
+    signOut();
+    await home.refresh();
+    expect(home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-2']);
+  });
+
   it('the deadline (or calling it off) stops Podcast Index lookups too', async () => {
     const signals: AbortSignal[] = [];
     const { home } = setup({ resolve: (_g, _i, signal) => { signals.push(signal); return new Promise((_r, reject) => signal.addEventListener('abort', () => reject(new Error('Called off')))); }, pubkey: () => null });

@@ -95,8 +95,9 @@ export class NostrHome {
    */
   async refresh(force = false): Promise<void> {
     const me = this.#deps.pubkey();
-    // Another account's row goes, and with it its freshness: back to that account asks again.
-    if (me !== this.friendsOf) { if (this.friendsOf !== null) this.#atFor = null; this.friends = []; this.friendsOf = null; }
+    // Another account's row goes, and with it the last refresh's freshness (whoever it was for):
+    // back to that account, or signed out, asks again.
+    if (me !== this.friendsOf) { if (this.friendsOf !== null) { this.#atFor = null; this.#at = 0; } this.friends = []; this.friendsOf = null; }
     if (!this.#deps.commentsOn() || !this.#deps.canResolve()) { this.stop(); return; }
     if (this.#running && this.#runningFor !== me) this.stop();
     if (!force && this.#running) return;
