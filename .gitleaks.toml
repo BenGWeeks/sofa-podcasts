@@ -1,0 +1,11 @@
+# gitleaks settings: the default rules, plus one narrow exception.
+[extend]
+useDefault = true
+
+# tests/public-links.test.ts uses a made-up "listener token" (16 hex digits) to check that links
+# carrying one are never published. It is not a secret. Only that value, in that file, is let through.
+[[allowlists]]
+description = "Fake listener token in the public-links test"
+condition = "AND"
+paths = ['''^tests/public-links\.test\.ts$''']
+regexes = ['''^a81f3c9e77d04b52$''']
