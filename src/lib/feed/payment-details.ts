@@ -26,14 +26,14 @@
  * is paid), else the show's, else none.
  */
 import { MAX_GUID } from './parse.ts';
-import type { SavedFeed } from '../types.ts';
+import type { Episode, SavedFeed, Show } from '../types.ts';
 import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../value.ts';
 
 export const PODCAST_NS = 'https://podcastindex.org/namespace/1.0';
 
 export type PaymentLookup =
   | { found: true; value: ValueBlock | undefined; feedGuid?: string }
-  | { found: false; reason: 'not-xml' | 'not-a-feed' | 'not-found' | 'ambiguous' | 'cut-short' | 'several-blocks' | 'other-feed' };
+  | { found: false; reason: 'not-xml' | 'not-a-feed' | 'not-found' | 'ambiguous' | 'cut-short' | 'several-blocks' | 'other-feed' | 'moved' };
 
 /** The opened episode, as it was saved: the two things that must both match one item. */
 export interface SavedIdentity { guid: string; audioUrl: string }
@@ -59,18 +59,39 @@ function readBlock(el: Element): ValueBlock | null {
   return cleanValueBlock({ type: a(el, 'type'), method: a(el, 'method'), suggested: a(el, 'suggested'), recipients, format: VALUE_FORMAT });
 }
 
+/**
+ * The channel's own podcast:guid, read strictly: exactly one, in the podcast namespace exactly,
+ * a direct child of the channel; otherwise none. The one reader for both the library (when it
+ * pins a show) and a boost (when it reads the feed again).
+ */
+export function channelGuidOf(channel: Element): string | undefined {
+  const guids = named(channel, PODCAST_NS, 'guid');
+  return guids.length === 1 ? (guids[0]!.textContent ?? '').trim() || undefined : undefined;
+}
+
+/** The one channel of a well-formed RSS document, else null. */
+function channelOf(xml: string): Element | 'not-xml' | 'not-a-feed' {
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  if (doc.getElementsByTagName('parsererror').length) return 'not-xml';
+  const root = doc.documentElement;
+  if (!root || root.namespaceURI !== null || root.localName !== 'rss') return 'not-a-feed';
+  const channels = named(root, null, 'channel');
+  return channels.length === 1 ? channels[0]! : 'not-a-feed';
+}
+
+/** A feed's strict podcast:guid (see channelGuidOf), or none if the feed isn't well-formed RSS. */
+export function feedGuidOf(xml: string): string | undefined {
+  const channel = channelOf(xml);
+  return typeof channel === 'string' ? undefined : channelGuidOf(channel);
+}
+
 /** The opened episode (`saved`) in the feed `xml`. */
 export function paymentDetails(xml: string, saved: SavedIdentity): PaymentLookup {
   const { guid, audioUrl } = saved;
   if (!guid || guid.length >= MAX_GUID) return { found: false, reason: 'cut-short' };
   if (!audioUrl) return { found: false, reason: 'not-found' };
-  const doc = new DOMParser().parseFromString(xml, 'application/xml');
-  if (doc.getElementsByTagName('parsererror').length) return { found: false, reason: 'not-xml' };
-  const root = doc.documentElement;
-  if (!root || root.namespaceURI !== null || root.localName !== 'rss') return { found: false, reason: 'not-a-feed' };
-  const channels = named(root, null, 'channel');
-  if (channels.length !== 1) return { found: false, reason: 'not-a-feed' };
-  const channel = channels[0]!;
+  const channel = channelOf(xml);
+  if (typeof channel === 'string') return { found: false, reason: channel };
   // The guid first: exactly one item in the feed may have it.
   const guidOf = (item: Element) => named(item, null, 'guid');
   const byGuid = named(channel, null, 'item').filter((item) => guidOf(item).some((g) => (g.textContent ?? '').trim() === guid));
@@ -80,9 +101,7 @@ export function paymentDetails(xml: string, saved: SavedIdentity): PaymentLookup
   const g = guidOf(byGuid[0]!), e = named(byGuid[0]!, null, 'enclosure');
   if (g.length !== 1 || e.length !== 1 || e[0]!.getAttribute('url') !== audioUrl) return { found: false, reason: 'ambiguous' };
   const matches = byGuid;
-  // The channel's own podcast:guid: exactly one, in this namespace, directly in the channel; else none.
-  const guids = named(channel, PODCAST_NS, 'guid');
-  const feedGuid = guids.length === 1 ? (guids[0]!.textContent ?? '').trim() || undefined : undefined;
+  const feedGuid = channelGuidOf(channel);
   const ids = feedGuid ? { feedGuid } : {};
   // Both counted before either is chosen.
   const own = named(matches[0]!, PODCAST_NS, 'value');
@@ -107,4 +126,20 @@ export function paymentDetailsFrom(fetched: { xml: string; finalUrl: string }, o
   const found = paymentDetails(fetched.xml, saved);
   if (found.found && opened.feedGuid && found.feedGuid && found.feedGuid !== opened.feedGuid) return { found: false, reason: 'other-feed' };
   return found;
+}
+
+/** Two records of a feed's identity are the same: the same address, and the same guid (or none on both). */
+export const sameFeed = (a: SavedFeed | undefined, b: SavedFeed | undefined): boolean =>
+  !!a?.finalUrl && a.finalUrl === b?.finalUrl && (a.feedGuid ?? '') === (b.feedGuid ?? '');
+
+/**
+ * A boost of `episode`, checked against its show as the library has it now: the identity pinned
+ * when the show was first read (never changed by a refresh). A show whose feed has since moved
+ * pays nothing; nor does an episode copy whose identity isn't the pinned one (an older copy).
+ * Then the feed read again must be that pinned feed (paymentDetailsFrom).
+ */
+export function boostDetails(fetched: { xml: string; finalUrl: string }, show: Pick<Show, 'pinned' | 'moved'> | undefined, episode: Pick<Episode, 'feed' | 'guid' | 'enclosure'>): PaymentLookup {
+  if (show?.moved) return { found: false, reason: 'moved' };
+  if (!show?.pinned || !sameFeed(show.pinned, episode.feed)) return { found: false, reason: 'other-feed' };
+  return paymentDetailsFrom(fetched, show.pinned, { guid: episode.guid, audioUrl: episode.enclosure.url });
 }

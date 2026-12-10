@@ -17,6 +17,10 @@ let replies: Record<string, (init?: RequestInit) => unknown> = {};
 let statuses: Record<string, number> = {};
 /** Where the payment feed was finally read from (after redirects). */
 let finalUrl = FEED_URL;
+/** Where the library's own reads of a feed (/api/fetch) were finally read from. */
+let libraryFinalUrl = FEED_URL;
+/** The show as first read: its identity pinned at the feed's address. */
+const OPENED_SHOW = { key: FEED_URL, feedUrl: FEED_URL, title: 'Show', author: '', image: '', description: '', link: '', pinned: { finalUrl: FEED_URL } } as Show;
 const asked: string[] = [];
 vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
   const key = `${init?.method ?? 'GET'} ${path.split('?')[0]}`;
@@ -26,7 +30,7 @@ vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
   // { raw }: sent as it is (a feed's XML).
   const text = body && typeof body === 'object' && 'raw' in body ? String((body as { raw: string }).raw) : JSON.stringify(body);
   // The payment feed says where it was finally read from: by default, where the episode was opened from.
-  const headers = key === 'GET /api/payment-details' ? { 'x-final-url': finalUrl } : undefined;
+  const headers = key === 'GET /api/payment-details' ? { 'x-final-url': finalUrl } : key === 'GET /api/fetch' ? { 'x-final-url': libraryFinalUrl } : undefined;
   return reply ? new Response(text, { status: statuses[key] ?? 200, headers }) : new Response('{"error":"Unknown"}', { status: 404 });
 });
 
@@ -59,7 +63,7 @@ async function checked() {
  */
 async function open(kind: 'boost' | 'add-wallet', value = lnaddress) {
   if (kind === 'boost') replies['GET /api/payment-details'] ??= () => ({ raw: feedXml(value) });
-  const dialog = kind === 'boost' ? { kind, episode: episode(value), show: undefined as Show | undefined } : { kind };
+  const dialog = kind === 'boost' ? { kind, episode: episode(value), show: OPENED_SHOW } : { kind };
   app.router.openDialog(dialog as never);
   component = kind === 'boost' ? mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } }) : mount(WalletDialog, { target: document.body });
   flushSync();
@@ -69,7 +73,7 @@ async function open(kind: 'boost' | 'add-wallet', value = lnaddress) {
 /** Boost an episode as saved (`saved`, with the show as saved), while the feed now says `feed`. */
 async function openSaved(saved: Episode, show: Show | undefined, feed: string) {
   replies['GET /api/payment-details'] = () => ({ raw: feed });
-  const dialog = { kind: 'boost', episode: saved, show };
+  const dialog = { kind: 'boost', episode: saved, show: show ?? OPENED_SHOW };
   app.router.openDialog(dialog as never);
   component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
   flushSync();
@@ -414,6 +418,38 @@ describe('boost by QR code', () => {
     expect(text()).not.toContain('alice@pay.example.com');
   });
 
+  it('the reviewer’s case: queued from show A, the subscription moves to B, a refresh, Boost from A’s details: refused, the show marked moved', async () => {
+    app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…' };
+    const B = 'https://b.example.com/feed';
+    // A show of its own (the library is shared by these tests): what is left of it touches no other test.
+    const SUB = 'https://example.com/moving-feed';
+    const withGuid = (xml: string, guid: string) => xml.replace('<title>Show</title>', `<title>Show</title><podcast:guid>${guid}</podcast:guid>`);
+    replies['GET /api/fetch'] = () => ({ raw: withGuid(feedXml(lnaddress), 'guid-a') });
+    try {
+      const opened = await app.library.openShow(SUB);
+      await app.library.subscribe(opened);
+      const showA = app.library.show(SUB)!, fromA = app.library.episodes[SUB]![0]!;
+      app.library.addToQueue(fromA);
+      // The subscription now leads to B: the same episode (guid and audio), another recipient and guid.
+      libraryFinalUrl = finalUrl = B;
+      const bob = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Bob B', type: 'lnaddress', address: 'bob-b@pay.example.com', split: 100, fee: false }] } as ValueBlock;
+      replies['GET /api/fetch'] = () => ({ raw: withGuid(feedXml(bob), 'guid-b') });
+      await app.library.refreshAll();
+      expect(app.library.show(SUB)!.moved).toBe(true);
+      // Boost from A's details: the episode and the show as they were opened.
+      await openSaved(fromA, showA, withGuid(feedXml(bob), 'guid-b'));
+      expect(text()).toContain('This show’s feed has moved, so tips are off for it.');
+      expect(byKey('boost-qr')).toBeNull();
+      expect(byKey('boost-wallet')).toBeNull();
+      expect(text()).not.toContain('bob-b@pay.example.com');
+    } finally {
+      await app.library.unsubscribe(SUB);
+      app.library.removeFromQueue(`${SUB}\u0001e`);
+      libraryFinalUrl = FEED_URL;
+      finalUrl = FEED_URL;
+    }
+  });
+
   it('an episode saved before its feed’s address was kept: no way to pay until the show is read again', async () => {
     await openSaved({ ...episode(lnaddress), feed: undefined }, undefined, feedXml(lnaddress));
     expect(text()).toContain('This episode can’t be tipped from here.');
@@ -426,7 +462,7 @@ describe('boost by QR code', () => {
       { name: 'Alice', address: 'alice@pay.example.com', sats: 700, status: 'paid', note: '' },
       { name: 'Bob', address: 'bob@pay.example.com', sats: 300, status: paidSats === 1000 ? 'paid' : 'unpaid', note: paidSats === 1000 ? '' : 'Not paid' },
     ] });
-    const SHOW = { key: FEED_URL, feedUrl: FEED_URL, title: 'The Show', author: '', image: '', description: '', link: '' } as Show;
+    const SHOW = { ...OPENED_SHOW, title: 'The Show' } as Show;
 
     async function reviewWithNote() {
       app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…' };
@@ -720,7 +756,7 @@ describe('boosts from the wallet: what came before', () => {
   const HOST: ValueBlock = { type: 'lightning', method: 'lnaddress', format: VALUE_FORMAT, recipients: [{ name: 'Host', type: 'lnaddress', address: 'host@pay.example.com', split: 100, fee: false }] };
   /** The reviewer's guest: its own node, with a routing key but no account value (can't be paid as written). */
   const GUEST = `<podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Guest" type="node" address="${NODE}" customKey="696969" split="100"/></podcast:value>`;
-  const showOf = (value?: ValueBlock) => ({ key: 'https://example.com/feed', feedUrl: 'https://example.com/feed', title: 'Show', value }) as Show;
+  const showOf = (value?: ValueBlock) => ({ ...OPENED_SHOW, value }) as Show;
   /** No way to pay offered, and nothing asked for. */
   const nothingOffered = () => {
     expect(byKey('boost-wallet')).toBeNull();
@@ -750,7 +786,7 @@ describe('boosts from the wallet: what came before', () => {
     replies['GET /api/wallet'] = () => ON;
     let answer: (v: unknown) => void = () => undefined;
     replies['GET /api/payment-details'] = () => new Promise((ok) => { answer = ok; });
-    const dialog = { kind: 'boost', episode: episode(lnaddress), show: undefined };
+    const dialog = { kind: 'boost', episode: episode(lnaddress), show: OPENED_SHOW };
     app.router.openDialog(dialog as never);
     component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
     flushSync();

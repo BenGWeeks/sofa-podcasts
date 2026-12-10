@@ -45,8 +45,7 @@ It is its own app with its own design, and is not affiliated with any other podc
   Nostr Wallet Connect, kept by the server, adds keysend splits and one-press boosts, off by
   default and with a daily budget (see [Payment safety](#payment-safety)). Streaming sats (per
   minute of listening) are not in this version; they come later.
-- **Nostr.** A Share button (kind 1 note with the episode
-  link and time), and boost messages can also go to Nostr. Signing only through a NIP-46 remote
+- **Nostr.** A Share button (a plain kind 1 note with the episode, the show and the time), and boost messages can also go to Nostr. Signing only through a NIP-46 remote
   signer such as Amber: your key stays on your phone (see [Nostr](#nostr)).
 
 ## Quick start (a development PC)
@@ -98,14 +97,18 @@ there is no budget for this: every payment is approved on the phone.
   takes recipients from another feed, pays nothing when it can't tell which item is meant, and
   shows who will be paid before anything is. What a publisher contradicts in their own feed
   (two items sharing an audio file, an XHTML guid beside a real one) is accepted as theirs.
-- **Only the feed the episode was opened from.** Each time the library reads a feed it keeps,
-  on the show and on every episode, the https address the feed was finally read from (after
-  redirects) and the channel's `podcast:guid`, if it has one. Boost reads the feed again and
-  pays only if it was finally read from exactly that address, and, where both have a
-  `podcast:guid` (exactly one, in the podcast namespace, directly in the channel), the same one.
-  So a subscription that now redirects to another show carrying the same episode pays nothing.
-  An episode saved before this was kept says "This episode can't be tipped from here" until
-  its show is read again.
+- **Each show's feed identity is pinned once.** The first time the library reads a show (for a
+  show saved by an older version: the first time this version reads it), it pins the https
+  address the feed was finally read from (after redirects) and the channel's `podcast:guid`
+  (exactly one, in the podcast namespace, directly in the channel: one strict reader, shared
+  with the boost). No refresh changes that. Every episode copy (in the library, Up next, the
+  player) carries the pinned identity, never a later read's. A later read from another address,
+  or with a different `podcast:guid` (where both have one), marks the show **moved**, for good:
+  Boost then says "This show's feed has moved, so tips are off for it." Otherwise Boost reads
+  the feed again and pays only if it was finally read from exactly the pinned address (and,
+  where both have one, with the same `podcast:guid`), for an episode copy carrying that same
+  identity, naming the show as the library has it. An episode saved before this says "This
+  episode can't be tipped from here" until its show is read again.
 - **Who to pay comes only from the feed, read again when Boost opens.** The TV fetches the feed
   through its own route (`/api/payment-details`: https on every hop, a redirect to http refused
   before it is followed) and reads it there and then, and both the QR code and the wallet use
@@ -512,9 +515,8 @@ music player.
   account, and signed exactly the post it was sent. Pressing Back while the signer is awaited
   posts nothing, even if it signs later; once it is on its way to the relays, Share says so.
   Unpairing is immediate, with or without the signer.
-- **What a post says is what you see**: the text, and under it the episode's and the show's ids
-  that go with it. Nothing that carries a paid feed's personal token is posted, and a show id
-  only if it is a proper one (a UUID).
+- **What a post says is what you see**: posts are plain text, with no link and no tags, and the
+  text shown is the whole post.
 - **Switching Now listening off**, or unpairing, also stops a status that is still waiting to be
   signed. Only the empty one that clears it is posted after that.
 - **Now listening (NIP-38) is locked off** in this version (`AUTO_STATUS` in `shared/features.ts`),
@@ -531,20 +533,15 @@ music player.
   an episode starts or resumes, renewed in its last minute (never more than once every two minutes), never claims more than 30 minutes
   ahead (so a crashed player's status soon disappears), cleared with an empty status on stop,
   and after two minutes paused.
-- **Share**: a kind 1 note, "Listening to “Episode” from Show (at 12:34)", with the episode link
-  and NIP-73 `i`/`k` tags (`podcast:item:guid`, `podcast:guid`). It shows you the note first.
-- **Titles only from public feeds**: if the feed's address (as subscribed, or as finally read)
-  has a login, anything after a `?` or `#`, or a long random-looking piece, or if a title quotes
-  a feed address, a post names no episode or show ("Listening to a podcast episode"). A feed
-  address is never posted.
+- **Share**: a kind 1 note, "Listening to “Episode” from Show (at 12:34)": no link, no tags. It
+  shows you the note first.
+- **Titles only from public feeds**: if either title has a web address in it, or the feed's
+  address (as subscribed, as pinned or as last read) has a login, anything after a `?` or `#`,
+  or a long random-looking piece, a post names no episode or show ("Listening to a podcast
+  episode"). No address of any kind is posted.
 - **Every post is shown before it is sent, exactly, and nothing else is posted.**
-- **Never a private address**: paid feeds carry a personal token in their feed and audio
-  addresses, so those are never posted as a link or an id. A web page is linked only if its
-  address is plain: https, nothing after a `?` or `#`, and no long random code in it. Otherwise
-  the show's page is linked, or nothing (`src/lib/public-links.ts`).
 - **Boosts to Nostr**: on the boost screen, "Also post on Nostr" (after posting is allowed). The
-  note holds only the amount, your message and the titles (by the rule above): no link, no ids,
-  no tags. The review shows its exact text above "Send … and post"; that text is what is posted,
+  note holds only the amount, your message and the titles (by the rule above): no link, no tags. The review shows its exact text above "Send … and post"; that text is what is posted,
   and only if all of the boost was paid (otherwise nothing is posted, and it says why).
 - Tests use a mock publisher and fake signers: they never reach a relay.
 

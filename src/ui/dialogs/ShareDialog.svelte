@@ -14,8 +14,6 @@
   const closed = new AbortController();
   app.router.whenLeaving(() => closed.abort());
   onDestroy(() => closed.abort());
-  /** Everything in the post that the text above it does not show. */
-  const ids = template.tags.filter(([name]) => name === 'i').map(([, id]) => id!.replace(/^podcast:item:guid:/, 'episode ').replace(/^podcast:guid:/, 'show '));
 
   async function post() {
     phase = 'signing';
@@ -42,7 +40,7 @@
     </div>
   {:else}
     <pre class="note">{template.content}</pre>
-    {#if ids.length}<p class="muted small ids">Also in the post, so apps can tell which episode it is: {ids.join(', ')}</p>{/if}
+    <p class="muted small">That is the whole post: no link, no tags.</p>
     {#if phase === 'ready'}
       {#if !app.nostrApproved}
         <p class="warn">This is the first post from Sofa Podcasts. Nostr posts are public and permanent. Posting also allows future posts you choose (each one is still signed on your phone).</p>
@@ -66,6 +64,5 @@
 
 <style>
   .note { white-space: pre-wrap; font-family: var(--sans); font-size: 1.6rem; padding: 1.4rem 1.8rem; margin: 0; border-radius: var(--radius); background: var(--bg); }
-  .ids { overflow-wrap: anywhere; }
   .warn { color: var(--danger); }
 </style>

@@ -14,7 +14,7 @@
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost } from '../../../shared/payments.ts';
-  import { paymentDetailsFrom } from '../../lib/feed/payment-details.ts';
+  import { boostDetails } from '../../lib/feed/payment-details.ts';
   import { qrRecipient, UNUSABLE_MESSAGE, type ValueBlock } from '../../lib/value.ts';
   import type { EventTemplate } from 'nostr-tools/pure';
   import { sats } from '../actions.ts';
@@ -24,15 +24,20 @@
 
   let { dialog }: { dialog: Extract<Dialog, { kind: 'boost' }> } = $props();
   // A dialog is made for one episode and never re-targeted.
-  const { episode, show } = untrack(() => dialog);
+  const { episode } = untrack(() => dialog);
+  /**
+   * The show as the library has it now (its pinned identity, and whether its feed has moved),
+   * else the one the dialog was opened with. Its name, the check and the payment all use it.
+   */
+  const show = untrack(() => app.library.show(episode.showKey) ?? dialog.show);
   /**
    * Who to pay comes only from the feed, read and parsed afresh (by this version) when the dialog
    * opens: never from saved data (the library, the queue, history), whichever version saved it.
    * Until that is done there is nothing to choose; if it can't be done, nothing can be paid.
    */
   let check = $state<'checking' | 'failed' | 'untippable' | 'done'>('checking');
-  /** Untippable because the feed read again isn't the one the show was opened from. */
-  let otherFeed = $state(false);
+  /** Why it is untippable, when the reason is the feed's identity. */
+  let why = $state<'other-feed' | 'moved' | ''>('');
   let value = $state<ValueBlock | undefined>(undefined);
   let checks = 0;
   // Each way to pay only when it is unlocked in the build. The QR choice is named from the same
@@ -158,9 +163,9 @@
       if (gone || mine !== checks) return;
       // The same feed the show was opened from, and in it the episode as it was opened: its saved
       // guid, unique, with its saved audio address.
-      const found = paymentDetailsFrom(fetched, episode.feed, { guid: episode.guid, audioUrl: episode.enclosure.url });
+      const found = boostDetails(fetched, show, episode);
       if (!found.found) {
-        otherFeed = found.reason === 'other-feed';
+        why = found.reason === 'other-feed' || found.reason === 'moved' ? found.reason : '';
         check = found.reason === 'not-xml' || found.reason === 'not-a-feed' ? 'failed' : 'untippable';
         return;
       }
@@ -305,8 +310,13 @@
     <p class="muted" aria-busy="true">Checking payment details…</p>
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if check === 'untippable'}
-    <p>This episode can’t be tipped from here.</p>
-    <p class="muted small">{otherFeed ? 'Its feed now comes from somewhere other than where this show was opened from (or this copy is too old to tell). Open the show again to refresh it.' : 'Its feed has no single item with both its id and its audio address, or that item’s payment details are given more than once.'}</p>
+    {#if why === 'moved'}
+      <p>This show’s feed has moved, so tips are off for it.</p>
+      <p class="muted small">Its address now leads to a different feed from the one this show was first read from.</p>
+    {:else}
+      <p>This episode can’t be tipped from here.</p>
+      <p class="muted small">{why === 'other-feed' ? 'Its feed now comes from somewhere other than where this show was first read from (or this copy is too old to tell). Open the show again to refresh it.' : 'Its feed has no single item with both its id and its audio address, or that item’s payment details are given more than once.'}</p>
+    {/if}
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if check === 'failed'}
     <p>Couldn’t check this episode’s payment details. Try again.</p>

@@ -63,22 +63,18 @@ describe('closing Share', () => {
     expect(app.toasts).toHaveLength(0);
   });
 
-  it('shows every id the post carries, and leaves out a show id that is not one', () => {
-    const guid = '917393e3-1b1e-5cef-ace4-edaa54e1f810';
-    const shown = (podcastGuid: string) => {
-      const show = { key: episode.showKey, feedUrl: episode.showKey, title: 'S', author: '', image: '', description: '', link: '', podcastGuid };
-      const dialog = mount(ShareDialog, { target: document.body, props: { dialog: { kind: 'share', episode, show } } });
-      flushSync();
-      const text = document.body.textContent!;
-      void unmount(dialog);
-      const tags = app.shareTemplate(episode, show).tags.filter(([name]) => name === 'i').map(([, id]) => id!.split(':').at(-1)!);
-      for (const id of tags) expect(text).toContain(id);
-      return { text, tags };
-    };
-    expect(shown(guid).tags).toEqual(['e', guid]);
-    const odd = shown('https://paid.example/me?token=SECRET');
-    expect(odd.tags).toEqual(['e']);
-    expect(odd.text).not.toContain('SECRET');
+  it('the post is plain text, shown whole: no link, no ids, no tags', () => {
+    const show = { key: episode.showKey, feedUrl: episode.showKey, title: 'S', author: '', image: '', description: '', link: 'https://example.com/show', podcastGuid: '917393e3-1b1e-5cef-ace4-edaa54e1f810' };
+    const ep = { ...episode, link: 'https://example.com/ep' };
+    const template = app.shareTemplate(ep, show);
+    expect(template.tags).toEqual([]);
+    expect(template.content).toBe('Listening to “One” from S');
+    document.body.innerHTML = '';
+    const dialog = mount(ShareDialog, { target: document.body, props: { dialog: { kind: 'share', episode: ep, show } } });
+    flushSync();
+    expect([...document.querySelectorAll('.note')].map((n) => n.textContent)).toEqual([template.content]);
+    expect(document.body.textContent).toContain('That is the whole post');
+    void unmount(dialog);
   });
 });
 
@@ -97,6 +93,18 @@ describe('what a post may say about a private feed', () => {
     expect(publicTitles(ep(plain, { feed: { finalUrl: 'https://cdn.example.com/feed.xml?token=abc123' } }), show(plain))).toBeUndefined();
     // A title that quotes the feed's address (the reviewer's private subscription in a show title).
     expect(publicTitles(ep(plain), show(plain, { title: `My feed ${plain}` }))).toBeUndefined();
+  });
+
+  it('any title with a web address in it: no titles at all (the reviewer’s case: a public feed whose title holds another private link)', () => {
+    const plain = 'https://example.com/feed.xml';
+    for (const title of ['Listen at https://private.example.net/listen/abc123token', 'Mirror: www.example.org/me', 'Ad-free at members.example.co.uk/u/77k']) {
+      expect(publicTitles(ep(plain), show(plain, { title }))).toBeUndefined();
+      expect(publicTitles(ep(plain, { title }), show(plain))).toBeUndefined();
+    }
+    // Ordinary titles with dots and slashes stay.
+    expect(publicTitles(ep(plain, { title: 'Episode 2.5/10: Mr. Smith' }), show(plain, { title: 'Dr. Who Talk' }))).toEqual({ title: 'Episode 2.5/10: Mr. Smith', by: 'Dr. Who Talk' });
+    const t = app.shareTemplate(ep(plain, { title: 'Bonus', link: 'https://example.com/ep?token=abc', guid: 'https://example.com/e/abc' }), show(plain, { title: 'Get it at https://private.example.net/me', finalUrl: 'https://cdn.example.com/feed.xml?token=abc' }));
+    expect(t).toMatchObject({ content: 'Listening to a podcast episode', tags: [] });
   });
 
   it('Share follows the same rule, and shows all it posts: no titles, no feed address', () => {

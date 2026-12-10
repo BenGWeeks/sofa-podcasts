@@ -43,7 +43,7 @@ afterEach(async () => { if (component) await unmount(component); component = nul
 /** Boost, with `value` saved on the episode and in the feed it reads again (or the feed given). */
 async function boost(value: ValueBlock | undefined, feedNow = feedXml(value), show?: unknown) {
   feed = feedNow;
-  const dialog = { kind: 'boost', episode: episode(value), show };
+  const dialog = { kind: 'boost', episode: episode(value), show: show ?? { key: 'https://example.com/feed', feedUrl: 'https://example.com/feed', title: 'Show', pinned: { finalUrl: 'https://example.com/feed' } } };
   component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
   flushSync();
   await vi.waitFor(() => { flushSync(); if (text().includes('Checking payment details')) throw new Error('still checking'); });
@@ -60,7 +60,7 @@ describe('QR boosts unlocked, the wallet locked', () => {
   const NODE = `02${'a'.repeat(64)}`;
   const GUEST = `<podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Guest" type="node" address="${NODE}" customKey="696969" split="100"/></podcast:value>`;
   const HOST: ValueBlock = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Host', type: 'lnaddress', address: 'host@pay.example.com', split: 100, fee: false }] };
-  const SHOW = { key: 'https://example.com/feed', feedUrl: 'https://example.com/feed', title: 'Show', value: HOST };
+  const SHOW = { key: 'https://example.com/feed', feedUrl: 'https://example.com/feed', title: 'Show', value: HOST, pinned: { finalUrl: 'https://example.com/feed' } };
   const noCode = async () => {
     expect(text()).toContain('This episode’s payment details can’t be used');
     expect(document.querySelector('[data-key="boost-qr"]')).toBeNull();

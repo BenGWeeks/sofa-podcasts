@@ -12,7 +12,7 @@ import { NostrClient, RelayPublisher, StatusController, localNostrStorage, share
 import { forgetBrowserPayments } from './payments/legacy.ts';
 import type { BoostRequest, PaymentMeta, PaymentResult, PreparedPayment, WalletStatus } from '../../shared/payments.ts';
 import { Player } from './player/player.svelte.ts';
-import { publicGuid, publicLink, publicShowGuid, publicTitles } from './public-links.ts';
+import { publicTitles } from './public-links.ts';
 import type { Episode, Show } from './types.ts';
 
 declare const __APP_VERSION__: string;
@@ -193,10 +193,7 @@ class App {
 
   sharedItem(episode: Episode, show: Show | undefined, withTime: boolean): SharedItem {
     const titles = publicTitles(episode, show);
-    const item: SharedItem = { title: titles?.title ?? '', by: titles?.by ?? '', link: publicLink(episode, show) };
-    const itemGuid = publicGuid(episode, show), showGuid = publicShowGuid(episode, show);
-    if (itemGuid) item.itemGuid = itemGuid;
-    if (showGuid) item.showGuid = showGuid;
+    const item: SharedItem = { title: titles?.title ?? '', by: titles?.by ?? '' };
     if (withTime && this.player.episode?.id === episode.id) item.position = this.player.position;
     return item;
   }

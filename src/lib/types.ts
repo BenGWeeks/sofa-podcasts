@@ -18,6 +18,13 @@ export interface Show {
    */
   finalUrl?: string;
   feedGuid?: string;
+  /**
+   * The feed's identity when the show was first read (or first read by this version), never
+   * changed by a refresh: every episode copy takes its identity from this.
+   */
+  pinned?: SavedFeed;
+  /** A later read came from another address, or with another podcast:guid: tips are off for it. */
+  moved?: true;
   /** podcast:medium (podcast, music, video, audiobook…). */
   medium?: string;
   value?: ValueBlock;

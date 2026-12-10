@@ -4,6 +4,7 @@
  */
 import { api } from '../api.ts';
 import { parseFeed, type ParsedFeed } from '../feed/parse.ts';
+import { feedGuidOf } from '../feed/payment-details.ts';
 import type { OpmlFeed } from '../feed/opml.ts';
 import type { KV } from '../kv.ts';
 import type { Episode, Progress, Show } from '../types.ts';
@@ -24,14 +25,17 @@ interface Started {
 
 export type FeedLoader = (feedUrl: string) => Promise<ParsedFeed>;
 
-/** A feed through the server, with its identity: where it was finally read from, and its podcast:guid. */
+/**
+ * A feed through the server, with what this read says of its identity: where it was finally read
+ * from (https only) and its podcast:guid, read strictly by the same reader a boost uses. The
+ * library pins the show's identity from the first such read (see #pin).
+ */
 export const loadFeedViaServer: FeedLoader = async (feedUrl) => {
   const { text, finalUrl } = await api.fetchFeed(feedUrl);
   const parsed = parseFeed(text, feedUrl);
   if (finalUrl.startsWith('https://')) parsed.show.finalUrl = finalUrl;
-  if (parsed.show.podcastGuid) parsed.show.feedGuid = parsed.show.podcastGuid;
-  const feed = { ...(parsed.show.finalUrl ? { finalUrl: parsed.show.finalUrl } : {}), ...(parsed.show.feedGuid ? { feedGuid: parsed.show.feedGuid } : {}) };
-  for (const episode of parsed.episodes) episode.feed = feed;
+  const feedGuid = feedGuidOf(text);
+  if (feedGuid) parsed.show.feedGuid = feedGuid;
   return parsed;
 };
 
@@ -183,10 +187,31 @@ export class Library {
     return this.shows[key] ?? this.#browsed.get(key) ?? Object.values(this.#started).find((s) => s.episode.showKey === key)?.show;
   }
 
+  /**
+   * The show's identity is pinned the first time it is read (an older show: the first time this
+   * version reads it), and no later read changes it. A read from another address, or with another
+   * podcast:guid where both have one, marks the show moved (for good: tips are off for it). Every
+   * episode of every read is stamped with the pinned identity, never with this read's.
+   */
+  #pin(parsed: ParsedFeed): ParsedFeed {
+    const { show } = parsed, before = this.show(show.key);
+    const read = { ...(show.finalUrl ? { finalUrl: show.finalUrl } : {}), ...(show.feedGuid ? { feedGuid: show.feedGuid } : {}) };
+    const pinned = before?.pinned ?? (read.finalUrl ? read : undefined);
+    const moved = !!before?.moved || (!!before?.pinned && (before.pinned.finalUrl !== read.finalUrl
+      || (!!before.pinned.feedGuid && !!read.feedGuid && before.pinned.feedGuid !== read.feedGuid)));
+    if (pinned) show.pinned = { ...pinned };
+    if (moved) show.moved = true;
+    for (const episode of parsed.episodes) {
+      if (pinned) episode.feed = { ...pinned };
+      else delete episode.feed;
+    }
+    return parsed;
+  }
+
   #fetch(feedUrl: string): Promise<ParsedFeed> {
     let fetching = this.#fetching.get(feedUrl);
     if (!fetching) {
-      fetching = this.#load(feedUrl).finally(() => this.#fetching.delete(feedUrl));
+      fetching = this.#load(feedUrl).then((parsed) => this.#pin(parsed)).finally(() => this.#fetching.delete(feedUrl));
       this.#fetching.set(feedUrl, fetching);
     }
     return fetching;
