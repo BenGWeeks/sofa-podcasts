@@ -7,6 +7,8 @@
   import { SKIP_BACK, SKIP_FORWARD } from '../../lib/player/player.svelte.ts';
   import Artwork from '../parts/Artwork.svelte';
   import Icon from '../parts/Icon.svelte';
+  import type { CommentsState } from '../../lib/comments.svelte.ts';
+  import { comments } from '../comments.ts';
 
   const p = app.player;
   /** An episode stays in Up next until it really plays: not counted again while it loads. */
@@ -15,6 +17,16 @@
   const video = $derived(!!p.episode?.isVideo);
   const toc = $derived(tocChapters(p.chapters));
   const fraction = $derived(p.duration ? Math.min(1, p.position / p.duration) : 0);
+  /** Comments from Nostr on what is playing (read-only): the count, and a way to read them. */
+  let said = $state.raw<CommentsState | null>(null);
+  $effect.pre(() => {
+    if (!p.episode) { said = null; return; }
+    // The library's latest copy, not the one the player kept: a feed read since may have said no.
+    const latest = app.library.latest(p.episode);
+    const handle = comments.open(latest, app.library.show(latest.showKey) ?? p.show);
+    said = handle.state;
+    return handle.release;
+  });
 
   // Video: the controls fade after a few seconds without a key press; any key brings them back.
   let controlsVisible = $state(true);
@@ -86,6 +98,7 @@
         <!-- Whenever a way to tip is on: Boost's own read of the feed decides if this show can be tipped (never saved data). -->
         {#if (QR_BOOSTS || WALLET)}<button class="btn" data-focusable data-key="np-boost" disabled={!p.episode} onclick={() => router.openDialog({ kind: 'boost', episode: p.episode!, show: p.show })}><Icon name="bolt" />Boost</button>{/if}
         <button class="btn" data-focusable data-key="np-share" onclick={() => router.openDialog({ kind: 'share', episode: p.episode!, show: p.show })}><Icon name="share" />Share</button>
+        {#if said && (said.status === 'loading' || said.status === 'ready' || said.status === 'ready-partial' || said.status === 'failed')}<button class="btn" data-focusable data-key="np-comments" disabled={!said.comments.length} onclick={() => router.openDialog({ kind: 'episode', episode: p.episode!, show: p.show, focus: 'comments' })}><Icon name="comments" />Comments{said.comments.length ? ` (${said.comments.length})` : ''}</button>{/if}
       </div>
     </div>
   </section>

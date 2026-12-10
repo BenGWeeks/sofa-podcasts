@@ -8,6 +8,7 @@
   import Artwork from '../parts/Artwork.svelte';
   import EpisodeRow from '../parts/EpisodeRow.svelte';
   import Icon from '../parts/Icon.svelte';
+  import CommentsForShow from '../parts/CommentsForShow.svelte';
 
   let { feedUrl, title = '', image = '' }: { feedUrl: string; title?: string; image?: string } = $props();
   const lib = app.library;
@@ -76,6 +77,7 @@
           {/if}
         </div>
       {/if}
+      {#if show}<CommentsForShow {show} />{/if}
     </div>
   </div>
 
