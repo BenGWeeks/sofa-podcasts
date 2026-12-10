@@ -1,3 +1,10 @@
+<script lang="ts" module>
+  import type { PodcastSummary as Summary } from '../../../shared/api.ts';
+  /** Trending shows, kept a while so coming back to Discover (Back from a show) is instant. */
+  let cache: { at: number; results: Summary[] } | null = null;
+  const CACHE_MS = 10 * 60_000;
+</script>
+
 <script lang="ts">
   import type { PodcastSummary } from '../../../shared/api.ts';
   import { api } from '../../lib/api.ts';
@@ -12,9 +19,11 @@
   let error = $state('');
 
   async function load() {
+    if (cache && Date.now() - cache.at < CACHE_MS) { results = cache.results; phase = 'ready'; return; }
     phase = 'loading';
     try {
       results = await api.trending();
+      cache = { at: Date.now(), results };
       phase = 'ready';
     } catch (e) {
       error = (e as Error).message;
@@ -24,7 +33,7 @@
   void load();
 </script>
 
-<section>
+<section aria-busy={phase === 'loading'}>
   <div class="row head">
     <h1>Trending</h1>
     <span class="muted small">from {app.config.discovery === 'podcastindex' ? 'Podcast Index' : 'the Apple Podcasts charts'}</span>

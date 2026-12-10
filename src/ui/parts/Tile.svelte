@@ -1,9 +1,9 @@
 <script lang="ts">
   import Artwork from './Artwork.svelte';
-  let { title, subtitle = '', image = '', key, onclick, badge = '' }: { title: string; subtitle?: string; image?: string; key: string; onclick: () => void; badge?: string } = $props();
+  let { title, subtitle = '', image = '', key, onclick, badge = '', autofocus = false }: { title: string; subtitle?: string; image?: string; key: string; onclick: () => void; badge?: string; autofocus?: boolean } = $props();
 </script>
 
-<button class="tile" data-focusable data-key={key} {onclick}>
+<button class="tile" data-focusable data-key={key} data-autofocus={autofocus ? '' : undefined} {onclick}>
   <Artwork src={image} {title} />
   <span class="t clamp2">{title}</span>
   {#if subtitle}<span class="s">{subtitle}</span>{/if}

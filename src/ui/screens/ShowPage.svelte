@@ -73,7 +73,8 @@
   }
 </script>
 
-<section>
+<!-- aria-busy until the feed is in: the App then focuses Subscribe (or Play latest). -->
+<section aria-busy={!show && !error}>
   <div class="hero">
     <div class="art"><Artwork src={show?.image || image} title={show?.title || title} /></div>
     <div class="info">
@@ -88,11 +89,11 @@
         <button class="btn" data-focusable data-autofocus onclick={load}>Try again</button>
       {:else if show}
         <div class="row actions">
-          <button class="btn primary" data-focusable data-autofocus data-key="show-sub" onclick={toggleSubscribe} disabled={busy}>
+          <button class="btn" class:primary={!subscribed} data-focusable data-autofocus={subscribed && episodes[0] ? undefined : ''} data-key="show-sub" onclick={toggleSubscribe} disabled={busy}>
             <Icon name={subscribed ? 'check' : 'plus'} />{subscribed ? 'Subscribed' : 'Subscribe'}
           </button>
           {#if episodes[0]}
-            <button class="btn" data-focusable data-key="show-latest" onclick={() => playEpisode(episodes[0]!, show)}><Icon name="play" />Play latest</button>
+            <button class="btn" class:primary={subscribed} data-focusable data-autofocus={subscribed ? '' : undefined} data-key="show-latest" onclick={() => playEpisode(episodes[0]!, show)}><Icon name="play" />Play latest</button>
           {/if}
           {#if show.value}
             <button class="btn" class:on={streaming} data-focusable data-key="show-stream" onclick={toggleStreaming}><Icon name="stream" />Streaming sats: {streaming ? 'On' : 'Off'}</button>

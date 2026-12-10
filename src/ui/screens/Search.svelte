@@ -35,10 +35,11 @@
   if (initial) void run(initial);
 </script>
 
-<section class="search">
+<!-- aria-busy while searching: a deep link (/?q=) then lands on the first result. -->
+<section class="search" aria-busy={phase === 'loading'}>
   <div class="kb">
     <h1>Search</h1>
-    <Keyboard bind:value={text} submitLabel="Search" onsubmit={run} keyPrefix="search" />
+    <Keyboard bind:value={text} submitLabel="Search" onsubmit={run} keyPrefix="search" autofocus={!results.length} />
   </div>
   <div class="results">
     {#if phase === 'loading'}
@@ -48,8 +49,8 @@
     {:else if phase === 'ready'}
       <h2>{results.length ? `Shows for “${searched}”` : `Nothing found for “${searched}”`}</h2>
       <Grid columns={3}>
-        {#each results as r (r.feedUrl)}
-          <Tile key="res-{r.feedUrl}" title={r.title} subtitle={r.author} image={r.image} onclick={() => openShow(r.feedUrl, r.title, r.image)} />
+        {#each results as r, i (r.feedUrl)}
+          <Tile key="res-{r.feedUrl}" autofocus={i === 0} title={r.title} subtitle={r.author} image={r.image} onclick={() => openShow(r.feedUrl, r.title, r.image)} />
         {/each}
       </Grid>
     {:else}

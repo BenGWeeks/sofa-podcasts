@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { app } from '../lib/app.svelte.ts';
-  import { focusInitial, moveFocus, topScope } from '../lib/nav/focus.ts';
+  import { focusContent, focusEl, focusInitial, focusables, moveFocus, topScope } from '../lib/nav/focus.ts';
   import type { Tab } from '../lib/nav/router.svelte.ts';
   import Icon from './parts/Icon.svelte';
   import Logo from './parts/Logo.svelte';
@@ -35,6 +35,8 @@
   ];
 
   let media: HTMLVideoElement;
+  let mainEl: HTMLElement;
+  let scrolled = $state(false);
   const screen = $derived(router.current.screen);
   const fullscreen = $derived(screen.name === 'player' || screen.name === 'transcript');
   const showVideo = $derived(screen.name === 'player' && !!app.player.episode?.isVideo);
@@ -52,11 +54,44 @@
       const q = params.get('q');
       const feed = params.get('feed');
       if (q || feed) history.replaceState(history.state, '', location.pathname);
-      if (q) router.tabTo({ name: 'search', query: q.slice(0, 200) });
-      else if (feed) router.push({ name: 'show', feedUrl: feed });
+      if (q) {
+        router.tabTo({ name: 'search', query: q.slice(0, 200) });
+        router.contentFocus = true; // land on the first result, not on the tab bar
+      } else if (feed) router.push({ name: 'show', feedUrl: feed });
     });
-    return () => clearInterval(timer);
+    // Screens that load (a show's feed, search results) get focus when their content arrives.
+    const observer = new MutationObserver(() => { if (pendingKey || router.contentFocus) placeFocus(); });
+    observer.observe(mainEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-busy', 'data-autofocus', 'disabled'] });
+    return () => { clearInterval(timer); observer.disconnect(); };
   });
+
+  /** Coming back to a screen: the element to focus again, if the screen is still loading it. */
+  let pendingKey: string | null = null;
+  const busy = () => !!mainEl.querySelector('[aria-busy="true"]');
+  // Still loading: don't leave a tab looking chosen meanwhile.
+  const blur = () => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); };
+
+  /**
+   * Focus after a screen change, once the screen has what it needs: the element we left it on
+   * (coming back), else, after opening it, its first meaningful item.
+   */
+  function placeFocus() {
+    if (router.dialogs.length) return;
+    if (pendingKey) {
+      const el = focusables(topScope()).find((e) => e.dataset.key === pendingKey);
+      if (el) { pendingKey = null; focusEl(el); return; }
+      if (busy()) { blur(); return; }
+      pendingKey = null;
+      focusInitial(topScope());
+      return;
+    }
+    if (!router.contentFocus) return;
+    if (mainEl.contains(document.activeElement)) { router.contentFocus = false; return; }
+    const result = focusContent(mainEl);
+    if (result === 'wait') { blur(); return; }
+    router.contentFocus = false;
+    if (result === 'none') focusInitial(topScope());
+  }
 
   // Place focus after every screen change, and in every newly opened dialog.
   let lastDialogs = 0;
@@ -66,7 +101,12 @@
     const closedAll = router.dialogs.length === 0 && lastDialogs > 0;
     lastDialogs = router.dialogs.length;
     if (closedAll) return; // the router puts focus back where it was
-    void tick().then(() => focusInitial(topScope(), opened ? null : router.restoreKey));
+    void tick().then(() => {
+      if (opened || router.dialogs.length) { focusInitial(topScope(), opened ? null : router.restoreKey); return; }
+      pendingKey = router.restoreKey;
+      if (pendingKey || router.contentFocus) placeFocus();
+      else focusInitial(topScope());
+    });
   });
 
   function onKey(e: KeyboardEvent) {
@@ -74,6 +114,8 @@
     if (app.player.handleMediaKey(e.key)) { e.preventDefault(); return; }
     if (e.key.startsWith('Arrow')) {
       e.preventDefault();
+      router.contentFocus = false; // the user is moving focus themselves
+      pendingKey = null;
       moveFocus(e.key);
       return;
     }
@@ -107,7 +149,7 @@
     </header>
   {/if}
 
-  <main class:fullscreen class:with-mini={!fullscreen && !!app.player.episode}>
+  <main bind:this={mainEl} onscroll={() => (scrolled = mainEl.scrollTop > 4)} class:scrolled class:fullscreen class:with-mini={!fullscreen && !!app.player.episode}>
     {#key router.current}
       {#if screen.name === 'home'}<Home />
       {:else if screen.name === 'library'}<Library />
@@ -158,5 +200,7 @@
   .onair { width: 1rem; height: 1rem; border-radius: 50%; background: var(--accent); box-shadow: 0 0 1rem var(--accent); }
   main { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 1.5rem 4rem 4rem; scrollbar-width: none; }
   main.with-mini { padding-bottom: 11rem; }
+  /* Scrolled content fades out under the header instead of being cut off. */
+  main.scrolled { mask-image: linear-gradient(transparent, #000 3.5rem); }
   main.fullscreen { padding: 0; }
 </style>

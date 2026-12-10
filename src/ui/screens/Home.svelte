@@ -62,7 +62,7 @@
 </section>
 
 <style>
-  .shelf { display: flex; gap: 1.2rem; overflow-x: auto; overflow-y: visible; padding: 1rem 0.5rem 1.5rem; margin: -1rem -0.5rem 0; scrollbar-width: none; }
+  .shelf { display: flex; gap: 1.2rem; overflow-x: auto; overflow-y: hidden; padding: 1rem 0.5rem 1.5rem; margin: -1rem -0.5rem 0; scrollbar-width: none; }
   .list { display: grid; gap: 1.2rem; }
   .head { justify-content: space-between; margin-bottom: 1.4rem; }
   .head h2 { margin: 0; }

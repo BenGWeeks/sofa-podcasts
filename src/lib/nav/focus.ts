@@ -21,10 +21,49 @@ export function focusables(scope: HTMLElement): HTMLElement[] {
   });
 }
 
+/** The nearest ancestor that scrolls along this axis, if any. */
+function scroller(el: HTMLElement, axis: 'x' | 'y'): HTMLElement | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const style = getComputedStyle(p);
+    const o = axis === 'y' ? style.overflowY : style.overflowX;
+    const more = axis === 'y' ? p.scrollHeight > p.clientHeight : p.scrollWidth > p.clientWidth;
+    if ((o === 'auto' || o === 'scroll') && more) return p;
+  }
+  return null;
+}
+
+/**
+ * Bring a focused element into view, the TV way. Vertically it goes to the middle of the screen,
+ * so what comes next (the next card, the next row) shows too; the first and last things in a
+ * scrolling area take it to its very top or end instead, so a heading above or text below
+ * (Settings' About) is never left out of sight. Sideways (a shelf), just enough to show it.
+ */
+function reveal(el: HTMLElement): void {
+  const rect = el.getBoundingClientRect();
+  const v = scroller(el, 'y');
+  if (v) {
+    const box = v.getBoundingClientRect();
+    const others = Array.from(v.querySelectorAll<HTMLElement>('[data-focusable]')).filter((e) => e !== el && e.getClientRects().length > 0);
+    const above = others.some((e) => e.getBoundingClientRect().bottom <= rect.top + 1);
+    const below = others.some((e) => e.getBoundingClientRect().top >= rect.bottom - 1);
+    const top = !above ? 0
+      : !below ? v.scrollHeight
+      : v.scrollTop + (rect.top + rect.bottom) / 2 - (box.top + v.clientHeight / 2);
+    v.scrollTo({ top, behavior: 'smooth' });
+  }
+  const h = scroller(el, 'x');
+  if (h) {
+    const box = h.getBoundingClientRect();
+    const pad = rect.width * 0.25;
+    if (rect.left < box.left + pad) h.scrollBy({ left: rect.left - box.left - pad, behavior: 'smooth' });
+    else if (rect.right > box.right - pad) h.scrollBy({ left: rect.right - box.right + pad, behavior: 'smooth' });
+  }
+}
+
 export function focusEl(el: HTMLElement | null | undefined): boolean {
   if (!el) return false;
   el.focus({ preventScroll: true });
-  el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+  reveal(el);
   return document.activeElement === el;
 }
 
@@ -33,6 +72,19 @@ export function focusInitial(scope = topScope(), key?: string | null): void {
   const list = focusables(scope);
   const byKey = key ? list.find((el) => el.dataset.key === key) : undefined;
   focusEl(byKey ?? list.find((el) => el.hasAttribute('data-autofocus')) ?? list[0]);
+}
+
+/**
+ * Focus the first meaningful item of a screen that was just opened: its data-autofocus element,
+ * else its first focusable. 'wait' while the screen is still loading what it will show
+ * (it marks itself aria-busy="true"); 'none' if there is nothing to focus.
+ */
+export function focusContent(container: HTMLElement): 'done' | 'wait' | 'none' {
+  if (container.querySelector('[aria-busy="true"]')) return 'wait';
+  const list = focusables(container);
+  const el = list.find((e) => e.hasAttribute('data-autofocus')) ?? list[0];
+  if (!el) return 'none';
+  return focusEl(el) ? 'done' : 'none';
 }
 
 /** Handle an arrow key. Returns true if it moved (or placed) focus. */

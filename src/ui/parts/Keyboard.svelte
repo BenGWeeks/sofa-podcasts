@@ -10,7 +10,8 @@
     secret = false,
     onsubmit,
     keyPrefix = 'kb',
-  }: { value?: string; submitLabel?: string; secret?: boolean; onsubmit: (value: string) => void; keyPrefix?: string } = $props();
+    autofocus = true,
+  }: { value?: string; submitLabel?: string; secret?: boolean; onsubmit: (value: string) => void; keyPrefix?: string; autofocus?: boolean } = $props();
 
   let page = $state<'abc' | 'sym'>('abc');
   let shift = $state(false);
@@ -57,7 +58,7 @@
   {#each rows as row, r (r)}
     <div class="keys">
       {#each row as key, i (i)}
-        <button class="key" data-focusable data-key="{keyPrefix}-{r}-{i}" data-autofocus={r === 1 && i === 0 ? '' : undefined} onclick={() => type(key)}>{key}</button>
+        <button class="key" data-focusable data-key="{keyPrefix}-{r}-{i}" data-autofocus={autofocus && r === 1 && i === 0 ? '' : undefined} onclick={() => type(key)}>{key}</button>
       {/each}
     </div>
   {/each}

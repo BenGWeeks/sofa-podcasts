@@ -47,6 +47,12 @@ export class Router {
   current = $derived(this.stack[this.stack.length - 1]!);
   /** The focus key to restore after the last navigation (consumed by the App). */
   restoreKey: string | null = null;
+  /**
+   * True after opening a screen (or a deep link): focus should go to the new screen's first
+   * meaningful item as soon as it has loaded, not stay on the tab bar. The App clears it once
+   * focus is placed, or as soon as the user moves focus themselves.
+   */
+  contentFocus = false;
   #baseTitle = 'Sofa Podcasts';
   #titleTimer: ReturnType<typeof setTimeout> | null = null;
   #skipPops = 0;
@@ -73,6 +79,7 @@ export class Router {
     if (!fromDialog) this.#remember();
     this.stack.push({ screen });
     this.restoreKey = null;
+    this.contentFocus = true;
     const state = { depth: this.stack.length, dialogs: 0 };
     if (fromDialog) history.replaceState(state, ''); else history.pushState(state, '');
   }
@@ -89,11 +96,15 @@ export class Router {
 
   /** Go to a top-level tab, clearing anything stacked above. */
   tabTo(screen: Screen & { name: Tab }): void {
+    // Choosing the tab you are already on (and nothing above it) changes nothing: it must not
+    // throw away what is on it, such as search results.
+    if (this.stack.length === 1 && !this.dialogs.length && this.tab === screen.name && !screen.query) return;
     const extra = this.stack.length - 1 + this.dialogs.length;
     this.dialogs = [];
     this.stack = [{ screen }];
     // Chosen from the tab bar: focus stays on that tab.
     this.restoreKey = `tab-${screen.name}`;
+    this.contentFocus = false;
     // Drop the history entries of the screens we just closed.
     if (extra > 0) {
       this.#skipPops += 1;
@@ -110,6 +121,7 @@ export class Router {
     if (state?.[GUARD]) {
       win.history.pushState({ depth: 1, dialogs: 0 }, '');
       this.dialogs = [];
+      this.contentFocus = false;
       if (this.stack.length > 1) this.#popTo(1);
       else if (this.tab !== 'home') this.stack = [{ screen: { name: 'home' } }];
       else this.askSofaForHome();
@@ -132,6 +144,7 @@ export class Router {
   #popTo(depth: number): void {
     this.stack = this.stack.slice(0, Math.max(1, depth));
     this.restoreKey = this.current.focusKey ?? null;
+    this.contentFocus = false;
   }
 
   setTitle(title: string): void {
