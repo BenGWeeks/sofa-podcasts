@@ -1,3 +1,4 @@
+import { VALUE_FORMAT } from '../src/lib/value.ts';
 import { describe, expect, it } from 'vitest';
 import { chapterAt, parseChapters, tocChapters } from '../src/lib/feed/chapters.ts';
 import { parseOpml, toOpml } from '../src/lib/feed/opml.ts';
@@ -53,6 +54,7 @@ describe('parseFeed', () => {
     expect(show.description).toBe('A show about examples.');
     expect(show.value?.recipients.map((r) => r.name)).toEqual(['Host']);
     expect(show.value?.suggested).toBe(0.00000005);
+    expect(show.value?.format).toBe(VALUE_FORMAT); // read by this version: a wallet may pay it as it is
   });
 
   it('reads episodes, newest first, skipping unplayable ones', () => {

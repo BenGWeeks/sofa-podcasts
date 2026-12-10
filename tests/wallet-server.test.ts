@@ -6,7 +6,7 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,7 +23,7 @@ import { MAX_QR_MS, QrBoosts, QrRefused } from '../server/payments/qr.ts';
 import { PaymentService } from '../server/payments/service.ts';
 import { WalletFile, walletLockName, type WalletFileOptions } from '../server/payments/wallet-file.ts';
 import type { FetchedText } from '../server/safe-fetch.ts';
-import type { ValueBlock } from '../src/lib/value.ts';
+import { VALUE_FORMAT, type ValueBlock } from '../src/lib/value.ts';
 import { sha256, signedInvoice } from './invoice-fixtures.ts';
 import { METADATA, metadataFor } from './lnurl-fixtures.ts';
 
@@ -34,7 +34,7 @@ const NWC = `nostr+walletconnect://${WALLET_PUBKEY}?relay=${encodeURIComponent('
 const SECRETS = [SECRET, WALLET_PUBKEY, 'walletconnect', 'relay.example.com'];
 
 const HOST = `02${'a'.repeat(64)}`;
-const keysend: ValueBlock = { type: 'lightning', method: 'keysend', recipients: [{ name: 'Host', type: 'node', address: HOST, split: 100, fee: false }] };
+const keysend: ValueBlock = { type: 'lightning', method: 'keysend', format: VALUE_FORMAT, recipients: [{ name: 'Host', type: 'node', address: HOST, split: 100, fee: false }] };
 const meta = { podcast: 'A Show', episode: 'One', feedUrl: 'https://example.com/feed' };
 
 /** A keyring in memory; `broken`: like a PC without one; `stuck`: it won't delete (locked, say). */
@@ -211,14 +211,14 @@ describe('the wallet, kept by the server', () => {
 
   it('the keyring’s key counts as deleted only when secret-tool positively says it is gone', async () => {
     const answers = (lookup: ToolResult) => async (args: string[]): Promise<ToolResult> => (args[0] === 'lookup' ? lookup : { exitCode: 0, stdout: '', stderr: '' });
-    await expect(keyringKeys(answers({ exitCode: 1, stdout: '', stderr: '' })).forget()).resolves.toBeUndefined(); // ran, found nothing
+    await expect(keyringKeys('/data', answers({ exitCode: 1, stdout: '', stderr: '' })).forget()).resolves.toBeUndefined(); // ran, found nothing
     for (const unknown of [
       { exitCode: null, stdout: '', stderr: '' }, // secret-tool missing, or timed out
       { exitCode: 1, stdout: '', stderr: 'Cannot autolaunch D-Bus without X11' }, // couldn't ask
       { exitCode: 2, stdout: '', stderr: '' },
       { exitCode: 0, stdout: Buffer.alloc(32).toString('base64'), stderr: '' }, // still there
       { exitCode: 0, stdout: 'something else', stderr: '' },
-    ]) await expect(keyringKeys(answers(unknown)).forget(), JSON.stringify(unknown)).rejects.toThrow();
+    ]) await expect(keyringKeys('/data', answers(unknown)).forget(), JSON.stringify(unknown)).rejects.toThrow();
   });
 
   it('one wallet at a time, and a wallet file it cannot read stops payments rather than starting afresh', async () => {
@@ -297,6 +297,39 @@ describe('the wallet, kept by the server', () => {
     } finally { next.close(); }
   });
 
+  it('a server blocked by another takes over once that one has stopped, reading the file afresh first', async () => {
+    const first = await startApi();
+    try { await first.call('POST', '/api/wallet/settings', { dailyBudgetSats: 500 }); } finally { first.close(); }
+    const other = spawn(process.execPath, ['-e', `require('net').createServer().listen(Buffer.from(process.argv[1], 'hex').toString(), () => console.log('ready'))`, Buffer.from(walletLockName(dir)).toString('hex')]);
+    let h: Awaited<ReturnType<typeof startApi>> | null = null;
+    try {
+      await new Promise<void>((ok, fail) => { other.stdout.once('data', () => ok()); other.once('exit', () => fail(new Error('lock holder exited'))); });
+      h = await startApi();
+      expect((await h.call('GET', '/api/wallet')).json.problem).toMatch(/Another Sofa Podcasts server/);
+      // Meanwhile the other server changed the file.
+      const saved = JSON.parse(walletJson());
+      writeFileSync(join(dir, 'wallet.json'), JSON.stringify({ ...saved, payments: { ...saved.payments, dailyBudgetSats: 777 } }));
+    } finally { other.kill('SIGKILL'); }
+    try {
+      if (other.exitCode === null && other.signalCode === null) await new Promise((r) => other.once('exit', r));
+      await new Promise((r) => setTimeout(r, 2100)); // tried again at most every two seconds
+      const status = (await h!.call('GET', '/api/wallet')).json;
+      expect(status).toMatchObject({ problem: null, dailyBudgetSats: 777 }); // the file as the other left it
+      expect((await h!.call('POST', '/api/wallet/settings', { dailyBudgetSats: 600 })).status).toBe(200);
+      expect(JSON.parse(walletJson()).payments.dailyBudgetSats).toBe(600);
+    } finally { h?.close(); }
+  }, 15_000);
+
+  it('the keyring key is scoped to the data folder: two copies never share or delete each other’s key', async () => {
+    const asked: string[][] = [];
+    const tool = async (args: string[]): Promise<ToolResult> => { asked.push(args); return { exitCode: 1, stdout: '', stderr: '' }; };
+    await keyringKeys('/home/tv/.local/share/sofa-podcasts', tool).get();
+    await keyringKeys('/home/dev/sofa-podcasts-dev', tool).get();
+    const scope = (args: string[]) => args[args.indexOf('instance') + 1];
+    expect(scope(asked[0]!)).toMatch(/^[0-9a-f]{32}$/);
+    expect(scope(asked[0]!)).not.toBe(scope(asked[1]!));
+  });
+
   it('a second writer in the same process is refused, until the first lets go', async () => {
     const a = await openFile();
     const b = await openFile();
@@ -314,9 +347,10 @@ describe('the wallet, kept by the server', () => {
     try { await addWallet(h); await h.call('POST', '/api/wallet/settings', { enabled: true }); } finally { h.close(); }
     const good = JSON.parse(walletJson());
     const variants = [
-      { ...good, payments: { ...good.payments, spends: [{ at: 1, sats: 900 }] } }, // an older-looking row
-      { ...good, payments: { ...good.payments, spends: [{ id: 'a', sats: 900, doneAt: 1, extra: true }] } },
-      { ...good, payments: { ...good.payments, unresolved: undefined } },
+      { ...good, payments: { ...good.payments, attempts: undefined, spends: [{ id: 'a', sats: 900, doneAt: 1 }] } }, // an older-looking ledger
+      { ...good, payments: { ...good.payments, attempts: [{ id: 'a', episodeKey: 'k', title: 't', startedAt: 1, doneAt: 1, splits: [], extra: true }] } },
+      { ...good, payments: { ...good.payments, attempts: [{ id: 'a', episodeKey: 'k', title: 't', startedAt: 1, doneAt: 1, splits: [{ name: 'n', address: 'a', account: null, sats: 9, ref: 'r', status: 'maybe', at: 1 }] }] } },
+      { ...good, payments: { ...good.payments, attempts: undefined } },
       { ...good, version: 2 },
       { ...good, wallet: { ...good.wallet, keptIn: 'cloud' } },
     ];
@@ -411,28 +445,62 @@ describe('the daily budget (the last 24 hours, kept by the server)', () => {
     expect((await service(clock)).svc.status()).toMatchObject({ spentSats: 300, dailyBudgetSats: 500, enabled: true, maxPaymentSats: 1000 });
   });
 
-  it('a payment cut off by a restart (it may have gone) stays counted, unresolved, until the owner says', async () => {
+  it('a boost cut off by a restart: only the split that may have gone is unresolved, by recipient; paid stays paid, unsent goes back', async () => {
     const clock = fakeClock();
     const s = (await service(clock));
     await s.file.add(NWC);
     s.svc.updateSettings({ enabled: true, maxPaymentSats: 1000 });
-    s.wallet.slow = () => new Promise(() => undefined); // never answers: the server stops meanwhile
-    void s.svc.confirm((await s.svc.prepareBoost({ sats: 300, value: keysend, meta })).confirmId);
-    await vi.waitFor(() => expect(s.wallet.calls).toHaveLength(1));
-    expect(JSON.parse(walletJson()).payments.spends).toEqual([{ id: expect.any(String), sats: 300, doneAt: null }]);
-    clock.pass(30 * 3600_000);
+    const three: ValueBlock = { type: 'lightning', method: 'keysend', format: VALUE_FORMAT, recipients: [
+      { name: 'Paid', type: 'node', address: `02${'1'.repeat(64)}`, split: 50, fee: false },
+      { name: 'Hanging', type: 'node', address: `02${'2'.repeat(64)}`, split: 30, fee: false, customKey: '696969', customValue: 'acct' },
+      { name: 'Never sent', type: 'node', address: `02${'3'.repeat(64)}`, split: 20, fee: false },
+    ] };
+    let n = 0;
+    s.wallet.slow = () => (n++ === 0 ? Promise.resolve() : new Promise(() => undefined)); // the second never answers: the server stops meanwhile
+    void s.svc.confirm((await s.svc.prepareBoost({ sats: 1000, value: three, meta })).confirmId);
+    await vi.waitFor(() => expect(s.wallet.calls).toHaveLength(2));
+    // Every split was written down before any was sent; each step is saved as it happens.
+    expect(JSON.parse(walletJson()).payments.attempts[0].splits.map((x: { name: string; status: string; sats: number; ref: string }) => [x.name, x.status, x.sats, typeof x.ref])).toEqual([
+      ['Paid', 'paid', 500, 'string'], ['Hanging', 'sending', 300, 'string'], ['Never sent', 'planned', 200, 'string'],
+    ]);
+    clock.pass(30 * 60_000);
     const restarted = (await service(clock));
-    const [item] = restarted.svc.status().unresolved!;
-    expect(item).toMatchObject({ sats: 300, name: expect.stringMatching(/server stopped/) });
-    clock.pass(5 * 24 * 3600_000); // days later: still counted
+    const status = restarted.svc.status();
+    expect(status.unresolved).toEqual([{ id: expect.any(String), name: 'Hanging', address: `02${'2'.repeat(64)}`, account: 'acct', sats: 300, title: 'A Show: One' }]);
+    expect(status.spentSats).toBe(800); // 500 paid + 300 unresolved; the 200 never sent went back
+    clock.pass(5 * 24 * 3600_000); // days later: the paid one has aged out, the unresolved one has not
     expect(restarted.svc.status().spentSats).toBe(300);
     clock.c.uptime += 1;
     const again = (await service(clock)); // and across another restart
-    expect(again.svc.status()).toMatchObject({ spentSats: 300, unresolved: [{ id: item!.id }] });
+    const item = again.svc.status().unresolved![0]!;
+    expect(item.name).toBe('Hanging');
     // Only the owner's choice releases it.
-    again.svc.resolve(item!.id, false);
+    again.svc.resolve(item.id, false);
     expect(again.svc.status()).toMatchObject({ spentSats: 0, unresolved: [] });
-    expect(() => again.svc.resolve(item!.id, false)).toThrow(/already settled/);
+    expect(() => again.svc.resolve(item.id, false)).toThrow(/already settled/);
+  });
+
+  it('a save that fails while paying: the split stays as written down, and shows as unresolved once the boost is over', async () => {
+    const clock = fakeClock();
+    const s = (await service(clock));
+    await s.file.add(NWC);
+    s.svc.updateSettings({ enabled: true, maxPaymentSats: 1000 });
+    // The disk fills up once the request has gone: the outcome and the final save both fail.
+    s.wallet.slow = async () => { s.file.writer = () => 0; };
+    const result = await s.svc.confirm((await s.svc.prepareBoost({ sats: 300, value: keysend, meta })).confirmId);
+    expect(result.paidSats).toBe(300); // the wallet said paid
+    expect(s.svc.status()).toMatchObject({ spentSats: 300, unresolved: [{ name: 'Host', sats: 300 }] });
+    expect(JSON.parse(walletJson()).payments.attempts[0].splits[0].status).toBe('sending');
+  });
+
+  it('a short write is finished, not saved half (a disk that writes a little at a time)', async () => {
+    const clock = fakeClock();
+    const s = (await service(clock));
+    let calls = 0;
+    s.file.writer = (fd, bytes, off) => { calls++; return writeSync(fd, bytes, off, Math.min(7, bytes.length - off)); };
+    s.svc.updateSettings({ enabled: true, maxPaymentSats: 1000, dailyBudgetSats: 700 });
+    expect(calls).toBeGreaterThan(10);
+    expect(JSON.parse(walletJson()).payments).toMatchObject({ dailyBudgetSats: 700, maxPaymentSats: 1000 });
   });
 
   it('concurrent requests cannot together go over it', async () => {
@@ -444,7 +512,8 @@ describe('the daily budget (the last 24 hours, kept by the server)', () => {
       await addWallet(h);
       await h.call('POST', '/api/wallet/settings', { enabled: true, maxPaymentSats: 1000 });
       // Ten boosts of 300 prepared (each fits on its own), then all sent at once.
-      const ids = await Promise.all(Array.from({ length: 10 }, async () => (await h.call('POST', '/api/boost/prepare', { sats: 300, value: keysend, meta })).json.confirmId as string));
+      // (Ten episodes: one boost of an episode is sent at a time.)
+      const ids = await Promise.all(Array.from({ length: 10 }, async (_, i) => (await h.call('POST', '/api/boost/prepare', { sats: 300, value: keysend, meta: { ...meta, episodeGuid: `ep-${i}` } })).json.confirmId as string));
       const results = await Promise.all(ids.map((confirmId) => h.call('POST', '/api/boost/confirm', { confirmId })));
       const paid = h.wallet.calls.reduce((a, c) => a + c.amountMsats / 1000, 0);
       expect(paid).toBeLessThanOrEqual(1000);

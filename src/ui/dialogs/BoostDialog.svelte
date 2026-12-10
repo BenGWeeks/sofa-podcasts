@@ -13,8 +13,9 @@
   import { ApiError, payApi } from '../../lib/api.ts';
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
-  import type { PaymentResult, PreparedPayment, QrInvoice } from '../../../shared/payments.ts';
-  import { effectiveValue, qrRecipient } from '../../lib/value.ts';
+  import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost } from '../../../shared/payments.ts';
+  import { loadFeedViaServer } from '../../lib/library/library.svelte.ts';
+  import { effectiveValue, needsFreshParse, qrRecipient } from '../../lib/value.ts';
   import { sats } from '../actions.ts';
   import Icon from '../parts/Icon.svelte';
   import QrCode from '../parts/QrCode.svelte';
@@ -23,9 +24,12 @@
   let { dialog }: { dialog: Extract<Dialog, { kind: 'boost' }> } = $props();
   // A dialog is made for one episode and never re-targeted.
   const { episode, show } = untrack(() => dialog);
-  const value = effectiveValue(show?.value, episode.value);
-  // Each way to pay only when it is unlocked in the build.
-  const recipient = QR_BOOSTS ? qrRecipient(value) : null;
+  // Read again from the feed before a wallet pays it, if it was saved by an older version.
+  const saved = effectiveValue(show?.value, episode.value);
+  let value = $state(saved);
+  // Each way to pay only when it is unlocked in the build. (A QR code pays a Lightning address,
+  // which reading the feed again doesn't change.)
+  const recipient = QR_BOOSTS ? qrRecipient(saved) : null;
   const AMOUNTS = [100, 500, 1000, 2100, 5000, 10000];
 
   let amount = $state(1000);
@@ -48,6 +52,13 @@
   let result = $state<PaymentResult | null>(null);
   let error = $state('');
   let noteStatus = $state('');
+  /** Boosts of this episode under way or in the last 24 hours: shown before a fresh Send. */
+  let recent = $state<RecentBoost[]>([]);
+  const recentText = (r: RecentBoost) => r.active
+    ? `A boost of ${sats(r.totalSats)} to this episode is being sent now.`
+    : `You boosted this episode ${r.minutesAgo < 1 ? 'just now' : r.minutesAgo < 60 ? `${r.minutesAgo} min ago` : `${Math.floor(r.minutesAgo / 60)} h ago`}: ${[
+      r.paidSats ? `${sats(r.paidSats)} sent` : '', r.unknownSats ? `${sats(r.unknownSats)} not sure` : '', r.unpaidSats ? `${sats(r.unpaidSats)} not paid` : '',
+    ].filter(Boolean).join(', ')}.`;
   let gone = false;
 
   const wallet = $derived(WALLET && app.wallet.configured && app.wallet.enabled);
@@ -103,14 +114,25 @@
     if (step === 'qr') step = next;
   }
 
+  /** A value block saved by an older version (its keysend routing may be lost): the feed, read again. */
+  async function freshValue() {
+    const feed = await loadFeedViaServer(show?.feedUrl ?? episode.showKey);
+    const fresh = effectiveValue(feed.show.value, feed.episodes.find((e) => e.id === episode.id)?.value);
+    if (!fresh || needsFreshParse(fresh)) throw new Error('This show’s payment details could not be read again. Try later.');
+    return fresh;
+  }
+
   async function review() {
     error = '';
     busy = true;
     const asked = { amount, message };
     try {
+      if (needsFreshParse(value)) value = await freshValue();
+      if (!value) return;
       const got = await app.prepareBoost({ sats: amount, message, value: value!, meta: app.meta(episode, show) });
       if (gone || asked.amount !== amount || asked.message !== message || got.totalSats > amount) { void payApi.cancelBoost(got.confirmId).catch(() => undefined); return; }
       prepared = got;
+      recent = got.recent ?? [];
       step = 'review';
     } catch (e) {
       error = (e as Error).message;
@@ -166,6 +188,7 @@
   onMount(() => {
     app.router.whenLeaving(leave);
     if (WALLET) void app.refreshWallet().then(() => { if (step === 'choose' && !busy && app.wallet.unresolved?.length) step = 'unresolved'; });
+    if (WALLET && app.wallet.configured) void payApi.recentBoosts(app.meta(episode, show)).then((r) => { if (!gone && !prepared) recent = r.attempts; }).catch(() => undefined);
     // Home on the remote hides the app: the code goes with it.
     const hidden = () => { if (document.visibilityState === 'hidden' && !gone) close(); };
     document.addEventListener('visibilitychange', hidden);
@@ -213,7 +236,7 @@
     <ul class="splits unresolved">
       {#each unresolved as u (u.id)}
         <li>
-          <span>{u.name}{#if u.address}{' '}<span class="muted small address">{short(u.address)}</span>{/if}: {sats(u.sats)}</span>
+          <span>{u.name}{#if u.address}{' '}<span class="muted small address">{short(u.address)}{#if u.account}{' · '}account {u.account}{/if}</span>{/if}: {sats(u.sats)}{#if u.title}<br /><span class="muted small">{u.title}</span>{/if}</span>
           <span class="row">
             <button class="btn" data-focusable data-key="ur-went-{u.id}" onclick={() => settle(u.id, true)}>It went through</button>
             <button class="btn" data-focusable data-key="ur-not-{u.id}" onclick={() => settle(u.id, false)}>I checked my wallet: it didn’t go through</button>
@@ -253,6 +276,7 @@
         <button class="btn" class:on={alsoNostr} data-focusable onclick={() => (alsoNostr = !alsoNostr)}>Also post on Nostr: {alsoNostr ? 'Yes' : 'No'}</button>
       {/if}
     </div>
+    {#if wallet}{#each recent as r, i (i)}<p class="warn">{recentText(r)}</p>{/each}{/if}
     {#if error}<p class="err">{error}</p>{/if}
     <div class="row">
       <button class="btn" data-focusable onclick={close}>Cancel</button>
@@ -279,6 +303,7 @@
       {#each prepared.splits as s, i (i)}<li><span>{s.name} <span class="muted small address">{short(s.address)}{#if s.account}{' · '}account {s.account}{/if}</span></span><span>{sats(s.sats)}</span></li>{/each}
     </ul>
     {#if message}<p class="muted">Message: “{message}”</p>{/if}
+    {#each recent as r, i (i)}<p class="warn" data-key="boost-recent">{recentText(r)}</p>{/each}
     <p class="muted small">Left in the daily budget after this: {sats(prepared.budgetLeftSats - prepared.totalSats)} (tips, not counting network fees). Lightning payments can't be undone.</p>
     <div class="row">
       <!-- Back has focus first: OK alone never sends money. -->
@@ -308,5 +333,6 @@
   .bad { color: var(--danger); }
   .address { overflow-wrap: anywhere; }
   .unresolved li { flex-wrap: wrap; gap: 1rem; }
+  .warn { font-weight: 600; }
   .err { color: var(--danger); }
 </style>

@@ -1,6 +1,6 @@
 /** Calls to the app's small local server (server/api.ts). */
 import { CLIENT_HEADER, type ChartId, type DictationReply, type PodcastSummary, type ServerConfig } from '../../shared/api.ts';
-import type { BoostRequest, PairingReply, PaymentResult, PreparedPayment, QrBoostRequest, QrInvoice, WalletSettingsUpdate, WalletStatus } from '../../shared/payments.ts';
+import type { BoostRequest, PairingReply, PaymentMeta, RecentBoost, PaymentResult, PreparedPayment, QrBoostRequest, QrInvoice, WalletSettingsUpdate, WalletStatus } from '../../shared/payments.ts';
 
 export class ApiError extends Error {
   /** The HTTP status; 0 when the server could not be reached. */
@@ -53,6 +53,8 @@ export const payApi = {
   renewPairing: (session: string) => call<WalletStatus>('POST', '/api/wallet/pairing/renew', { session }),
   /** The owner checked their wallet about a payment that may or may not have gone. */
   resolvePayment: (id: string, wentThrough: boolean) => call<WalletStatus>('POST', '/api/boost/resolve', { id, wentThrough }),
+  /** Boosts of this episode under way or in the last 24 hours. */
+  recentBoosts: (meta: PaymentMeta) => call<{ attempts: RecentBoost[] }>('POST', '/api/boost/recent', { meta }),
   settings: (update: WalletSettingsUpdate) => call<WalletStatus>('POST', '/api/wallet/settings', update),
   prepareBoost: (req: BoostRequest) => call<PreparedPayment>('POST', '/api/boost/prepare', req),
   confirmBoost: (confirmId: string) => call<PaymentResult>('POST', '/api/boost/confirm', { confirmId }),

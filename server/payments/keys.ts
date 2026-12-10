@@ -4,7 +4,7 @@
  * `secret-tool`: GNOME Keyring or KWallet), otherwise in a file only this account can read.
  * Removing the wallet removes its key too.
  */
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 
@@ -18,7 +18,8 @@ export interface KeyStore {
   forget(): Promise<void>;
 }
 
-const ATTRIBUTES = ['application', 'sofa-podcasts', 'purpose', 'wallet-key'];
+/** The keyring item's attributes: scoped to one data folder, so two copies never share (or delete) a key. */
+const attributes = (scope: string) => ['application', 'sofa-podcasts', 'purpose', 'wallet-key', 'instance', createHash('sha256').update(scope).digest('hex').slice(0, 32)];
 const KEY = /^[A-Za-z0-9+/]{43}=$/;
 
 export interface ToolResult {
@@ -44,7 +45,7 @@ const runSecretTool: ToolRunner = (args, input) => new Promise((resolve) => {
  * exited 1 and said nothing). A missing secret-tool, a timeout, a message on stderr or an item
  * that isn't a key throw: then nothing is known.
  */
-async function lookup(tool: ToolRunner): Promise<Buffer | 'absent'> {
+async function lookup(tool: ToolRunner, ATTRIBUTES: string[]): Promise<Buffer | 'absent'> {
   const r = await tool(['lookup', ...ATTRIBUTES]);
   if (r.exitCode === 1 && !r.stderr.trim() && !r.stdout.trim()) return 'absent';
   const out = r.stdout.trim();
@@ -52,12 +53,13 @@ async function lookup(tool: ToolRunner): Promise<Buffer | 'absent'> {
   throw new Error('The keyring did not answer');
 }
 
-/** The desktop keyring, as the account running the server reaches it. `tool`: tests only. */
-export function keyringKeys(tool: ToolRunner = runSecretTool): KeyStore {
+/** The desktop keyring, as the account running the server reaches it, for the data folder `scope`. `tool`: tests only. */
+export function keyringKeys(scope: string, tool: ToolRunner = runSecretTool): KeyStore {
+  const ATTRIBUTES = attributes(scope);
   return {
     kind: 'keyring',
     async get() {
-      try { const got = await lookup(tool); return got === 'absent' ? null : got; } catch { return null; }
+      try { const got = await lookup(tool, ATTRIBUTES); return got === 'absent' ? null : got; } catch { return null; }
     },
     async create() {
       if (tool === runSecretTool && !process.env.DBUS_SESSION_BUS_ADDRESS) throw new Error('No desktop session to find a keyring in');
@@ -65,14 +67,14 @@ export function keyringKeys(tool: ToolRunner = runSecretTool): KeyStore {
       const stored = await tool(['store', '--label=Sofa Podcasts wallet key', ...ATTRIBUTES], key.toString('base64'));
       if (stored.exitCode !== 0) throw new Error('The keyring did not answer');
       // Read back: a keyring that took it but can't give it back is no keyring.
-      const back = await lookup(tool).catch(() => null);
+      const back = await lookup(tool, ATTRIBUTES).catch(() => null);
       if (!(back instanceof Buffer && back.equals(key))) throw new Error('The keyring did not keep the key');
       return key;
     },
     async forget() {
       await tool(['clear', ...ATTRIBUTES]);
       // Gone only when the keyring positively says it has none; anything else stays pending.
-      if (await lookup(tool) !== 'absent') throw new Error('The keyring still has the key');
+      if (await lookup(tool, ATTRIBUTES) !== 'absent') throw new Error('The keyring still has the key');
     },
   };
 }

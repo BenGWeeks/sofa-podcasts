@@ -17,6 +17,10 @@
   let session = '';
   /** The server says this code's page has gone (its lease ran out, or it was closed). */
   let ended = $state(false);
+  /** When the server last said this code's page is open (performance.now()). */
+  let renewedAt = 0;
+  /** The server closes the page this long after the last renewal: no renewal for that long, and the code is hidden. */
+  const LEASE_MS = 5000;
   let expiresAt = $state(0);
   let now = $state(Date.now());
   let problem = $state('');
@@ -33,7 +37,7 @@
     try {
       const reply = await payApi.openPairing();
       if (gone) { if (reply.ok) void payApi.closePairing(reply.session).catch(() => undefined); return; }
-      if (reply.ok) { url = reply.url; expiresAt = reply.expiresAt; session = reply.session; } else problem = reply.message;
+      if (reply.ok) { url = reply.url; expiresAt = reply.expiresAt; session = reply.session; renewedAt = performance.now(); } else problem = reply.message;
     } catch (e) {
       if (!gone) problem = (e as Error).message;
     }
@@ -57,12 +61,15 @@
     const timer = setInterval(async () => {
       now = Date.now();
       if (!url || expired) return;
+      // No word from the server for as long as it keeps the page (it restarted, say): the page has
+      // gone, so the code goes too, and a new one is offered.
+      if (performance.now() - renewedAt > LEASE_MS) { ended = true; return; }
       try {
         const asked = session;
         const status = await payApi.renewPairing(asked);
         if (gone || asked !== session) return;
         // The page has gone without a wallet (its lease ran out after a stall, say): offer a new code now.
-        if (!status.configured) { if (!status.pairing) ended = true; return; }
+        if (!status.configured) { if (status.pairing) renewedAt = performance.now(); else ended = true; return; }
         app.wallet = status;
         stop();
         app.toast(`Wallet added (${status.walletLabel})`, 'ok');

@@ -10,7 +10,7 @@ import { finalizeEvent, getPublicKey } from 'nostr-tools/pure';
 import * as nip04 from 'nostr-tools/nip04';
 import { describe, expect, it } from 'vitest';
 import { hexBytes, parseNwcUri } from '../server/payments/nwc-uri.ts';
-import { NwcWallet, type SocketLike } from '../server/payments/nwc-wallet.ts';
+import { isEventShape, NwcWallet, type SocketLike } from '../server/payments/nwc-wallet.ts';
 import { PaymentError, STOPPED } from '../server/payments/wallet.ts';
 
 // Made-up keys for these tests: never a real wallet.
@@ -20,7 +20,7 @@ const conn = parseNwcUri(`nostr+walletconnect://${getPublicKey(WALLET_KEY)}?rela
 const PREIMAGE = randomBytes(32).toString('hex');
 const HASH = createHash('sha256').update(Buffer.from(PREIMAGE, 'hex')).digest('hex');
 
-type Reply = Record<string, unknown> | { relayRefuses: true } | { drop: true } | { failBeforeOpen: true };
+type Reply = Record<string, unknown> | { relayRefuses: true } | { drop: true } | { failBeforeOpen: true } | { raw: (requestId: string) => unknown };
 
 interface Relay { urls: string[]; published: number; sent: string[] }
 
@@ -45,6 +45,7 @@ function fakeRelay(replies: Reply[], hooks: { beforeEose?: () => void; neverOpen
         const request = msg[1] as { id: string };
         if ('relayRefuses' in reply) return push(['OK', request.id, false, 'blocked']);
         if ('drop' in reply) return queueMicrotask(() => s.onclose?.({}));
+        if ('raw' in reply) return push(['EVENT', 'answer', (reply.raw as (id: string) => unknown)(request.id)]);
         const content = nip04.encrypt(WALLET_KEY, getPublicKey(hexBytes(CLIENT_SECRET)), JSON.stringify(reply));
         push(['EVENT', 'answer', finalizeEvent({ kind: 23195, created_at: 1, tags: [['e', request.id]], content }, WALLET_KEY)]);
       },
@@ -104,6 +105,40 @@ describe('wallet answers', () => {
       const { result } = await pay([odd as Reply]);
       expect(result, JSON.stringify(odd)).toMatchObject({ stage: 'unknown', definite: false });
     }
+  });
+
+  it('a "not paid" code without its message (or with one that isn’t text) is unknown: nothing is given back', async () => {
+    for (const err of [{ code: 'INSUFFICIENT_BALANCE' }, { code: 'INSUFFICIENT_BALANCE', message: 42 }, { code: 'INSUFFICIENT_BALANCE', message: null }]) {
+      const { result } = await pay([{ result_type: 'pay_invoice', error: err }]);
+      expect(result, JSON.stringify(err)).toMatchObject({ stage: 'unknown', definite: false });
+    }
+  });
+
+  it('a malformed answer event is unknown, and nothing in it is read before its shape is checked (no crash)', async () => {
+    const shapes: ((id: string) => unknown)[] = [
+      () => null,
+      () => 'event',
+      (id) => ({ kind: 23195, pubkey: getPublicKey(WALLET_KEY), tags: 'e', content: '', id, sig: 'x', created_at: 1 }), // tags not a list
+      (id) => ({ kind: 23195, pubkey: getPublicKey(WALLET_KEY), tags: [null, ['e', id]], content: '', id: 'a'.repeat(64), sig: 'b'.repeat(128), created_at: 1 }),
+      (id) => ({ kind: 23195, pubkey: getPublicKey(WALLET_KEY), tags: [['e', id]], content: {}, id: 'a'.repeat(64), sig: 'b'.repeat(128), created_at: 1 }),
+      (id) => ({ kind: '23195', pubkey: getPublicKey(WALLET_KEY), tags: [['e', id]], content: '', id: 'a'.repeat(64), sig: 'b'.repeat(128), created_at: 1 }),
+    ];
+    for (const raw of shapes) {
+      const started = Date.now();
+      const { result } = await pay([{ raw }], { timeoutMs: 5000 });
+      expect(result, String(raw)).toMatchObject({ stage: 'unknown', definite: false });
+      expect(Date.now() - started, String(raw)).toBeLessThan(1000); // said at once, not after waiting out the timeout
+    }
+  }, 40_000);
+
+  it('the event shape check: fields of the right types and sizes, before any is read', () => {
+    const good = { id: 'a'.repeat(64), pubkey: 'b'.repeat(64), sig: 'c'.repeat(128), kind: 23195, created_at: 1, content: 'x', tags: [['e', 'd'.repeat(64)]] };
+    expect(isEventShape(good)).toBe(true);
+    for (const bad of [
+      null, [], 'x', { ...good, tags: 'e' }, { ...good, tags: [null] }, { ...good, tags: [['e', 5]] }, { ...good, kind: '23195' },
+      { ...good, created_at: 1.5 }, { ...good, content: {} }, { ...good, id: 'zz' }, { ...good, pubkey: undefined }, { ...good, sig: 'c' },
+      { ...good, tags: Array.from({ length: 101 }, () => ['p']) }, { ...good, content: 'x'.repeat(70_000) },
+    ]) expect(isEventShape(bad), JSON.stringify(bad)?.slice(0, 60)).toBe(false);
   });
 
   it('a relay that refuses the request, or drops after it was sent, is unknown', async () => {

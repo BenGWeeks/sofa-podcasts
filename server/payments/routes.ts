@@ -62,7 +62,7 @@ export const WALLET_ROUTES: ReadonlyArray<readonly [string, string]> = [
   ['GET', '/api/wallet'], ['DELETE', '/api/wallet'],
   ['POST', '/api/wallet/pairing'], ['DELETE', '/api/wallet/pairing'], ['POST', '/api/wallet/pairing/renew'],
   ['POST', '/api/wallet/settings'],
-  ['POST', '/api/boost/prepare'], ['POST', '/api/boost/confirm'], ['POST', '/api/boost/cancel'], ['POST', '/api/boost/resolve'],
+  ['POST', '/api/boost/prepare'], ['POST', '/api/boost/confirm'], ['POST', '/api/boost/cancel'], ['POST', '/api/boost/resolve'], ['POST', '/api/boost/recent'],
 ];
 const routesFor = (f: PaymentFeatures) => [...(f.qrBoosts ? QR_ROUTES : []), ...(f.wallet ? WALLET_ROUTES : [])];
 
@@ -107,7 +107,8 @@ export function paymentRoutes(opts: PaymentRoutesOptions) {
 /** The wallet's routes: only made when WALLET is unlocked. The file is opened (locked, then read) before any is answered. */
 function walletRoutes(opts: PaymentRoutesOptions) {
   const ready = WalletFile.open(join(opts.env.dataDir, 'wallet.json'), {
-    keyring: opts.keyring ?? keyringKeys(),
+    // Scoped to this data folder: another copy (a dev server with its own folder) has its own key.
+    keyring: opts.keyring ?? keyringKeys(opts.env.dataDir),
     fallback: fileKeys(join(opts.env.dataDir, 'wallet.key')),
     clock: opts.clock,
     newWallet: opts.newWallet,
@@ -154,6 +155,11 @@ function walletParts(opts: PaymentRoutesOptions, file: WalletFile) {
   const status = (): WalletStatus => ({ ...service.status(), pairing: pairing.isOpen, problem: file.blocked ?? keyProblem() });
 
   async function handle(method: string, path: string, url: URL, req: IncomingMessage): Promise<unknown> {
+    // Blocked by another server that may have stopped since: try again, reading the file afresh.
+    if (file.lockedOut && await file.retryLock()) {
+      service.invalidate();
+      log.info('payments: the other server has stopped; this one now keeps the wallet');
+    }
     switch (`${method} ${path}`) {
       case 'GET /api/wallet': return status();
       case 'DELETE /api/wallet': {
@@ -184,6 +190,7 @@ function walletParts(opts: PaymentRoutesOptions, file: WalletFile) {
       case 'POST /api/wallet/settings': service.updateSettings((await readJson(req)) as never); return status();
       case 'POST /api/boost/prepare': return service.prepareBoost((await readJson(req)) as never);
       case 'POST /api/boost/confirm': return service.confirm(((await readJson(req)) as { confirmId?: unknown } | null)?.confirmId);
+      case 'POST /api/boost/recent': return service.recent(((await readJson(req)) as { meta?: unknown } | null)?.meta);
       case 'POST /api/boost/cancel': service.cancel(((await readJson(req)) as { confirmId?: unknown } | null)?.confirmId); return { ok: true };
       default: throw new HttpError(404, 'Unknown');
     }

@@ -21,9 +21,18 @@ export interface ValueRecipient {
   customValue?: string;
 }
 
+/**
+ * The version of how value blocks are read from a feed. Saved with each block (the library keeps
+ * episodes, the queue and history in the browser), so a block read by an older version, which
+ * could drop a keysend recipient's routing record, is known and read again before paying.
+ */
+export const VALUE_FORMAT = 2;
+
 export interface ValueBlock {
   type: 'lightning';
   method: string;
+  /** VALUE_FORMAT when read by this version; missing on blocks saved by an older one. */
+  format?: number;
   /** Suggested amount per minute, in BTC (as the spec has it). */
   suggested?: number;
   recipients: ValueRecipient[];
@@ -104,6 +113,7 @@ export function cleanValueBlock(input: unknown): ValueBlock | null {
   if (!recipients.length) return null;
   const suggested = Number(v.suggested);
   const block: ValueBlock = { type: 'lightning', method: cleanName(v.method).toLowerCase() || 'keysend', recipients };
+  if (v.format === VALUE_FORMAT) block.format = VALUE_FORMAT;
   if (Number.isFinite(suggested) && suggested > 0 && suggested < 1) block.suggested = suggested;
   return block;
 }
@@ -134,6 +144,11 @@ export function computeSplits(totalSats: number, recipients: ValueRecipient[]): 
 }
 
 /** The block that applies to an episode: its own if it has one, else the show's. */
+/** Read by an older version, with a keysend recipient: read the feed again before paying from a wallet. */
+export function needsFreshParse(value: ValueBlock | undefined): boolean {
+  return !!value && value.format !== VALUE_FORMAT && value.recipients.some((r) => r.type === 'node');
+}
+
 export function effectiveValue(show: ValueBlock | undefined, episode: ValueBlock | undefined): ValueBlock | undefined {
   return episode ?? show;
 }

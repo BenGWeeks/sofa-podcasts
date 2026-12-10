@@ -9,7 +9,8 @@
  * socket have that name and frees it the moment the process dies, so there is no lock file to
  * go stale, no process id to check or reuse, and no moment when two can both think they own it.
  * Another server (a dev server, say), or a second WalletFile in this process, reads the status
- * but adds, removes and pays nothing.
+ * but adds, removes and pays nothing; it tries the lock again when asked (`retryLock`), and if it
+ * gets it, reads the file afresh before doing anything.
  *
  * The connection string can spend from the wallet. It is decrypted only to pay, and only the
  * NWC client gets it: it is never returned from here, logged or sent to the page.
@@ -22,6 +23,7 @@ import { PaymentClock, systemClock, type ClockMark, type ClockSources } from './
 import { seal, unseal, type KeyStore } from './keys.ts';
 import { NwcUriError, parseNwcUri, walletLabel, type NwcConnection } from './nwc-uri.ts';
 import { NwcWallet } from './nwc-wallet.ts';
+import { recoverAttempts } from './budget.ts';
 import { DEFAULT_STATE, parseState, type StateStore } from './state.ts';
 import type { PaymentState } from './state.ts';
 import { WalletUnavailable, type WalletInfo } from './service.ts';
@@ -114,8 +116,11 @@ export class WalletFile {
   /** Add and remove, one at a time. */
   #queue: Promise<unknown> = Promise.resolve();
   #lock: Lock | null;
-  #blocked: string | null = null;
-  readonly clock: PaymentClock;
+  #lockProblem: string | null;
+  #readProblem: string | null = null;
+  #closed = false;
+  #lastTry = 0;
+  clock: PaymentClock;
 
   /** Open the payment file: take the lock first, then read. */
   static async open(path: string, opts: WalletFileOptions): Promise<WalletFile> {
@@ -128,34 +133,64 @@ export class WalletFile {
     this.#path = path;
     this.#opts = opts;
     this.#lock = typeof lock === 'string' ? null : lock;
-    if (existsSync(path)) {
-      try { this.#data = parseFile(JSON.parse(readFileSync(path, 'utf8'))); } catch { this.#blocked = 'The saved wallet settings could not be read'; }
-    }
-    this.#blocked ??= typeof lock === 'string' ? lock : null;
+    this.#lockProblem = typeof lock === 'string' ? lock : null;
+    this.#read();
     this.clock = new PaymentClock(this.#data.clock, opts.clock ?? systemClock);
-    // Payments that were being made when the server stopped may have gone: unresolved, until the
-    // owner says what happened.
-    const cutOff = this.#data.payments.spends.filter((s) => s.doneAt === null);
-    if (!this.#blocked && cutOff.length) {
-      const at = this.clock.now();
-      this.#save({ ...this.#data, payments: {
-        ...this.#data.payments,
-        spends: this.#data.payments.spends.filter((s) => s.doneAt !== null),
-        unresolved: [...this.#data.payments.unresolved, ...cutOff.filter((s) => s.sats > 0).map((s) => ({ id: s.id, name: 'A boost being paid when the server stopped', address: '', sats: s.sats, at }))],
-      } });
-    }
+    this.#recover();
+  }
+
+  /** Read the file (as it is now); a file it can't read blocks everything. */
+  #read(): void {
+    this.#readProblem = null;
+    this.#data = { version: 1, wallet: null, forgetKey: null, payments: structuredClone(DEFAULT_STATE), clock: null };
+    if (!existsSync(this.#path)) return;
+    try { this.#data = parseFile(JSON.parse(readFileSync(this.#path, 'utf8'))); } catch { this.#readProblem = 'The saved wallet settings could not be read'; }
+  }
+
+  /**
+   * Boosts that were being paid when the server stopped: splits never sent go back, splits that
+   * may have been sent are unresolved (by recipient) until the owner says, paid ones stay paid.
+   */
+  #recover(): void {
+    if (this.blocked) return;
+    const payments = structuredClone(this.#data.payments);
+    if (recoverAttempts(payments, this.clock.now())) this.#save({ ...this.#data, payments });
+  }
+
+  /**
+   * Blocked by another writer: try the lock again (at most every two seconds). Got it: read the
+   * file afresh (the other writer may have changed it) and recover, as at start. True when this
+   * copy may now write.
+   */
+  async retryLock(): Promise<boolean> {
+    if (!this.#lockProblem || this.#closed) return !this.blocked;
+    const now = Date.now();
+    if (now - this.#lastTry < 2000) return false;
+    this.#lastTry = now;
+    const lock = await takeLock(dirname(this.#path));
+    if (typeof lock === 'string' || this.#closed) { if (typeof lock !== 'string') { lock.server.close(); held.delete(lock.name); } return false; }
+    this.#lock = lock;
+    this.#lockProblem = null;
+    this.#read();
+    this.clock = new PaymentClock(this.#data.clock, this.#opts.clock ?? systemClock);
+    this.#generation++;
+    this.#recover();
+    return !this.blocked;
   }
 
   /** Why nothing may change or be paid (an unreadable file, another writer, closed); null when fine. */
-  get blocked(): string | null { return this.#blocked; }
+  get blocked(): string | null { return this.#readProblem ?? this.#lockProblem ?? (this.#closed ? 'The wallet file was closed' : null); }
+
+  /** Blocked only because another writer has the lock (retryLock may help). */
+  get lockedOut(): boolean { return !!this.#lockProblem && !this.#closed; }
 
   /** Let go of the lock (the server stopping; tests). Nothing more is written. */
   close(): void {
+    this.#closed = true;
     if (!this.#lock) return;
     this.#lock.server.close();
     held.delete(this.#lock.name);
     this.#lock = null;
-    this.#blocked ??= 'The wallet file was closed';
   }
 
   get generation(): number { return this.#generation; }
@@ -260,13 +295,26 @@ export class WalletFile {
     if (!this.blocked) this.#save({ ...this.#data, forgetKey: kind });
   }
 
+  /** Tests: a disk that writes a little at a time. */
+  #write: (fd: number, bytes: Buffer, off: number) => number = (fd, bytes, off) => writeSync(fd, bytes, off, bytes.length - off);
+  set writer(w: (fd: number, bytes: Buffer, off: number) => number) { this.#write = w; }
+
   /** Atomic, owner-only and on disk: a temporary file (0600), synced, renamed over the old one, the folder synced. */
   #save(data: FileData): void {
     if (this.blocked) throw new Error(this.blocked);
     const next: FileData = { ...data, clock: this.clock.mark() };
     const tmp = `${this.#path}.${process.pid}.tmp`;
+    const bytes = Buffer.from(`${JSON.stringify(next)}\n`);
     const fd = openSync(tmp, 'w', 0o600);
-    try { writeSync(fd, `${JSON.stringify(next)}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+    try {
+      // writeSync may write less than asked (a full disk, say): write until all of it is there.
+      for (let off = 0; off < bytes.length;) {
+        const n = this.#write(fd, bytes, off);
+        if (n <= 0) throw new Error('The wallet file could not be written');
+        off += n;
+      }
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
     renameSync(tmp, this.#path);
     syncDir(dirname(this.#path));
     this.#data = next;

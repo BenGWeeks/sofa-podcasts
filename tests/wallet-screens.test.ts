@@ -3,7 +3,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Episode, Show } from '../src/lib/types.ts';
-import type { ValueBlock } from '../src/lib/value.ts';
+import { VALUE_FORMAT, type ValueBlock } from '../src/lib/value.ts';
 
 vi.mock('../shared/features.ts', () => ({ QR_BOOSTS: true, WALLET: true, AUTO_STATUS: false }));
 vi.mock('../src/lib/kv.ts', async (original) => {
@@ -19,7 +19,10 @@ vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
   const key = `${init?.method ?? 'GET'} ${path.split('?')[0]}`;
   asked.push(key);
   const reply = replies[key];
-  return reply ? new Response(JSON.stringify(await reply(init)), { status: statuses[key] ?? 200 }) : new Response('{"error":"Unknown"}', { status: 404 });
+  const body = reply ? await reply(init) : undefined;
+  // { raw }: sent as it is (a feed's XML).
+  const text = body && typeof body === 'object' && 'raw' in body ? String((body as { raw: string }).raw) : JSON.stringify(body);
+  return reply ? new Response(text, { status: statuses[key] ?? 200 }) : new Response('{"error":"Unknown"}', { status: 404 });
 });
 
 const { app } = await import('../src/lib/app.svelte.ts');
@@ -30,7 +33,7 @@ const lnaddress: ValueBlock = { type: 'lightning', method: 'lnaddress', recipien
   { name: 'Alice', type: 'lnaddress', address: 'alice@pay.example.com', split: 70, fee: false },
   { name: 'Bob', type: 'lnaddress', address: 'bob@pay.example.com', split: 30, fee: false },
 ] };
-const keysendOnly: ValueBlock = { type: 'lightning', method: 'keysend', recipients: [{ name: 'Host', type: 'node', address: `02${'a'.repeat(64)}`, split: 100, fee: false }] };
+const keysendOnly: ValueBlock = { type: 'lightning', method: 'keysend', format: VALUE_FORMAT, recipients: [{ name: 'Host', type: 'node', address: `02${'a'.repeat(64)}`, split: 100, fee: false }] };
 const episode = (value: ValueBlock) => ({ id: 'e', showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value }) as Episode;
 const NOT_ADDED = { configured: false, walletLabel: null, keptIn: null, enabled: false, dailyBudgetSats: 1000, spentSats: 0, maxPaymentSats: 500 };
 
@@ -359,6 +362,26 @@ describe('add wallet', () => {
     expect(closed).toEqual(['/api/wallet/pairing?session=s1']);
   });
 
+  it('the server gone silent (renewals failing) for longer than its lease: the code is hidden, a new one offered', async () => {
+    replies['POST /api/wallet/pairing'] = opened;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+    try {
+      open('add-wallet');
+      await vi.advanceTimersByTimeAsync(50);
+      flushSync();
+      expect(qr()).not.toBeNull();
+      statuses['POST /api/wallet/pairing/renew'] = 502; // the server restarted, say: renewals fail
+      await vi.advanceTimersByTimeAsync(4000);
+      flushSync();
+      expect(qr()).not.toBeNull(); // within the lease
+      await vi.advanceTimersByTimeAsync(2500);
+      flushSync();
+      expect(qr()).toBeNull();
+      expect(text()).toContain('That code has stopped working');
+      expect(byKey('aw-again')).not.toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('says when the code has expired, and offers a new one', async () => {
     replies['POST /api/wallet/pairing'] = () => ({ ...opened(), expiresAt: Date.now() + 500 });
     open('add-wallet');
@@ -370,7 +393,7 @@ describe('add wallet', () => {
 });
 
 describe('payments that may or may not have gone', () => {
-  const ITEM = { id: 'u1', name: 'Alice', address: 'alice@pay.example.com', sats: 700 };
+  const ITEM = { id: 'u1', name: 'Alice', address: 'alice@pay.example.com', account: null, sats: 700, title: 'A Show: One' };
 
   it('are shown first when Boost opens, and only the owner’s choice settles them', async () => {
     app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…', spentSats: 700, unresolved: [ITEM] };
@@ -395,5 +418,67 @@ describe('payments that may or may not have gone', () => {
     await settle();
     expect(resolved).toEqual([{ id: 'u1', wentThrough: false }]);
     expect(byKey('boost-wallet')).not.toBeNull();
+  });
+});
+
+describe('boosts from the wallet: what came before', () => {
+  const ON = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…', keptIn: 'file' as const };
+
+  it('a boost of this episode in the last 24 hours (or one being sent) is shown before a fresh Send', async () => {
+    app.wallet = ON;
+    replies['GET /api/wallet'] = () => ON;
+    replies['POST /api/boost/recent'] = () => ({ attempts: [{ active: false, minutesAgo: 3, totalSats: 1000, paidSats: 700, unknownSats: 300, unpaidSats: 0 }] });
+    replies['POST /api/boost/prepare'] = () => ({ confirmId: 'c1', totalSats: 1000, splits: [{ name: 'Alice', address: 'alice@pay.example.com', sats: 1000, type: 'lnaddress' }], budgetLeftSats: 1000,
+      recent: [{ active: false, minutesAgo: 3, totalSats: 1000, paidSats: 700, unknownSats: 300, unpaidSats: 0 }] });
+    open('boost');
+    await settle();
+    expect(text()).toContain('You boosted this episode 3 min ago: 700 sats sent, 300 sats not sure.');
+    byKey('boost-wallet')!.click();
+    await settle();
+    expect(byKey('boost-recent')!.textContent).toContain('You boosted this episode 3 min ago');
+    expect(document.querySelector('[data-autofocus]')?.textContent).toBe('Back'); // OK alone still never sends
+  });
+
+  it('one being sent right now is said plainly', async () => {
+    app.wallet = ON;
+    replies['GET /api/wallet'] = () => ON;
+    replies['POST /api/boost/recent'] = () => ({ attempts: [{ active: true, minutesAgo: 0, totalSats: 500, paidSats: 0, unknownSats: 500, unpaidSats: 0 }] });
+    open('boost');
+    await settle();
+    expect(text()).toContain('A boost of 500 sats to this episode is being sent now.');
+  });
+
+  it('a keysend show saved by an older version is read again from the feed before the review', async () => {
+    app.wallet = ON;
+    replies['GET /api/wallet'] = () => ON;
+    replies['POST /api/boost/recent'] = () => ({ attempts: [] });
+    const NODE = `02${'a'.repeat(64)}`;
+    replies['GET /api/fetch'] = () => ({ raw: `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Show</title>
+      <item><title>One</title><guid>e</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/>
+      <podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Host" type="node" address="${NODE}" customKey="696969" customValue="acct" split="100"/></podcast:value></item></channel></rss>` });
+    const sent: unknown[] = [];
+    replies['POST /api/boost/prepare'] = (init) => { sent.push(JSON.parse(String(init?.body)).value); return { confirmId: 'c1', totalSats: 1000, splits: [{ name: 'Host', address: NODE, sats: 1000, type: 'node', account: 'acct' }], budgetLeftSats: 1000 }; };
+    // Saved before routing records were kept: the account was lost, and there is no format.
+    const old: ValueBlock = { type: 'lightning', method: 'keysend', recipients: [{ name: 'Host', type: 'node', address: NODE, split: 100, fee: false }] };
+    const ep = { ...episode(old), id: 'https://example.com/feed\u0001e' };
+    const dialog = { kind: 'boost', episode: ep, show: undefined };
+    app.router.openDialog(dialog as never);
+    component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
+    flushSync();
+    byKey('boost-wallet')!.click();
+    await settle(50);
+    expect(asked).toContain('GET /api/fetch');
+    expect(sent).toEqual([expect.objectContaining({ format: VALUE_FORMAT, recipients: [expect.objectContaining({ customKey: '696969', customValue: 'acct' })] })]);
+    expect(text()).toContain('account acct');
+  });
+
+  it('unresolved splits are listed by recipient, with the account and the episode', async () => {
+    app.wallet = { ...ON, unresolved: [{ id: 'a/1', name: 'Host', address: `02${'a'.repeat(64)}`, account: 'acct', sats: 300, title: 'A Show: One' }] };
+    replies['GET /api/wallet'] = () => app.wallet;
+    open('boost');
+    await settle();
+    expect(text()).toContain('Host');
+    expect(text()).toContain('account acct');
+    expect(text()).toContain('A Show: One');
   });
 });

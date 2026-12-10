@@ -3,7 +3,7 @@
  * (podcast:guid, podcast:value, podcast:chapters, podcast:transcript, podcast:medium).
  */
 import type { Episode, Show, TranscriptLink } from '../types.ts';
-import { cleanValueBlock, type ValueBlock } from '../value.ts';
+import { cleanValueBlock, VALUE_FORMAT, type ValueBlock } from '../value.ts';
 import { attr, child, children, parseXml, plainText, safeUrl, text } from './xml.ts';
 
 export class FeedError extends Error {}
@@ -79,7 +79,7 @@ function parseValue(el: Element | undefined): ValueBlock | undefined {
     customKey: r.getAttribute('customKey') ?? undefined,
     customValue: r.getAttribute('customValue') ?? undefined,
   }));
-  return cleanValueBlock({ type: attr(el, 'type'), method: attr(el, 'method'), suggested: attr(el, 'suggested'), recipients }) ?? undefined;
+  return cleanValueBlock({ type: attr(el, 'type'), method: attr(el, 'method'), suggested: attr(el, 'suggested'), recipients, format: VALUE_FORMAT }) ?? undefined;
 }
 
 /** The first lightning value block among an element's podcast:value children. */

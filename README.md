@@ -130,7 +130,8 @@ there is no budget for this: every payment is approved on the phone.
    your phone's camera: it opens a one-time page on this PC, over your home Wi-Fi, where you
    paste the `nostr+walletconnect://…` string and press Add. The TV closes the page as soon as
    the wallet is added, or when you leave the screen. If the page closes early (the TV's screen
-   stalled for a few seconds, say), the TV offers a new code at once. Each code is its own
+   stalled for a few seconds, say), or the TV hears nothing from the server for longer than it
+   keeps the page (it restarted, say), the TV hides the code and offers a new one at once. Each code is its own
    session: a screen keeps open and closes only the one it shows.
 3. Switch **Payments from the wallet** on (it asks first), and set the **daily budget**
    (`DAILY_BUDGET_SATS` in `.env` is the default, 1,000 sats) and the **largest payment**. Both
@@ -161,7 +162,9 @@ account can read it, 0600), encrypted with AES-256-GCM. The key is kept apart fr
 
 - in the **desktop keyring** when there is one (GNOME Keyring or KWallet, through the Secret
   Service on the session D-Bus, using `secret-tool` from `libsecret-tools`). The TV has one:
-  the `sofa-podcasts` user service reaches it over `/run/user/<uid>/bus`.
+  the `sofa-podcasts` user service reaches it over `/run/user/<uid>/bus`. The keyring item is
+  scoped to the data folder, so a second copy (a dev server with its own folder) never shares,
+  replaces or deletes this one's key.
 - otherwise in `~/.config/sofa-podcasts/wallet.key` (0600). Settings says which.
 
 What this protects against: a copy of `wallet.json` on its own (a backup, a synced or shared
@@ -325,17 +328,21 @@ screens:
 
 - **Off by default.** Payments from the wallet are off until switched on in Settings, after an
   on-screen confirmation. `.env` cannot switch them on. Removing the wallet switches them off.
-- **Switching off, Remove and a new wallet stop everything under way.** Each boost carries the
-  wallet and the permission it was reviewed under. Switching off, removing the wallet or adding
-  one cancels every boost waiting for confirmation, and the server checks again right before
-  each split is sent, so the rest of a boost being paid stops. Adding and removing take turns,
+- **Switching off, a lower limit, Remove and a new wallet stop everything under way.** Each
+  boost carries the wallet and the permission it was reviewed under. Switching off, lowering the
+  daily budget or the largest payment, removing the wallet or adding one cancels every boost
+  waiting for confirmation, and the server checks again right before each split is sent, so the
+  rest of a boost being paid stops (what was already sent stays counted; only the unsent rest
+  goes back). Adding and removing take turns,
   and a wallet whose adding was cancelled on the TV is not saved (its new key is deleted).
 - **Daily budget, kept by the server.** At most the budget (default 1,000 sats) in any 24
   hours, in **tips, not counting network fees** (set a budget in the wallet for those). Each
-  payment is reserved against it with its own id and saved to `wallet.json`, synced to disk,
-  **before** anything is sent, in one step, so requests made at the same time can't together go
-  over it. A payment counts while it is being made, however long that takes, and for 24 hours
-  from when it finished.
+  boost is written down whole, every split with its recipient, amount and payment hash (or its
+  own id for keysend), in `wallet.json`, synced to disk, **before** anything is sent, in one
+  step, so requests made at the same time can't together go over it. Each split is saved as
+  "sending" before it is published, and its outcome is saved as it arrives. A split counts while
+  it is being paid, however long that takes, and a paid one for 24 hours from when it was paid.
+  The file is written whole (a short write is finished, not saved half), synced and renamed.
 - **Paid, not paid, or not known.** Each split ends as one of the three. Money goes back into
   the budget only when it was certainly not paid (the request never left the PC, or the wallet
   answered with an error that means it didn't pay: not enough balance, over its quota, rate
@@ -348,9 +355,11 @@ screens:
   hashes to its payment hash); a "not paid" code counts only in an answer that is otherwise
   exactly right. What the TV says is always this app's own words, never a wallet's error text.
   A cleared browser profile changes nothing: the page keeps no payment state.
-- **Not known stays counted until you say.** A payment that may have gone (including one cut off
-  by the server stopping) is saved as unresolved and counts against the budget, past the 24
-  hours, until you decide. The next time Boost opens it is listed first: **It went through**
+- **Not known stays counted until you say.** A split that may have gone is saved as unresolved
+  and counts against the budget, past the 24 hours, until you decide. That includes a boost cut
+  off by the server stopping (only its splits that were being sent: paid ones stay paid, unsent
+  ones go back) and one whose last save failed (a full disk, say). The next time Boost opens
+  they are listed first, by recipient, with the account and the episode: **It went through**
   (it counts for 24 hours from then), **I checked my wallet: it didn't go through** (given
   back), or **Decide later** (where focus lands; it stays counted).
 - **One writer at a time, held by the kernel.** The server that opens the payment folder first
@@ -358,7 +367,16 @@ screens:
   The kernel lets only one socket have that name and frees it the moment the process dies, so
   there is no lock file to go stale and no process id to check. Another server using the same
   folder (a dev server, say), or a second copy in the same process, shows the wallet but refuses
-  to add, remove or pay, and says why in Settings.
+  to add, remove or pay, and says why in Settings. It tries the lock again (at most every two
+  seconds, when asked) and, once the other has stopped, reads the file afresh and takes over.
+- **One boost of an episode at a time, and what came before is shown.** While a boost of an
+  episode is being sent, another of the same episode is refused. Boost shows any boost of the
+  episode in the last 24 hours (sent, not sure, not paid), on the first screen and again on the
+  review above Send, so a reply lost with the screen doesn't lead to a second tip by mistake.
+- **Payment details read by an older version are read again.** Value blocks are saved with the
+  version that read them. A keysend recipient saved before routing records were kept exactly
+  (from the queue, history or library) is not paid as it is: the feed is read again first, and
+  the server refuses an unversioned keysend block.
 - **A file it doesn't recognise stops payments.** `wallet.json` is read strictly: anything
   missing, extra or malformed blocks adding, removing and paying (Settings says the settings
   could not be read) and the file is left as it was, rather than being emptied. No earlier
@@ -387,6 +405,10 @@ screens:
   record, a bad one, or one on a Lightning address is dropped rather than paid to the node
   alone; the review shows the account it goes to. The page sends the episode's value
   block with each request and the server checks it again.
+- **The boostagram** (the note every keysend recipient, and any node on the way, can read) never
+  has the feed's address, which for a private feed can hold a subscriber token. It has the
+  podcast's public GUID (only if it is one) and the episode's guid only when that is a plain
+  identifier (not an address, nothing token-like).
 - **Lightning addresses** (wallet payments and QR codes): https only, the whole way, through
   the server's guarded fetch; the amount must be one the recipient takes; the invoice is decoded
   in full and must be signed, for exactly that amount, for that address's metadata (description
@@ -396,7 +418,9 @@ screens:
   wallet is never retried on another relay. Switching off, Remove or a new wallet reach the NWC
   client too: it checks right before publishing on each relay it tries (after connecting, and
   again when it moves to the next relay), so a payment stopped while it was connecting is never
-  sent. Nothing is sent on a relay before its socket opens.
+  sent. Nothing is sent on a relay before its socket opens. A relay's events are checked for
+  shape (field types and sizes) before anything in them is read; a "not paid" error counts only
+  with its code and message both text; anything malformed after the request went out is unknown.
 - **The connection string** is kept only by the server, encrypted (see
   [Boosts and a wallet](#boosts-and-a-wallet-not-in-this-version)), and decrypted only to pay.
   It is never sent to the page, logged (the server redacts wallet strings, keys and secrets in
@@ -469,7 +493,7 @@ API for the page, on 127.0.0.1 only:
   `/api/wallet/pairing` (`POST` opens the phone's page and returns its session, `DELETE
   ?session=` closes it, `POST …/renew {session}` keeps it open while the screen is there; both
   act on that session only), `/api/wallet/settings`,
-  `/api/boost/prepare|confirm|cancel|resolve`, `/api/qr/invoice` and `/api/qr/paid` (see
+  `/api/boost/prepare|confirm|cancel|resolve|recent`, `/api/qr/invoice` and `/api/qr/paid` (see
   [Payment safety](#payment-safety)).
   Bodies are JSON, 64 KB at most.
 

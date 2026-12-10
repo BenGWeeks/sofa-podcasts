@@ -8,17 +8,20 @@
  *      now (lnurl.ts), so the review screen shows exactly what Send pays.
  *   2. confirm: a single-use, short-lived id that only the review screen has. Nothing has changed
  *      since the review (the wallet, the switch, an invoice running out): else review again.
- * Paying: the amount is reserved against the budget and saved before anything is sent. Before
- * each split the service checks again that payments are still on and the wallet is the same, so
- * Remove or switching off stops what has not been sent. Each split ends paid, unpaid (certain)
- * or unknown (it may have gone); only unpaid goes back into the budget. Messages are this app's
- * own, never a wallet's.
+ * Paying: the whole boost (every split, with its payment hash or id) is written down against the
+ * budget before anything is sent; each split is saved as `sending` before it is published and its
+ * outcome saved as it arrives (budget.ts). Before each split the service checks again that
+ * payments are still on, the limits weren't lowered and the wallet is the same, so Remove,
+ * switching off or a lower limit stops what has not been sent. Each split ends paid, unpaid
+ * (certain) or unknown (it may have gone); only unpaid goes back into the budget. Messages are
+ * this app's own, never a wallet's.
  */
+import { createHash } from 'node:crypto';
 import { WALLET } from '../../shared/features.ts';
 import type { BoostRequest, OutcomeStatus, PaymentMeta, PaymentOutcome, PaymentResult, PreparedPayment, WalletSettingsUpdate, WalletStatus } from '../../shared/payments.ts';
-import { cleanValueBlock, computeSplits, type ValueBlock, type ValueRecipient } from '../../src/lib/value.ts';
+import { cleanValueBlock, computeSplits, VALUE_FORMAT, type ValueBlock, type ValueRecipient } from '../../src/lib/value.ts';
 import type { StateStore } from './state.ts';
-import { Budget, BudgetError } from './budget.ts';
+import { Budget, BudgetError, newSplitRef, type RecentAttempt } from './budget.ts';
 import { tlvRecords } from './boostagram.ts';
 import { LnurlError, MIN_INVOICE_LIFE_MS, requestInvoice, type JsonFetch } from './lnurl.ts';
 import { PaymentError, STOPPED, type Wallet } from './wallet.ts';
@@ -34,7 +37,8 @@ export class WalletUnavailable extends Error {}
 
 /** The fixed things the TV says about a split. */
 export const NOTES = {
-  stopped: 'Not sent: payments were switched off or the wallet changed',
+  stopped: 'Not sent: payments were switched off, a limit was lowered or the wallet changed',
+  notSaved: 'Not sent: the payment could not be written down first',
   notSent: 'Not sent: the wallet could not be reached',
   ranOut: 'Not sent: the recipient’s invoice ran out',
   unknown: 'Not sure this went through: check your wallet before trying again',
@@ -77,6 +81,8 @@ export interface PaymentServiceDeps {
 interface Planned {
   recipient: ValueRecipient;
   sats: number;
+  /** Written down before it is sent: the invoice's payment hash, or this keysend split's own id. */
+  ref: string;
   /** Lightning addresses: the checked invoice that Send pays. */
   invoice?: { bolt11: string; paymentHash: string; expiresAt: number };
 }
@@ -90,7 +96,16 @@ interface Pending extends Grant {
   message?: string;
   senderName?: string;
   meta: PaymentMeta;
+  episodeKey: string;
   expiresAt: number;
+}
+
+/**
+ * Which episode, as a hash: boosts of the same one are shown before another is sent. The feed's
+ * address (which can hold a private token) is hashed, never kept.
+ */
+export function episodeKey(meta: PaymentMeta): string {
+  return createHash('sha256').update(JSON.stringify([meta.feedUrl, meta.episodeGuid ?? meta.episode])).digest('hex').slice(0, 32);
 }
 
 function text(value: unknown, max: number): string | undefined {
@@ -124,6 +139,8 @@ export class PaymentService {
   #newId: () => string;
   #pending = new Map<string, Pending>();
   #authGen = 0;
+  /** Attempts being paid by this server right now. */
+  #active = new Set<string>();
 
   constructor(deps: PaymentServiceDeps) {
     this.#deps = deps;
@@ -146,7 +163,7 @@ export class PaymentService {
       spentSats: this.#budget.spent(),
       maxPaymentSats: s.maxPaymentSats,
       // Shown even with payments locked off, so a payment that may have gone is never forgotten.
-      unresolved: this.#budget.unresolved().map(({ id, name, address, sats }) => ({ id, name, address, sats })),
+      unresolved: this.#budget.unresolved(this.#active),
     };
   }
 
@@ -157,20 +174,24 @@ export class PaymentService {
   resolve(id: unknown, wentThrough: unknown): WalletStatus {
     this.#checkLock();
     if (typeof id !== 'string' || typeof wentThrough !== 'boolean') throw new PaymentRefused('Say whether it went through');
-    try { this.#budget.resolve(id, wentThrough); } catch (e) { throw new PaymentRefused(e instanceof BudgetError ? e.message : 'That could not be saved'); }
+    try { this.#budget.resolve(id, wentThrough, this.#active); } catch (e) { throw new PaymentRefused(e instanceof BudgetError ? e.message : 'That could not be saved'); }
     return this.status();
   }
 
   updateSettings(update: WalletSettingsUpdate): WalletStatus {
     this.#checkLock();
     const u = update && typeof update === 'object' ? update : {};
+    const before = this.#deps.state.get();
+    const capBefore = this.#budget.cap();
     this.#deps.state.update((s) => {
       if (typeof u.enabled === 'boolean') s.paymentsEnabled = u.enabled;
       if (typeof u.dailyBudgetSats === 'number' && Number.isInteger(u.dailyBudgetSats) && u.dailyBudgetSats >= 0 && u.dailyBudgetSats <= MAX_BOOST_SATS) s.dailyBudgetSats = u.dailyBudgetSats;
       if (typeof u.maxPaymentSats === 'number' && Number.isInteger(u.maxPaymentSats) && u.maxPaymentSats >= 1 && u.maxPaymentSats <= MAX_BOOST_SATS) s.maxPaymentSats = u.maxPaymentSats;
     });
-    // Switching off stops what is being paid and forgets anything waiting for confirmation.
-    if (u.enabled === false) this.invalidate();
+    // Switching off, or lowering either limit, stops what is being paid (only what was not sent
+    // yet is given back) and forgets anything waiting for confirmation.
+    const after = this.#deps.state.get();
+    if (u.enabled === false || after.maxPaymentSats < before.maxPaymentSats || this.#budget.cap() < capBefore) this.invalidate();
     return this.status();
   }
 
@@ -204,9 +225,12 @@ export class PaymentService {
   #splits(totalSats: number, valueInput: unknown): Planned[] {
     const value: ValueBlock | null = cleanValueBlock(valueInput);
     if (!value) throw new PaymentRefused('This show has no usable value block');
+    // A keysend recipient from before routing records were kept exactly may have lost its account:
+    // it needs the feed read again.
+    if (value.format !== VALUE_FORMAT && value.recipients.some((r) => r.type === 'node')) throw new PaymentRefused('This show’s payment details need refreshing: open the show again and retry');
     const splits = computeSplits(totalSats, value.recipients);
     if (!splits.length) throw new PaymentRefused('That amount is too small to split between the recipients');
-    return splits.map(({ recipient, sats }) => ({ recipient, sats }));
+    return splits.map(({ recipient, sats }) => ({ recipient, sats, ref: newSplitRef() }));
   }
 
   /** Step 1 of a boost: work out who gets what, and fetch the invoices. Pays nothing. */
@@ -226,15 +250,23 @@ export class PaymentService {
       try {
         const got = await requestInvoice(split.recipient.address, split.sats * 1000, message, this.#deps.getJson, this.#wallNow);
         split.invoice = { bolt11: got.invoice, paymentHash: got.decoded.paymentHash, expiresAt: got.expiresAt };
+        split.ref = got.decoded.paymentHash;
       } catch (e) {
         throw new PaymentRefused(`${split.recipient.name || split.recipient.address}: ${e instanceof LnurlError ? e.message : 'the Lightning address did not answer'}`);
       }
     }
     if (!this.#authorised(grant)) throw new PaymentRefused('Payments were switched off or the wallet changed');
     this.#sweep();
+    const meta = cleanMeta(req.meta);
+    const key = episodeKey(meta);
+    const recent = this.#budget.recent(key, this.#active);
+    // One boost of an episode at a time: never a second while the first is still being sent.
+    if (recent.some((r) => r.active)) throw new PaymentRefused('A boost of this episode is still being sent. Wait for it to finish.');
     const confirmId = this.#newId();
-    this.#pending.set(confirmId, { ...grant, splits, totalSats, message, senderName: text(req.senderName, 60), meta: cleanMeta(req.meta), expiresAt: this.#now() + CONFIRM_TTL_MS });
+    this.#pending.set(confirmId, { ...grant, splits, totalSats, message, senderName: text(req.senderName, 60), meta, episodeKey: key, expiresAt: this.#now() + CONFIRM_TTL_MS });
     return {
+      // Shown on the review, before Send: boosts of this episode in the last 24 hours.
+      ...(recent.length ? { recent } : {}),
       confirmId,
       totalSats,
       splits: splits.map((p) => ({ name: p.recipient.name, address: p.recipient.address, sats: p.sats, type: p.recipient.type, ...(p.recipient.customValue ? { account: p.recipient.customValue } : {}) })),
@@ -244,6 +276,11 @@ export class PaymentService {
 
   /** Step 2 of a boost: the listener pressed Send on the review screen. */
   async confirm(confirmId: unknown): Promise<PaymentResult> {
+    const result = await this.#confirm(confirmId);
+    return { ...result, budgetLeftSats: this.#budget.left() };
+  }
+
+  async #confirm(confirmId: unknown): Promise<PaymentResult> {
     const info = this.#ready();
     if (typeof confirmId !== 'string') throw new PaymentRefused('Nothing to confirm');
     const pending = this.#pending.get(confirmId);
@@ -263,51 +300,70 @@ export class PaymentService {
 
   async #pay(info: WalletInfo, p: Pending): Promise<PaymentResult> {
     this.#checkLock();
-    let spendId: string;
-    try { spendId = this.#budget.reserve(p.totalSats); } catch (e) {
+    if (this.#budget.recent(p.episodeKey, this.#active).some((r) => r.active)) throw new PaymentRefused('A boost of this episode is still being sent. Wait for it to finish.');
+    let attemptId: string;
+    try {
+      attemptId = this.#budget.begin(p.episodeKey, `${p.meta.podcast}: ${p.meta.episode}`.slice(0, 300), p.splits.map((x) => ({
+        name: x.recipient.name, address: x.recipient.address, account: x.recipient.customValue ?? null, sats: x.sats, ref: x.ref,
+      })));
+    } catch (e) {
       throw new PaymentRefused(e instanceof BudgetError ? e.message : 'Budget check failed');
     }
-    let wallet: Wallet;
-    try { wallet = await info.open(); } catch (e) {
-      this.#budget.finish(spendId, p.totalSats);
-      throw new PaymentRefused(e instanceof WalletUnavailable ? e.message : 'The wallet could not be opened');
-    }
-    const boostId = this.#newId();
-    const outcomes: PaymentOutcome[] = [];
-    const unknown: { name: string; address: string; sats: number }[] = [];
-    let unpaid = 0;
-    const end = (split: Planned, status: OutcomeStatus, note?: string) => {
-      if (status === 'unpaid') unpaid += split.sats;
-      if (status === 'unknown') unknown.push({ name: split.recipient.name, address: split.recipient.address, sats: split.sats });
-      outcomes.push({ name: split.recipient.name, address: split.recipient.address, sats: split.sats, status, ...(note ? { note } : {}) });
-    };
-    for (const split of p.splits) {
-      const { recipient, sats } = split;
-      // Checked right before each one: Remove or switching off stops the rest.
-      if (!this.#authorised(p)) { end(split, 'unpaid', NOTES.stopped); continue; }
-      if (split.invoice && split.invoice.expiresAt <= this.#wallNow()) { end(split, 'unpaid', NOTES.ranOut); continue; }
-      // Asked again inside the wallet, right before the request is published (on every relay).
-      const allowed = { stillAllowed: () => this.#authorised(p) };
-      try {
-        if (split.invoice) await wallet.payInvoice(split.invoice.bolt11, sats * 1000, split.invoice.paymentHash, allowed);
-        else {
-          await wallet.payKeysend({
-            amountMsats: sats * 1000,
-            pubkey: recipient.address,
-            tlvRecords: tlvRecords({ action: 'boost', meta: p.meta, recipient, sats, totalSats: p.totalSats, message: p.message, senderName: p.senderName, boostId, appVersion: this.#deps.appVersion, now: this.#wallNow() }),
-          }, allowed);
-        }
-        end(split, 'paid');
-      } catch (e) {
-        // Only a payment that certainly did not happen goes back into the budget.
-        if (e instanceof PaymentError && e.definite) end(split, 'unpaid', e.code === STOPPED ? NOTES.stopped : e.stage === 'not-sent' ? NOTES.notSent : NOTES[(e.code ?? 'refused') as keyof typeof NOTES] ?? NOTES.refused);
-        else end(split, 'unknown', NOTES.unknown);
+    this.#active.add(attemptId);
+    try {
+      let wallet: Wallet;
+      try { wallet = await info.open(); } catch (e) {
+        throw new PaymentRefused(e instanceof WalletUnavailable ? e.message : 'The wallet could not be opened');
       }
+      const boostId = this.#newId();
+      const outcomes: PaymentOutcome[] = [];
+      // A save that fails leaves the split as it was written down (planned or sending): counted,
+      // and shown as unresolved once this attempt is over, never forgotten.
+      const record = (i: number, status: 'paid' | 'unpaid' | 'unknown') => { try { this.#budget.mark(attemptId, i, status); } catch { /* stays counted */ } };
+      const end = (i: number, status: OutcomeStatus, note?: string) => {
+        const split = p.splits[i]!;
+        outcomes.push({ name: split.recipient.name, address: split.recipient.address, sats: split.sats, status, ...(note ? { note } : {}) });
+        record(i, status);
+      };
+      for (const [i, split] of p.splits.entries()) {
+        const { recipient, sats } = split;
+        // Checked right before each one: Remove, switching off or a lower limit stops the rest.
+        if (!this.#authorised(p)) { end(i, 'unpaid', NOTES.stopped); continue; }
+        if (split.invoice && split.invoice.expiresAt <= this.#wallNow()) { end(i, 'unpaid', NOTES.ranOut); continue; }
+        // Written down before it goes out; if that can't be saved, it doesn't go.
+        try { this.#budget.mark(attemptId, i, 'sending'); } catch { end(i, 'unpaid', NOTES.notSaved); continue; }
+        // Asked again inside the wallet, right before the request is published (on every relay).
+        const allowed = { stillAllowed: () => this.#authorised(p) };
+        try {
+          if (split.invoice) await wallet.payInvoice(split.invoice.bolt11, sats * 1000, split.invoice.paymentHash, allowed);
+          else {
+            await wallet.payKeysend({
+              amountMsats: sats * 1000,
+              pubkey: recipient.address,
+              tlvRecords: tlvRecords({ action: 'boost', meta: p.meta, recipient, sats, totalSats: p.totalSats, message: p.message, senderName: p.senderName, boostId, appVersion: this.#deps.appVersion, now: this.#wallNow() }),
+            }, allowed);
+          }
+          end(i, 'paid');
+        } catch (e) {
+          // Only a payment that certainly did not happen goes back into the budget.
+          if (e instanceof PaymentError && e.definite) end(i, 'unpaid', e.code === STOPPED ? NOTES.stopped : e.stage === 'not-sent' ? NOTES.notSent : NOTES[(e.code ?? 'refused') as keyof typeof NOTES] ?? NOTES.refused);
+          else end(i, 'unknown', NOTES.unknown);
+        }
+      }
+      const sum = (status: OutcomeStatus) => outcomes.filter((o) => o.status === status).reduce((a, o) => a + o.sats, 0);
+      return { paidSats: sum('paid'), unknownSats: sum('unknown'), outcomes, budgetLeftSats: 0 };
+    } finally {
+      // Anything never sent goes back. If even this can't be saved, the splits stay as written
+      // down: counted, and the ones that may have gone are shown as unresolved.
+      try { this.#budget.end(attemptId); } catch { /* see above */ }
+      this.#active.delete(attemptId);
     }
-    // Unknown splits stay counted, unresolved, until the owner says what happened.
-    this.#budget.finish(spendId, unpaid, unknown);
-    const sum = (status: OutcomeStatus) => outcomes.filter((o) => o.status === status).reduce((a, o) => a + o.sats, 0);
-    return { paidSats: sum('paid'), unknownSats: sum('unknown'), outcomes, budgetLeftSats: this.#budget.left() };
+  }
+
+  /** Boosts of an episode under way or in the last 24 hours (the Boost screen shows them first). */
+  recent(metaInput: unknown): { attempts: RecentAttempt[] } {
+    this.#checkLock();
+    return { attempts: this.#budget.recent(episodeKey(cleanMeta(metaInput)), this.#active) };
   }
 
   #sweep(): void {

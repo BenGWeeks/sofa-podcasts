@@ -53,6 +53,19 @@ export function chooseEncryption(info: Event | null): Encryption {
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/**
+ * A Nostr event's shape, checked before anything in it is read (its tags, say): the fields of
+ * the right types and sizes. Its signature is checked after (verifyEvent).
+ */
+export function isEventShape(e: unknown): e is Event {
+  if (!isObject(e)) return false;
+  if (typeof e.id !== 'string' || !HEX64.test(e.id) || typeof e.pubkey !== 'string' || !HEX64.test(e.pubkey)) return false;
+  if (typeof e.sig !== 'string' || !/^[0-9a-f]{128}$/.test(e.sig)) return false;
+  if (!Number.isSafeInteger(e.kind) || !Number.isSafeInteger(e.created_at) || typeof e.content !== 'string' || e.content.length > MAX_CONTENT) return false;
+  return Array.isArray(e.tags) && e.tags.length <= 100 && e.tags.every((t) => Array.isArray(t) && t.length <= 10 && t.every((x) => typeof x === 'string' && x.length <= 1024));
+}
 
 /**
  * A NIP-47 answer, checked strictly before it is believed: it must be for this method, and be
@@ -67,7 +80,8 @@ export function readAnswer(answer: unknown, method: NwcMethod): [PaymentError, u
   const hasResult = answer.result !== undefined && answer.result !== null;
   if (hasError === hasResult) return odd();
   if (hasError) {
-    if (!isObject(answer.error) || typeof answer.error.code !== 'string') return odd();
+    // Every field as NIP-47 has it (a code and a message, both text) before a refund is believed.
+    if (!isObject(answer.error) || typeof answer.error.code !== 'string' || typeof answer.error.message !== 'string') return odd();
     const code = answer.error.code;
     return [UNPAID_CODES.has(code) ? new PaymentError('The wallet did not pay', 'refused', code) : new PaymentError('The wallet answered with an error', 'unknown'), undefined];
   }
@@ -177,22 +191,27 @@ export class NwcWallet implements Wallet {
       socket.onerror = () => done(lost('The relay connection failed'));
       socket.onclose = () => done(lost('The relay closed the connection'));
       socket.onmessage = (ev) => {
+        // Nothing a relay sends can throw out of here: after the request went out, anything that
+        // can't be read is unknown (it may have paid); before, it is ignored.
+        try { onMessage(ev); } catch { if (requestId) done(new PaymentError('The relay sent something that could not be read', 'unknown')); }
+      };
+      const onMessage = (ev: { data: unknown }) => {
         if (typeof ev.data !== 'string' || ev.data.length > MAX_CONTENT * 2) return;
         let msg: unknown;
         try { msg = JSON.parse(ev.data); } catch { return; }
         if (!Array.isArray(msg)) return;
         const [type, sub, payload] = msg as [unknown, unknown, unknown];
         if (type === 'EVENT' && sub === 'info' && !requestId) {
-          const e = payload as Event;
-          if (e && e.kind === 13194 && e.pubkey === conn.walletPubkey && verifyEvent(e)) info = e;
+          if (isEventShape(payload) && payload.kind === 13194 && payload.pubkey === conn.walletPubkey && verifyEvent(payload)) info = payload;
         } else if (type === 'EOSE' && sub === 'info' && !requestId) {
           ask();
         } else if (type === 'OK' && sub === requestId && requestId && msg[2] === false) {
           // The relay says no, but it had the request: it can't be proved that no wallet saw it.
           done(new PaymentError('The relay would not pass the request on', 'unknown'));
         } else if (type === 'EVENT' && sub === 'answer' && requestId) {
-          const e = payload as Event;
-          if (!e || e.kind !== 23195 || e.pubkey !== conn.walletPubkey || !e.tags?.some((t) => t[0] === 'e' && t[1] === requestId) || !verifyEvent(e)) return;
+          if (!isEventShape(payload)) return done(new PaymentError('The wallet sent an answer that could not be read', 'unknown'));
+          const e = payload;
+          if (e.kind !== 23195 || e.pubkey !== conn.walletPubkey || !e.tags.some((t) => t[0] === 'e' && t[1] === requestId) || !verifyEvent(e)) return;
           let answer: unknown;
           try { answer = JSON.parse(decrypt(conn, e.content)); } catch { return done(new PaymentError('The wallet sent an answer that could not be read', 'unknown')); }
           const [error, result] = readAnswer(answer, method);

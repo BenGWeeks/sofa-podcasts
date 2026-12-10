@@ -24,7 +24,8 @@ export interface WalletStatus {
    * Splits that may or may not have been paid: counted against the budget until the owner
    * checks their wallet and says (shown when Boost opens).
    */
-  unresolved?: { id: string; name: string; address: string; sats: number }[];
+  /** Splits that may have gone, by recipient, until the owner says. */
+  unresolved?: { id: string; name: string; address: string; account: string | null; sats: number; title: string }[];
 }
 
 export interface WalletSettingsUpdate {
@@ -96,9 +97,14 @@ export interface PreparedSplit {
   account?: string;
 }
 
+/** A boost of the same episode, in the last 24 hours. */
+export interface RecentBoost { active: boolean; minutesAgo: number; totalSats: number; paidSats: number; unknownSats: number; unpaidSats: number }
+
 export interface PreparedPayment {
   /** Single-use, short-lived: the only thing that can make the prepared payment happen. */
   confirmId: string;
+  /** Boosts of this episode in the last 24 hours, shown before Send. */
+  recent?: RecentBoost[];
   totalSats: number;
   /** Exactly what Send pays: Lightning-address invoices are already fetched and checked. */
   splits: PreparedSplit[];

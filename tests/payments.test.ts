@@ -15,14 +15,14 @@ import { CONFIRM_TTL_MS, NOTES, PaymentRefused, PaymentService } from '../server
 import { memoryStateStore, sanitise, type PaymentState } from '../server/payments/state.ts';
 import { PaymentError } from '../server/payments/wallet.ts';
 import type { BoostRequest } from '../shared/payments.ts';
-import type { ValueBlock } from '../src/lib/value.ts';
+import { cleanValueBlock, VALUE_FORMAT, type ValueBlock } from '../src/lib/value.ts';
 import { TEST_NODE, sha256, signedInvoice } from './invoice-fixtures.ts';
 import { METADATA, fakeAddress, metadataFor } from './lnurl-fixtures.ts';
 
 const HOST = `02${'a'.repeat(64)}`;
 const PRODUCER = `03${'b'.repeat(64)}`;
 const value: ValueBlock = {
-  type: 'lightning', method: 'keysend',
+  type: 'lightning', method: 'keysend', format: VALUE_FORMAT,
   recipients: [
     { name: 'Host', type: 'node', address: HOST, split: 90, fee: false, customKey: '696969', customValue: 'hostwallet' },
     { name: 'Producer', type: 'node', address: PRODUCER, split: 10, fee: false },
@@ -100,6 +100,35 @@ describe('boosts need an explicit confirm', () => {
     expect(tlv.find((t) => t.type === 696969)!.value).toBe(hexUtf8('hostwallet'));
   });
 
+  it('the boostagram never carries the feed’s address or a token-bearing identifier', async () => {
+    const { service, wallet } = setup();
+    const TOKEN = 's3cr3t-subscriber-token';
+    const priv = { ...meta, feedUrl: `https://premium.example.com/feed.xml?token=${TOKEN}`, podcastGuid: '917393e3-1b1e-5cef-ace4-edaa54e1f810', episodeGuid: `https://premium.example.com/ep/1?token=${TOKEN}` };
+    await service.confirm((await service.prepareBoost(boost(500, { meta: priv }))).confirmId);
+    const all = wallet.calls.flatMap((c) => c.tlvRecords!.map((t) => Buffer.from(t.value, 'hex').toString('utf8'))).join('\n');
+    expect(all).not.toContain(TOKEN);
+    expect(all).not.toContain('premium.example.com');
+    const record = JSON.parse(Buffer.from(wallet.calls[0]!.tlvRecords!.find((t) => t.type === BOOSTAGRAM_TLV)!.value, 'hex').toString('utf8'));
+    expect(record.url).toBeUndefined();
+    expect(record.episode_guid).toBeUndefined(); // a URL-shaped guid is left out
+    expect(record.guid).toBe('917393e3-1b1e-5cef-ace4-edaa54e1f810'); // the public podcast GUID is kept
+    // A plain episode guid is kept; a podcast "guid" that isn't one is not.
+    const again = setup();
+    await again.service.confirm((await again.service.prepareBoost(boost(500, { meta: { ...meta, podcastGuid: `x?token=${TOKEN}`, episodeGuid: 'ep-1' } }))).confirmId);
+    const plain = JSON.parse(Buffer.from(again.wallet.calls[0]!.tlvRecords!.find((t) => t.type === BOOSTAGRAM_TLV)!.value, 'hex').toString('utf8'));
+    expect(plain).toMatchObject({ episode_guid: 'ep-1' });
+    expect(plain.guid).toBeUndefined();
+  });
+
+  it('a keysend recipient saved by an older version (no format) is not paid until the feed is read again', async () => {
+    const { service, wallet } = setup();
+    const { format: _, ...old } = value;
+    await expect(service.prepareBoost(boost(500, { value: old }))).rejects.toThrow(/need refreshing/);
+    expect(wallet.calls).toHaveLength(0);
+    // A Lightning address can't lose a routing record: that is fine as it was.
+    expect(cleanValueBlock({ ...old, format: 1 })?.format).toBeUndefined();
+  });
+
   it('a confirmation works once only', async () => {
     const { service, wallet } = setup();
     const { confirmId } = await service.prepareBoost(boost(100));
@@ -160,6 +189,29 @@ describe('the wallet or the switch changing stops payments', () => {
     expect(wallet.calls.map((c) => c.pubkey)).toEqual([HOST]);
     expect(result.outcomes.map((o) => [o.status, o.note])).toEqual([['paid', undefined], ['unpaid', NOTES.stopped]]);
     expect(service.status().spentSats).toBe(450);
+  });
+
+  it('lowering either limit while a boost is being paid stops the unsent rest, and gives back only that', async () => {
+    for (const lower of [{ maxPaymentSats: 50 }, { dailyBudgetSats: 100 }]) {
+      const wallet = new MockWallet();
+      const { service } = setup(undefined, { wallet, budget: 1000 });
+      const { confirmId } = await service.prepareBoost(boost(500));
+      const pending = await service.prepareBoost(boost(100, { meta: { ...meta, episodeGuid: 'ep-2' } }));
+      wallet.slow = async () => { service.updateSettings(lower); };
+      const result = await service.confirm(confirmId);
+      expect(wallet.calls).toHaveLength(1); // the host's split had gone
+      expect(result.outcomes.map((o) => o.status)).toEqual(['paid', 'unpaid']);
+      expect(result.outcomes[1]).toMatchObject({ note: NOTES.stopped });
+      expect(service.status().spentSats).toBe(450); // what was sent stays counted; the producer's 50 went back
+      await expect(service.confirm(pending.confirmId)).rejects.toThrow(PaymentRefused); // and waiting grants are withdrawn
+    }
+  });
+
+  it('raising a limit withdraws nothing', async () => {
+    const { service } = setup();
+    const { confirmId } = await service.prepareBoost(boost(100));
+    service.updateSettings({ maxPaymentSats: 200_000, dailyBudgetSats: 5000 });
+    await expect(service.confirm(confirmId)).resolves.toMatchObject({ paidSats: 100 });
   });
 
   it('switching payments off while a boost is being paid stops the rest', async () => {
@@ -267,6 +319,27 @@ describe('paid, not paid, or not known', () => {
 });
 
 describe('daily budget', () => {
+  it('a boost of the same episode: refused while one is being sent; shown on the review once it is done', async () => {
+    const wallet = new MockWallet();
+    const { service } = setup(undefined, { wallet });
+    const first = await service.prepareBoost(boost(100));
+    let release!: () => void;
+    wallet.slow = () => new Promise<void>((r) => { release = r; });
+    const sending = service.confirm(first.confirmId);
+    await vi.waitFor(() => expect(wallet.calls).toHaveLength(1));
+    // Reopened while it is being sent (Back, Home, a lost reply): no fresh Send.
+    expect(service.recent(meta).attempts).toEqual([expect.objectContaining({ active: true, totalSats: 100 })]);
+    await expect(service.prepareBoost(boost(100))).rejects.toThrow(/still being sent/);
+    wallet.slow = null;
+    release();
+    await vi.waitFor(() => expect(wallet.calls).toHaveLength(2));
+    await sending;
+    const again = await service.prepareBoost(boost(100));
+    expect(again.recent).toEqual([{ active: false, minutesAgo: 0, totalSats: 100, paidSats: 100, unknownSats: 0, unpaidSats: 0 }]);
+    // Another episode: nothing to show.
+    expect((await service.prepareBoost(boost(100, { meta: { ...meta, episodeGuid: 'other' } }))).recent).toBeUndefined();
+  });
+
   it('refuses a boost bigger than what is left today', async () => {
     const { service } = setup({ paymentsEnabled: true }, { budget: 300 });
     await expect(service.prepareBoost(boost(500))).rejects.toThrow(/budget/);
@@ -306,18 +379,18 @@ describe('daily budget', () => {
     expect(service.status().spentSats).toBe(100);
   });
 
-  it('two payments of the same size at the same moment are both counted (each has its own id)', async () => {
+  it('two payments of the same size at the same moment, for two episodes, are both counted (each has its own id)', async () => {
     const { service, store } = setup({ paymentsEnabled: true }, { budget: 1000 });
     const a = await service.prepareBoost(boost(100));
-    const b = await service.prepareBoost(boost(100));
+    const b = await service.prepareBoost(boost(100, { meta: { ...meta, episode: 'Another', episodeGuid: 'ep-2' } }));
     await Promise.all([service.confirm(a.confirmId), service.confirm(b.confirmId)]);
     expect(service.status().spentSats).toBe(200);
-    expect(new Set(store.get().spends.map((s) => s.id)).size).toBe(2);
+    expect(new Set(store.get().attempts.map((s) => s.id)).size).toBe(2);
   });
 
-  it('keeps every spend that still counts, however many', () => {
-    const spends = Array.from({ length: 12_000 }, (_, i) => ({ id: `s${i}`, sats: 1, doneAt: 5 }));
-    expect(sanitise({ spends }).spends).toHaveLength(12_000);
+  it('keeps every boost that still counts, however many', () => {
+    const attempts = Array.from({ length: 12_000 }, (_, i) => ({ id: `s${i}`, episodeKey: 'k', title: 't', startedAt: 1, doneAt: 5, splits: [{ name: 'n', address: 'a', account: null, sats: 1, ref: `r${i}`, status: 'paid', at: 5 }] }));
+    expect(sanitise({ attempts }).attempts).toHaveLength(12_000);
   });
 
   it('settings cannot set a negative or absurd budget', () => {
@@ -336,7 +409,7 @@ describe('daily budget', () => {
     service.updateSettings({ maxPaymentSats: 1000 });
     const prepared = await service.prepareBoost(boost(500));
     service.updateSettings({ maxPaymentSats: 100 });
-    await expect(service.confirm(prepared.confirmId)).rejects.toThrow(/largest payment/);
+    await expect(service.confirm(prepared.confirmId)).rejects.toThrow(PaymentRefused); // the lower limit withdrew it
     expect(wallet.calls).toHaveLength(0);
     expect(service.status().spentSats).toBe(0);
   });

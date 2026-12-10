@@ -1,6 +1,6 @@
 <script lang="ts">
   import { nip19 } from 'nostr-tools';
-  import { AUTO_STATUS, WALLET } from '../../../shared/features.ts';
+  import { AUTO_STATUS, QR_BOOSTS, WALLET } from '../../../shared/features.ts';
   import { api, payApi } from '../../lib/api.ts';
   import { app, VERSION } from '../../lib/app.svelte.ts';
   import { parseOpml } from '../../lib/feed/opml.ts';
@@ -71,7 +71,7 @@
 
   function removeWallet() {
     router.openDialog({
-      kind: 'confirm', title: 'Remove this wallet?', body: 'The TV deletes its connection to the wallet now, and payments from it stop. Boosts by QR code still work. To be sure, also delete the connection in your wallet app.', confirmLabel: 'Remove wallet', danger: true,
+      kind: 'confirm', title: 'Remove this wallet?', body: `The TV deletes its connection to the wallet now, and payments from it stop.${QR_BOOSTS ? ' Boosts by QR code still work.' : ''} To be sure, also delete the connection in your wallet app.`, confirmLabel: 'Remove wallet', danger: true,
       onConfirm: async () => {
         if (!(await app.walletCall(payApi.removeWallet))) return;
         // Removed at once; if its key could not be deleted yet, say so (the server keeps trying).
@@ -135,9 +135,11 @@
   {#if WALLET}
   <div class="group">
     <h2>Value for value <span class="pill">Lightning</span></h2>
+    {#if QR_BOOSTS}
     <div class="item">
       <div><h3>Boost by QR code</h3><p class="muted small">Boosts are paid with your phone’s wallet: scan the code on the TV and approve it there. Nothing on the TV can spend.</p></div>
     </div>
+    {/if}
     <div class="item">
       <div><h3>Wallet <span class="muted">(optional)</span></h3>
         <p class="muted small">

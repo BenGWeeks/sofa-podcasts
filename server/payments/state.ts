@@ -3,26 +3,35 @@
  * by the page: a cleared browser profile changes nothing here.
  */
 
-/** One payment against the budget. */
-export interface Spend {
-  id: string;
-  /** Paid, or being paid (sats that were certainly not paid, or are unresolved, are taken off). */
-  sats: number;
-  /** When it was finished, on the payment clock (server/payments/clock.ts); null while it is being paid. */
-  doneAt: number | null;
-}
-
 /**
- * A split that may or may not have been paid (the wallet didn't say, or the server stopped while
- * paying). It counts against the budget until the owner says what happened.
+ * Where one split of a boost is. Saved before each step, so a restart knows exactly what was
+ * sent: `planned` was never published (given back), `sending` may have gone (unresolved).
  */
-export interface Unresolved {
-  id: string;
+export type SplitStatus = 'planned' | 'sending' | 'paid' | 'unpaid' | 'unknown';
+
+export interface SplitRecord {
   name: string;
   address: string;
+  /** A shared node's account (the routing record's value), or null. */
+  account: string | null;
   sats: number;
-  /** When it happened, on the payment clock. */
-  at: number;
+  /** The invoice's payment hash, or this keysend split's own id. */
+  ref: string;
+  status: SplitStatus;
+  /** When it ended (or the owner settled it), on the payment clock (server/payments/clock.ts). */
+  at: number | null;
+}
+
+/** One boost from the wallet: every split, written down before any of it is sent. */
+export interface Attempt {
+  id: string;
+  /** Which episode, as a hash (the feed's address, which can hold a private token, is not kept). */
+  episodeKey: string;
+  title: string;
+  startedAt: number;
+  /** When the server finished with it; null while it is being paid. */
+  doneAt: number | null;
+  splits: SplitRecord[];
 }
 
 export interface PaymentState {
@@ -31,17 +40,15 @@ export interface PaymentState {
   /** null: the default (DAILY_BUDGET_SATS from .env, else 1000). */
   dailyBudgetSats: number | null;
   maxPaymentSats: number;
-  /** Every payment that still counts: being paid, or finished in the last 24 hours. */
-  spends: Spend[];
-  unresolved: Unresolved[];
+  /** Every boost that still counts or is still recent (the last 24 hours), or still unresolved. */
+  attempts: Attempt[];
 }
 
 export const DEFAULT_STATE: PaymentState = {
   paymentsEnabled: false,
   dailyBudgetSats: null,
   maxPaymentSats: 500,
-  spends: [],
-  unresolved: [],
+  attempts: [],
 };
 
 export const MAX_DAILY_BUDGET = 1_000_000;
@@ -58,6 +65,7 @@ const whole = (v: unknown, min: number, max: number): v is number => typeof v ==
 const exactKeys = (o: unknown, keys: string[]): o is Record<string, unknown> =>
   !!o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every((k) => k in o);
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
+const SPLIT_STATUSES: SplitStatus[] = ['planned', 'sending', 'paid', 'unpaid', 'unknown'];
 
 /**
  * The saved settings and ledger, exactly as this version writes them, or a LedgerError: an
@@ -66,19 +74,22 @@ const text = (v: unknown, max: number): v is string => typeof v === 'string' && 
  * no earlier ledger was ever deployed (payments were always locked off), so nothing is migrated.
  */
 export function parseState(raw: unknown): PaymentState {
-  if (!exactKeys(raw, ['paymentsEnabled', 'dailyBudgetSats', 'maxPaymentSats', 'spends', 'unresolved'])) throw new LedgerError('Unknown payment settings');
+  if (!exactKeys(raw, ['paymentsEnabled', 'dailyBudgetSats', 'maxPaymentSats', 'attempts'])) throw new LedgerError('Unknown payment settings');
   const r = raw;
   if (typeof r.paymentsEnabled !== 'boolean' || !(r.dailyBudgetSats === null || whole(r.dailyBudgetSats, 0, MAX_DAILY_BUDGET)) || !whole(r.maxPaymentSats, 1, MAX_DAILY_BUDGET)) throw new LedgerError('Unknown payment settings');
-  if (!Array.isArray(r.spends) || !Array.isArray(r.unresolved)) throw new LedgerError('Unknown payment ledger');
-  const spends = r.spends.map((x): Spend => {
-    if (!exactKeys(x, ['id', 'sats', 'doneAt']) || !text(x.id, 64) || !whole(x.sats, 0, MAX_DAILY_BUDGET) || !(x.doneAt === null || Number.isFinite(x.doneAt))) throw new LedgerError('Unknown payment ledger');
-    return { id: x.id, sats: x.sats, doneAt: x.doneAt as number | null };
+  if (!Array.isArray(r.attempts) || r.attempts.length > 200_000) throw new LedgerError('Unknown payment ledger');
+  const bad = () => new LedgerError('Unknown payment ledger');
+  const attempts = r.attempts.map((x): Attempt => {
+    if (!exactKeys(x, ['id', 'episodeKey', 'title', 'startedAt', 'doneAt', 'splits']) || !text(x.id, 64) || !text(x.episodeKey, 64) || !text(x.title, 300)) throw bad();
+    if (!Number.isFinite(x.startedAt) || !(x.doneAt === null || Number.isFinite(x.doneAt)) || !Array.isArray(x.splits) || x.splits.length > 64) throw bad();
+    const splits = x.splits.map((y): SplitRecord => {
+      if (!exactKeys(y, ['name', 'address', 'account', 'sats', 'ref', 'status', 'at']) || !text(y.name, 200) || !text(y.address, 300) || !(y.account === null || text(y.account, 256))) throw bad();
+      if (!whole(y.sats, 1, MAX_DAILY_BUDGET) || !text(y.ref, 128) || !SPLIT_STATUSES.includes(y.status as SplitStatus) || !(y.at === null || Number.isFinite(y.at))) throw bad();
+      return { name: y.name, address: y.address, account: y.account as string | null, sats: y.sats, ref: y.ref, status: y.status as SplitStatus, at: y.at as number | null };
+    });
+    return { id: x.id, episodeKey: x.episodeKey, title: x.title, startedAt: x.startedAt as number, doneAt: x.doneAt as number | null, splits };
   });
-  const unresolved = r.unresolved.map((x): Unresolved => {
-    if (!exactKeys(x, ['id', 'name', 'address', 'sats', 'at']) || !text(x.id, 64) || !text(x.name, 200) || !text(x.address, 300) || !whole(x.sats, 1, MAX_DAILY_BUDGET) || !Number.isFinite(x.at)) throw new LedgerError('Unknown payment ledger');
-    return { id: x.id, name: x.name, address: x.address, sats: x.sats, at: x.at as number };
-  });
-  return { paymentsEnabled: r.paymentsEnabled, dailyBudgetSats: r.dailyBudgetSats as number | null, maxPaymentSats: r.maxPaymentSats, spends, unresolved };
+  return { paymentsEnabled: r.paymentsEnabled, dailyBudgetSats: r.dailyBudgetSats as number | null, maxPaymentSats: r.maxPaymentSats, attempts };
 }
 
 /** Known fields only, with defaults for anything left out (in-memory stores, tests). Saved files are read with parseState. */
