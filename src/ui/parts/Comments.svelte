@@ -18,9 +18,7 @@
   // library's latest copy: a feed read since may have turned comments off.
   $effect.pre(() => {
     const latest = app.library.latest(episode);
-    // In the latest read of its feed: only then may its own thread outweigh a show-wide no.
-    const current = app.library.episodes[latest.showKey]?.some((e) => e === latest) ?? false;
-    const handle = comments.open(latest, app.library.show(latest.showKey) ?? show, { current });
+    const handle = comments.open(latest, app.library.show(latest.showKey) ?? show);
     found = handle.state;
     return handle.release;
   });

@@ -35,6 +35,8 @@ const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 export const ENABLED_KEY = 'sofa-podcasts:comments:enabled';
 export const SHOW_KEY = 'sofa-podcasts:comments:show:';
 export const LISTED_KEY = 'sofa-podcasts:comments:listed:';
+/** A read of the show's feed said socialInteract protocol="disabled" for the whole show. */
+export const PUBLISHER_OFF_KEY = 'sofa-podcasts:comments:publisherOff:';
 /** A development build's single record (never released): removed if found. */
 const OLD_KEY = 'sofa-podcasts:comments';
 
@@ -73,18 +75,26 @@ export function readRelays(configured: readonly string[]): string[] {
  * - The episode's id, only with the show's podcast:guid (a comment counts only with both:
  *   episode guids are reused, UUIDs included), and only if the guid may be said in public
  *   (publicGuid), exactly as the feed has it (a UUID also in lower case, the same id either way).
- * - The socialInteract root note, if any: its replies count with or without a show guid (then
- *   only the root is asked about).
+ * - The socialInteract root note, if any: its replies count with or without a show guid. With
+ *   no episode id to ask about, only the root is asked about; the episode's own ids are kept
+ *   for matching here only (a reply naming another episode is left out), never sent.
  */
 export function commentTarget(episode: Episode, show?: Show): CommentTarget | null {
   const showGuid = publicShowGuid(episode, show);
   const rootId = rootNoteId(episode.nostrThread);
-  if (!showGuid) return rootId ? { ids: [], showIds: [], rootId } : null;
-  const guid = publicGuid(episode, show);
-  const target: CommentTarget = { ids: [], showIds: [`podcast:guid:${showGuid.toLowerCase()}`] };
-  if (guid) target.ids = [...new Set([guid, ...(UUID.test(guid) ? [guid.toLowerCase()] : [])])].map((g) => `podcast:item:guid:${g}`);
-  if (rootId) target.rootId = rootId;
+  const target: CommentTarget = { ids: [], showIds: showGuid ? [`podcast:guid:${showGuid.toLowerCase()}`] : [] };
+  const guid = showGuid ? publicGuid(episode, show) : undefined;
+  if (guid) target.ids = itemIds(guid);
+  if (rootId) {
+    target.rootId = rootId;
+    if (!target.ids.length && episode.guid && episode.guid.length <= 2048) target.localIds = itemIds(episode.guid);
+  }
   return target.ids.length || target.rootId ? target : null;
+}
+
+/** An episode guid as NIP-73 ids: exactly as written, and a UUID also in lower case. */
+function itemIds(guid: string): string[] {
+  return [...new Set([guid, ...(UUID.test(guid) ? [guid.toLowerCase()] : [])])].map((g) => `podcast:item:guid:${g}`);
 }
 
 export interface CommentsDeps {
@@ -108,6 +118,16 @@ interface Lookup {
 
 const fixed = (status: CommentsStatus): CommentsHandle => ({ state: Object.freeze({ status, comments: [] }) as CommentsState, release: () => {} });
 
+/** When a record was written (listed or publisher-off), for the cap: 0 if unreadable. */
+function writtenAt(raw: string | null): number {
+  try {
+    const v = JSON.parse(raw ?? 'null') as { at?: unknown } | null;
+    return v && typeof v.at === 'number' ? v.at : 0;
+  } catch {
+    return 0;
+  }
+}
+
 function listedFrom(raw: string | null): { from: Directory; at: number } | null {
   try {
     const v = JSON.parse(raw ?? 'null') as { from?: unknown; at?: unknown } | null;
@@ -121,33 +141,35 @@ export class Comments {
   /** "Show comments from Nostr". On unless switched off. */
   enabled = $state(true);
   /** Shows opened from a public directory, by show key (the feed address it was opened by). */
-  listed = $state<Record<string, Directory>>({});
+  listed = $state.raw<Record<string, Directory>>({});
   /** Shows added by address that comments were turned on for, on their page. */
-  allowed = $state<Record<string, true>>({});
+  allowed = $state.raw<Record<string, true>>({});
+  /**
+   * Shows whose publisher said no for the whole show, on some read of its feed: every episode,
+   * whatever copy of it, until a later read no longer says so. No episode's own thread outweighs it.
+   */
+  publisherOff = $state.raw<Record<string, true>>({});
   #deps: CommentsDeps;
   #lookups = new Map<string, Lookup>();
   #profiles = new Map<string, Author | null>();
-  /** When each directory show was last opened: the oldest go first beyond MAX_LISTED. */
-  #listedAt = new Map<string, number>();
 
   constructor(deps: CommentsDeps) {
     this.#deps = deps;
     if (this.#read(OLD_KEY) !== null) this.#write(OLD_KEY, null);
     this.enabled = this.#storedEnabled();
-    const listed: [string, { from: Directory; at: number }][] = [];
+    this.#evict(LISTED_KEY);
+    this.#evict(PUBLISHER_OFF_KEY);
+    const listed: Record<string, Directory> = {};
     const allowed: Record<string, true> = {};
-    try {
-      const keys = Array.from({ length: deps.storage?.length ?? 0 }, (_, i) => deps.storage!.key(i)).filter((k): k is string => !!k);
-      for (const key of keys) {
-        if (key.startsWith(LISTED_KEY)) { const v = listedFrom(deps.storage!.getItem(key)); if (v) listed.push([key.slice(LISTED_KEY.length), v]); }
-        else if (key.startsWith(SHOW_KEY) && deps.storage!.getItem(key) === 'true') allowed[key.slice(SHOW_KEY.length)] = true;
-      }
-    } catch { /* storage unreadable: nothing remembered */ }
-    listed.sort((a, b) => b[1].at - a[1].at);
-    for (const [key] of listed.slice(MAX_LISTED)) this.#write(LISTED_KEY + key, null);
-    this.listed = Object.fromEntries(listed.slice(0, MAX_LISTED).map(([key, v]) => [key, v.from]));
-    for (const [key, v] of listed.slice(0, MAX_LISTED)) this.#listedAt.set(key, v.at);
+    const publisherOff: Record<string, true> = {};
+    for (const key of this.#keys()) {
+      if (key.startsWith(LISTED_KEY)) { const v = listedFrom(this.#read(key)); if (v) listed[key.slice(LISTED_KEY.length)] = v.from; }
+      else if (key.startsWith(SHOW_KEY) && this.#read(key) === 'true') allowed[key.slice(SHOW_KEY.length)] = true;
+      else if (key.startsWith(PUBLISHER_OFF_KEY)) publisherOff[key.slice(PUBLISHER_OFF_KEY.length)] = true;
+    }
+    this.listed = listed;
     this.allowed = allowed;
+    this.publisherOff = publisherOff;
     deps.watchStorage?.((key) => this.storageChanged(key));
   }
 
@@ -155,15 +177,50 @@ export class Comments {
     try { return this.#deps.storage?.getItem(key) ?? null; } catch { return null; }
   }
 
-  /** False if it could not be saved (storage full, or refused). */
+  /** False if it could not be saved: no storage, or storage full or refused. */
   #write(key: string, value: string | null): boolean {
+    const storage = this.#deps.storage;
+    if (!storage) return false;
     try {
-      if (value === null) this.#deps.storage?.removeItem(key);
-      else this.#deps.storage?.setItem(key, value);
+      if (value === null) storage.removeItem(key);
+      else storage.setItem(key, value);
       return true;
     } catch {
       return false;
     }
+  }
+
+  /** Every key in storage now ([] if there is none, or it can't be read). */
+  #keys(): string[] {
+    const storage = this.#deps.storage;
+    try {
+      return Array.from({ length: storage?.length ?? 0 }, (_, i) => storage!.key(i)).filter((k): k is string => !!k);
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Keep at most MAX_LISTED records under `prefix`, by the times stored with them (so every tab
+   * writing to the same storage keeps to the one cap): the oldest go. The show keys let go.
+   */
+  #evict(prefix: string): string[] {
+    const keys = this.#keys().filter((k) => k.startsWith(prefix));
+    if (keys.length <= MAX_LISTED) return []; // the usual case: nothing read or parsed
+    const records = keys.map((k) => [k, writtenAt(this.#read(k))] as const);
+    records.sort((a, b) => a[1] - b[1]);
+    const gone = records.slice(0, records.length - MAX_LISTED).map(([k]) => k);
+    for (const k of gone) this.#write(k, null);
+    return gone.map((k) => k.slice(prefix.length));
+  }
+
+  /** Without storage, this session's own records are capped: the first written go. */
+  #capped<T>(record: Record<string, T>, key: string, value: T): Record<string, T> {
+    const { [key]: _, ...rest } = record;
+    const next: Record<string, T> = { ...rest, [key]: value };
+    const keys = Object.keys(next);
+    for (const k of keys.slice(0, Math.max(0, keys.length - MAX_LISTED))) delete next[k];
+    return next;
   }
 
   #storedEnabled(): boolean {
@@ -179,30 +236,58 @@ export class Comments {
     for (const [key, lookup] of this.#lookups) if (lookup.state.status === 'loading' && which(lookup)) this.#drop(key, lookup);
   }
 
-  /** Off stops every lookup still running; nothing more is asked of any relay. */
-  setEnabled(on: boolean): void {
-    this.enabled = on;
-    this.#write(ENABLED_KEY, String(on));
-    if (!on) this.#stopAll();
+  /**
+   * Off stops every lookup still running; nothing more is asked of any relay. False if it could
+   * not be saved: Off still holds for this session (it fails closed), but not after a restart;
+   * On that can't be saved stays as it was.
+   */
+  setEnabled(on: boolean): boolean {
+    const saved = this.#write(ENABLED_KEY, String(on));
+    // Off holds now whatever was saved; On holds only if saved (else whatever storage says).
+    this.enabled = on && (saved || this.#storedEnabled());
+    if (!this.enabled) this.#stopAll();
+    return saved;
   }
 
-  /** The show was opened from a public directory (search, charts): its ids are public. Writes only its own key. */
+  /**
+   * The show was opened from a public directory (search, charts): its ids are public. Writes its
+   * own key, with the time; past MAX_LISTED, the longest unopened go (by the stored times).
+   */
   markListed(showKey: string, from: Directory): void {
     if (!showKey) return;
-    const at = this.#now();
-    this.#write(LISTED_KEY + showKey, JSON.stringify({ from, at }));
-    this.#listedAt.delete(showKey);
-    this.#listedAt.set(showKey, at);
-    const next = { ...this.listed, [showKey]: from };
-    // Beyond the cap, the longest unopened goes (its own key only).
-    while (this.#listedAt.size > MAX_LISTED) {
-      let oldest = '', when = Infinity;
-      for (const [key, t] of this.#listedAt) if (t < when) { oldest = key; when = t; }
-      this.#listedAt.delete(oldest);
-      delete next[oldest];
-      this.#write(LISTED_KEY + oldest, null);
+    if (!this.#write(LISTED_KEY + showKey, JSON.stringify({ from, at: this.#now() }))) {
+      this.listed = this.#capped(this.listed, showKey, from);
+      return;
     }
+    const next = { ...this.listed, [showKey]: from };
+    for (const gone of this.#evict(LISTED_KEY)) delete next[gone];
     this.listed = next;
+  }
+
+  /**
+   * A read of the show's feed: does its channel say protocol="disabled"? Remembered until a
+   * later read no longer says so. Every read of a feed comes here (Library.onRead).
+   */
+  notePublisher(showKey: string, off: boolean): void {
+    if (!showKey) return;
+    if (off) {
+      if (this.#write(PUBLISHER_OFF_KEY + showKey, JSON.stringify({ at: this.#now() }))) {
+        const next = { ...this.publisherOff, [showKey]: true as const };
+        for (const gone of this.#evict(PUBLISHER_OFF_KEY)) delete next[gone];
+        this.publisherOff = next;
+      } else {
+        this.publisherOff = this.#capped(this.publisherOff, showKey, true as const);
+      }
+      this.#stopAll((l) => l.showKey === showKey);
+    } else if (this.publisherOff[showKey] || this.#read(PUBLISHER_OFF_KEY + showKey) !== null) {
+      this.#write(PUBLISHER_OFF_KEY + showKey, null);
+      const { [showKey]: _, ...rest } = this.publisherOff;
+      this.publisherOff = rest;
+    }
+  }
+
+  #isPublisherOff(showKey: string): boolean {
+    return !!this.publisherOff[showKey] || this.#read(PUBLISHER_OFF_KEY + showKey) !== null;
   }
 
   isListed(showKey: string): boolean {
@@ -244,23 +329,31 @@ export class Comments {
         if (!allowed && !listed) this.#stopAll((l) => l.showKey === show);
       }
     }
+    if (key === null || key.startsWith(PUBLISHER_OFF_KEY)) {
+      const shows = key === null ? [...new Set([...Object.keys(this.publisherOff), ...[...this.#lookups.values()].map((l) => l.showKey)])] : [key.slice(PUBLISHER_OFF_KEY.length)];
+      for (const show of shows) {
+        const off = this.#read(PUBLISHER_OFF_KEY + show) !== null;
+        if (off === !!this.publisherOff[show]) continue;
+        const { [show]: _, ...rest } = this.publisherOff;
+        this.publisherOff = off ? { ...rest, [show]: true } : rest;
+        if (off) this.#stopAll((l) => l.showKey === show);
+      }
+    }
   }
 
   /**
    * The comments on an episode (reactive), for a screen that shows them; call `release` when it
    * no longer does. The first ask in a session looks them up; later asks share the answer.
    * Off, a show not allowed, the publisher's no, or nothing safe to ask: no request at all.
-   * Pass the library's latest copy of the episode (a feed read since may have said no), and
-   * `current` only if that copy is in the latest read of its feed.
+   * Pass the library's latest copy of the episode (a feed read since may have said no).
    */
-  open(episode: Episode, show?: Show, { current = false }: { current?: boolean } = {}): CommentsHandle {
+  open(episode: Episode, show?: Show): CommentsHandle {
     const showKey = show?.key ?? episode.showKey;
     // The reactive copies, so a screen follows changes; then storage itself decides.
     if (!this.enabled || !this.#storedEnabled()) return fixed('off');
-    // The episode's own no, or the show's (kept on the show, so it holds for any copy of an
-    // episode, even one the feed no longer lists). Only a copy from the latest read of the feed
-    // that names its own thread says otherwise: in doubt, the publisher's no wins.
-    if (episode.commentsOff || (show?.commentsOff && !(current && episode.nostrThread))) return fixed('publisher-off');
+    // The episode's own no, or the show's: on the show copy given, or from any read of its feed
+    // (remembered here, so it holds for any copy of any of its episodes). Nothing outweighs it.
+    if (episode.commentsOff || show?.commentsOff || this.#isPublisherOff(showKey) || this.#isPublisherOff(episode.showKey)) return fixed('publisher-off');
     if (!this.showAllowed(showKey) || !this.#storedAllowed(showKey)) return fixed('show-off');
     const target = commentTarget(episode, show);
     if (!target) return fixed('unavailable');

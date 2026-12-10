@@ -8,7 +8,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { nip19 } from 'nostr-tools';
 import type { Filter } from 'nostr-tools/filter';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
-import { Comments, ENABLED_KEY, FALLBACK_RELAYS, LISTED_KEY, RETRY_AFTER_MS, SHOW_KEY, commentTarget, readRelays, type CommentsStorage } from '../src/lib/comments.svelte.ts';
+import { Comments, ENABLED_KEY, FALLBACK_RELAYS, LISTED_KEY, PUBLISHER_OFF_KEY, RETRY_AFTER_MS, SHOW_KEY, commentTarget, readRelays, type CommentsStorage } from '../src/lib/comments.svelte.ts';
+import { memoryKV } from '../src/lib/kv.ts';
+import { Library } from '../src/lib/library/library.svelte.ts';
 import { parseFeed } from '../src/lib/feed/parse.ts';
 import type { KV } from '../src/lib/kv.ts';
 import {
@@ -49,11 +51,12 @@ const ROOT = 'b'.repeat(64);
 /** localStorage, in memory: two stores sharing one are two tabs. */
 class MemoryStorage implements CommentsStorage {
   map = new Map<string, string>();
+  #keys: string[] | null = null;
   get length() { return this.map.size; }
-  key(i: number) { return [...this.map.keys()][i] ?? null; }
+  key(i: number) { return (this.#keys ??= [...this.map.keys()])[i] ?? null; }
   getItem(k: string) { return this.map.get(k) ?? null; }
-  setItem(k: string, v: string) { this.map.set(k, String(v)); }
-  removeItem(k: string) { this.map.delete(k); }
+  setItem(k: string, v: string) { this.map.set(k, String(v)); this.#keys = null; }
+  removeItem(k: string) { this.map.delete(k); this.#keys = null; }
 }
 /** A kind 1 note about this episode of this show (both ids, as podcast apps post them). */
 const about = [['i', ITEM], ['i', FEED]];
@@ -219,7 +222,8 @@ describe('building the target from an episode', () => {
   it('without a show guid, a socialInteract root is still asked about, and only it', () => {
     const noGuid = { ...SHOW, podcastGuid: undefined } as Show;
     const target = commentTarget(ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }), noGuid)!;
-    expect(target).toEqual({ ids: [], showIds: [], rootId: ROOT });
+    // The episode's own ids are kept for matching only: they are in no filter.
+    expect(target).toEqual({ ids: [], showIds: [], rootId: ROOT, localIds: [ITEM] });
     expect(commentFilters(target)).toEqual([
       { kinds: [1], '#e': [ROOT], limit: MAX_COMMENTS },
       { kinds: [1111], '#E': [ROOT], limit: MAX_COMMENTS },
@@ -229,6 +233,18 @@ describe('building the target from an episode', () => {
     expect(isCommentOn(sign(alice, 1111, [['E', ROOT], ['K', '1'], ['e', ROOT], ['k', '1']], 'Reply'), target, NOW)).toBe(true);
     expect(isCommentOn(sign(alice, 1, about, 'Not a reply'), target, NOW)).toBe(false);
     expect(isCommentOn(sign(alice, 1, [['e', ROOT, '', 'mention']], 'Mention'), target, NOW)).toBe(false);
+    // A root reply that also names this episode counts; one naming another episode does not.
+    const reply = [['E', ROOT], ['K', '1'], ['e', ROOT], ['k', '1']];
+    const other = 'podcast:item:guid:another-episode';
+    expect(isCommentOn(sign(alice, 1111, [...reply, ['i', ITEM], ['k', 'podcast:item:guid']], 'Same episode'), target, NOW)).toBe(true);
+    expect(isCommentOn(sign(alice, 1111, [...reply, ['i', other]], 'Other episode'), target, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 1111, [['E', ROOT], ['K', '1'], ['I', other], ['e', ROOT], ['k', '1']], 'Other root'), target, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 1, [['e', ROOT, '', 'root'], ['i', other]], 'Other episode'), target, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 1, [['e', ROOT, '', 'root'], ['i', ITEM]], 'Same episode'), target, NOW)).toBe(true);
+    // No episode id known at all: the root check alone decides.
+    const bare = commentTarget({ ...ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }), guid: '' }, noGuid)!;
+    expect(bare.localIds).toBeUndefined();
+    expect(isCommentOn(sign(alice, 1111, [...reply, ['i', other]], 'Any'), bare, NOW)).toBe(true);
   });
 
   it('asks nothing about a guid that may not be said in public', () => {
@@ -528,6 +544,24 @@ describe('fetching', () => {
     expect(profiles.has(getPublicKey(alice))).toBe(false);
   });
 
+  it('a profile from an unfinished profile answer is used this once, not kept for the session', async () => {
+    const reader = new FakeReader([sign(alice, 1, about, 'Hi'), sign(alice, 0, [], JSON.stringify({ name: 'Old Alice' }), NOW - 1000)]);
+    const query = reader.query.bind(reader);
+    let finished = false;
+    reader.query = async (relays, filters, options) => ({ ...(await query(relays, filters, options)), complete: finished || !filters.some((f) => f.kinds?.includes(0)) });
+    const profiles = new Map();
+    const first = await fetchList(target, { relays: ['wss://relay.example.com'], reader, profiles, now: NOW });
+    expect(first[0]!.author.name).toBe('Old Alice');
+    expect(profiles.has(getPublicKey(alice))).toBe(false);
+    // Asked again next time, and kept once a relay finishes.
+    reader.events = [sign(alice, 1, about, 'Hi'), sign(alice, 0, [], JSON.stringify({ name: 'New Alice' }), NOW - 10)];
+    finished = true;
+    const second = await fetchList(target, { relays: ['wss://relay.example.com'], reader, profiles, now: NOW });
+    expect(reader.asked.filter((a) => a.filters.some((f) => f.kinds?.includes(0)))).toHaveLength(2);
+    expect(second[0]!.author.name).toBe('New Alice');
+    expect(profiles.get(getPublicKey(alice))).toMatchObject({ name: 'New Alice' });
+  });
+
   it('aborted after the comments came: the profiles are never asked for', async () => {
     const reader = new HeldReader(), stop = new AbortController();
     const answer = fetchComments(target, { relays: ['wss://relay.example.com'], reader, now: NOW, signal: stop.signal });
@@ -822,18 +856,100 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     expect([...storage.map.keys()].filter((k) => k.startsWith(LISTED_KEY))).toHaveLength(2000);
   });
 
-  it('the show’s no holds for any copy, unless one from the latest feed read names its own thread', async () => {
+  it('the show’s no is remembered from any read, holds for every copy, and no thread outweighs it', async () => {
     const reader = new FakeReader();
     const c = store(reader);
-    const off = { ...SHOW, commentsOff: true } as Show;
     const threaded = ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` });
-    expect(c.open(ep(), off).state.status).toBe('publisher-off');
-    expect(c.open(ep(), off, { current: true }).state.status).toBe('publisher-off');
-    // A stale or kept copy with a thread: in doubt, the publisher's no wins.
-    expect(c.open(threaded, off).state.status).toBe('publisher-off');
+    // On the show copy given.
+    expect(c.open(threaded, { ...SHOW, commentsOff: true } as Show).state.status).toBe('publisher-off');
+    // From a read of the feed: for any copy, with any show copy (an old one without the flag too).
+    c.notePublisher(SHOW.key, true);
+    expect(storage.getItem(PUBLISHER_OFF_KEY + SHOW.key)).not.toBeNull();
+    expect(c.open(threaded, SHOW).state.status).toBe('publisher-off');
+    expect(c.open(ep(), undefined).state.status).toBe('publisher-off');
+    expect(store(reader).open(threaded, SHOW).state.status).toBe('publisher-off'); // after a restart
     await settle();
     expect(reader.asked).toHaveLength(0);
-    expect(c.open(threaded, off, { current: true }).state.status).toBe('loading');
+    // Item-level "disabled" still turns off just that one.
+    c.notePublisher(SHOW.key, false);
+    expect(storage.getItem(PUBLISHER_OFF_KEY + SHOW.key)).toBeNull();
+    expect(c.open(ep(GUID, { commentsOff: true }), SHOW).state.status).toBe('publisher-off');
+    expect(c.open(threaded, SHOW).state.status).toBe('loading');
+  });
+
+  it('the show’s no, said on a read, stops a lookup running now, and another tab’s too', async () => {
+    const reader = new HeldReader();
+    const shared = new MemoryStorage();
+    const a = store(reader, undefined, undefined, shared), b = store(reader, undefined, undefined, shared);
+    a.open(ep(), SHOW);
+    b.open(ep(), SHOW);
+    expect(reader.calls).toHaveLength(2);
+    a.notePublisher(SHOW.key, true);
+    expect(reader.calls[0]!.signal!.aborted).toBe(true);
+    b.storageChanged(PUBLISHER_OFF_KEY + SHOW.key);
+    expect(reader.calls[1]!.signal!.aborted).toBe(true);
+    expect(b.publisherOff[SHOW.key]).toBe(true);
+  });
+
+  it('no storage at all: nothing claims to be saved', async () => {
+    const reader = new FakeReader([sign(alice, 1, about, 'Hi')]);
+    const c = new Comments({ storage: null, relays: () => ['wss://relay.example.com'], reader });
+    const typed = { ...SHOW, key: 'https://typed.example.com/feed', feedUrl: 'https://typed.example.com/feed' } as Show;
+    expect(c.setShowAllowed(typed.key, true)).toBe(false);
+    expect(c.showAllowed(typed.key)).toBe(false);
+    expect(c.open(ep(GUID, {}, typed), typed).state.status).toBe('show-off');
+    expect(c.setEnabled(false)).toBe(false);
+    expect(c.enabled).toBe(false); // off holds for now
+    expect(c.open(ep(), SHOW).state.status).toBe('off');
+    expect(c.setEnabled(true)).toBe(false);
+    // Listed and the publisher's no still hold for the session, capped.
+    c.markListed(SHOW.key, 'itunes');
+    expect(c.isListed(SHOW.key)).toBe(true);
+    c.notePublisher(SHOW.key, true);
+    expect(c.open(ep(), SHOW).state.status).toBe('publisher-off');
+    await settle();
+    expect(reader.asked).toHaveLength(0);
+  });
+
+  it('a global Off that can’t be saved: stops now, and says it won’t last', async () => {
+    class NoEnabled extends MemoryStorage {
+      override setItem(k: string, v: string) { if (k === ENABLED_KEY) throw new DOMException('full', 'QuotaExceededError'); super.setItem(k, v); }
+    }
+    const reader = new HeldReader();
+    const shared = new NoEnabled();
+    const c = store(reader, undefined, undefined, shared);
+    c.open(ep(), SHOW);
+    expect(c.setEnabled(false)).toBe(false);
+    expect(reader.calls[0]!.signal!.aborted).toBe(true);
+    expect(c.open(ep(), SHOW).state.status).toBe('off');
+    expect(store(reader, undefined, undefined, shared).enabled).toBe(true); // as the message says
+  });
+
+  it('two tabs opening 2,001 directory shows between them keep to 2,000 together', () => {
+    let now = NOW * 1000;
+    const shared = new MemoryStorage();
+    const tabs: Comments[] = [];
+    const tab = (): Comments => {
+      let me: Comments | undefined;
+      const tell = (k: string) => { for (const t of tabs) if (t !== me) t.storageChanged(k); };
+      const storage: CommentsStorage = {
+        get length() { return shared.length; },
+        key: (i) => shared.key(i),
+        getItem: (k) => shared.getItem(k),
+        setItem: (k, v) => { shared.setItem(k, v); tell(k); },
+        removeItem: (k) => { shared.removeItem(k); tell(k); },
+      };
+      me = new Comments({ storage, relays: () => [], reader: new FakeReader(), now: () => now });
+      tabs.push(me);
+      return me;
+    };
+    const a = tab(), b = tab();
+    for (let i = 0; i < 2001; i++) { now += 1; (i % 2 ? b : a).markListed(`https://shows.example.com/${i}`, 'podcastindex'); }
+    expect([...shared.map.keys()].filter((k) => k.startsWith(LISTED_KEY))).toHaveLength(2000);
+    expect(Object.keys(a.listed)).toHaveLength(2000);
+    expect(Object.keys(b.listed)).toHaveLength(2000);
+    expect(a.isListed('https://shows.example.com/0') || b.isListed('https://shows.example.com/0')).toBe(false);
+    expect(a.isListed('https://shows.example.com/2000') && b.isListed('https://shows.example.com/1999')).toBe(true);
   });
 
   it('a show without a guid: replies to its socialInteract root are still found', async () => {
@@ -852,6 +968,64 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     const again = new Comments({ storage, relays: () => [], reader: new FakeReader() });
     expect(again.isListed(SHOW.key)).toBe(true);
     expect(again.isListed('https://typed.example.com/feed')).toBe(false);
+  });
+});
+
+describe('the publisher’s no, through the library (browsed shows)', () => {
+  const FEED_URL = 'https://browse.example.com/feed.xml';
+  const xml = (off: boolean) => `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Browsed</title>
+    <podcast:guid>${SHOW_GUID}</podcast:guid>${off ? '<podcast:socialInteract protocol="disabled" />' : ''}
+    <item><title>One</title><guid>${GUID}</guid><enclosure url="https://browse.example.com/1.mp3" type="audio/mpeg" length="1"/>
+    <podcast:socialInteract protocol="nostr" uri="nostr:${nip19.noteEncode(ROOT)}" /></item></channel></rss>`;
+  const other = (url: string) => `<?xml version="1.0"?><rss version="2.0"><channel><title>${url}</title><item><title>E</title><guid>${url}-1</guid><enclosure url="${url}.mp3" type="audio/mpeg" length="1"/></item></channel></rss>`;
+  const setUp = (off: () => boolean) => {
+    const library = new Library(memoryKV(), async (url) => parseFeed(url === FEED_URL ? xml(off()) : other(url), url));
+    const c = new Comments({ storage: new MemoryStorage(), relays: () => ['wss://relay.example.com'], reader: socketReader() });
+    library.onRead = (parsed) => c.notePublisher(parsed.show.key, parsed.show.commentsOff === true);
+    c.markListed(FEED_URL, 'podcastindex');
+    return { library, c };
+  };
+
+  it('the app tells the comments store of every read of a feed', async () => {
+    const { app } = await import('../src/lib/app.svelte.ts');
+    const real = await vi.importActual<typeof import('../src/ui/comments.ts')>('../src/ui/comments.ts');
+    try {
+      app.library.onRead!(parseFeed(xml(true), FEED_URL));
+      expect(real.comments.publisherOff[FEED_URL]).toBe(true);
+      app.library.onRead!(parseFeed(xml(false), FEED_URL));
+      expect(real.comments.publisherOff[FEED_URL]).toBeUndefined();
+    } finally {
+      globalThis.localStorage?.removeItem(PUBLISHER_OFF_KEY + FEED_URL);
+    }
+  });
+
+  it('a browsed show whose channel says no, with an item thread: no socket at all', async () => {
+    const { library, c } = setUp(() => true);
+    const parsed = await library.openShow(FEED_URL);
+    const episode = parsed.episodes[0]!;
+    expect(library.isSubscribed(FEED_URL)).toBe(false);
+    expect(episode.nostrThread).toBeTruthy();
+    expect(c.open(library.latest(episode), library.show(episode.showKey)).state.status).toBe('publisher-off');
+    expect(c.open(episode, undefined).state.status).toBe('publisher-off');
+    await settle();
+    expect(FakeSocket.all).toHaveLength(0);
+  });
+
+  it('a browsed episode kept after its show left the browse cache: the later no still holds', async () => {
+    let off = false;
+    const { library, c } = setUp(() => off);
+    const first = await library.openShow(FEED_URL);
+    const episode = first.episodes[0]!;
+    library.updateProgress(episode, 60, 600); // part-heard: kept, with the show as it was then
+    off = true;
+    await library.openShow(FEED_URL); // the publisher has said no since
+    for (let i = 0; i < 6; i++) await library.openShow(`https://other.example.com/${i}`);
+    expect(library.episodes[FEED_URL]).toBeUndefined(); // gone from the browse cache
+    const kept = library.latest(episode), show = library.show(episode.showKey);
+    expect(show?.commentsOff).toBeUndefined(); // the kept show copy predates the no
+    expect(c.open(kept, show).state.status).toBe('publisher-off');
+    await settle();
+    expect(FakeSocket.all).toHaveLength(0);
   });
 });
 
@@ -943,6 +1117,22 @@ describe('on screen', () => {
     confirm.mockRestore();
   });
 
+  it('Settings: an Off that can’t be saved says comments will be back after a restart', async () => {
+    class NoEnabled extends MemoryStorage {
+      override setItem(k: string, v: string) { if (k === ENABLED_KEY) throw new DOMException('full', 'QuotaExceededError'); super.setItem(k, v); }
+    }
+    current.store = new Comments({ storage: new NoEnabled(), relays: () => ['wss://relay.example.com'], reader: new FakeReader() });
+    const { app } = await import('../src/lib/app.svelte.ts');
+    const Settings = (await import('../src/ui/screens/Settings.svelte')).default;
+    component = mount(Settings, { target: document.body });
+    flushSync();
+    const button = document.querySelector<HTMLButtonElement>('[data-key="n-comments"]')!;
+    button.click();
+    flushSync();
+    expect(button.textContent).toBe('Off');
+    expect(app.toasts.at(-1)).toMatchObject({ text: 'Couldn’t save that setting; comments will be back on after a restart', tone: 'error' });
+  });
+
   it('switched off: shows nothing and asks nothing', async () => {
     const reader = new FakeReader([sign(alice, 1, about, 'Hi')]);
     await render(reader, { enabled: false });
@@ -1024,7 +1214,7 @@ describe('on screen', () => {
     app.library.episodes = {};
   });
 
-  it('Now Playing: a kept copy with its own thread never outweighs the show’s no; the latest feed’s copy does', async () => {
+  it('Now Playing: no copy’s own thread outweighs the show’s no, until a read no longer says it', async () => {
     const reader = new HeldReader();
     useStore(reader);
     const { app } = await import('../src/lib/app.svelte.ts');
@@ -1041,8 +1231,15 @@ describe('on screen', () => {
     await settle(1);
     expect(reader.calls).toHaveLength(0);
     expect(document.querySelector('[data-key="np-comments"]')).toBeNull();
-    // The latest read lists it, with its own thread: that copy is the publisher's word.
+    // A read lists it with its own thread, but the channel still says no: still nothing.
+    (current.store as Comments).notePublisher(SHOW.key, true);
     app.library.episodes = { [SHOW.key]: [threaded] };
+    flushSync();
+    await settle(1);
+    expect(reader.calls).toHaveLength(0);
+    // A later read no longer says no.
+    (current.store as Comments).notePublisher(SHOW.key, false);
+    app.library.shows = { [SHOW.key]: SHOW };
     flushSync();
     await settle(1);
     expect(reader.calls).toHaveLength(1);

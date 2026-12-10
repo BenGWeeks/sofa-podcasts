@@ -10,3 +10,7 @@ export const comments = new Comments({
   // Another tab switched something off: stop here too, at once.
   watchStorage: (changed) => globalThis.addEventListener?.('storage', (e) => changed((e as StorageEvent).key)),
 });
+
+// Every read of a feed says whether its publisher wants comments for the whole show: remembered,
+// so it holds for every copy of its episodes (a kept one too) until a later read says otherwise.
+app.library.onRead = (parsed) => comments.notePublisher(parsed.show.key, parsed.show.commentsOff === true);

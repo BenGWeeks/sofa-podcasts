@@ -56,6 +56,11 @@ export interface CommentTarget {
   showIds: string[];
   /** Hex id of the publisher's root note (podcast:socialInteract): its replies count too. */
   rootId?: string;
+  /**
+   * For a root-only target (no ids to ask about): the episode's own item ids, used only to
+   * tell a reply about this episode from one about another. Never sent to a relay.
+   */
+  localIds?: string[];
 }
 
 export interface Author {
@@ -276,7 +281,11 @@ export function matchesTarget(event: Event, target: CommentTarget, nowSeconds = 
   const shows = external.filter((v) => v.toLowerCase().startsWith(SHOW)).map((v) => v.toLowerCase());
   // With no show id (a root-only target) a show named can't be told apart: only root replies count.
   if (ours.size && shows.some((v) => !ours.has(v))) return false;
-  if (event.kind === 1111 && external.some((v) => v.startsWith(ITEM) && !ids.has(v))) return false;
+  // Another episode named rules it out: kind 1111 always; any reply, for a root-only target. With
+  // no ids at all, the root check alone decides.
+  const known = ids.size ? ids : new Set(target.localIds ?? []);
+  const checked = event.kind === 1111 || !ids.size;
+  if (checked && known.size && external.some((v) => v.startsWith(ITEM) && !known.has(v))) return false;
   const episode = (event.kind === 1111 ? roots : parents).some((v) => ids.has(v));
   if (episode && ours.size > 0 && shows.length > 0) return true;
   return !!target.rootId && repliesTo(event, target.rootId);
@@ -476,8 +485,11 @@ async function addAuthors(comments: Comment[], { relays, reader, profiles, maxWa
       throwIfAborted(signal);
       for (const e of candidates.slice(i, i + BATCH)) if (!newest.has(e.pubkey) && signedEvent(e)) newest.set(e.pubkey, e);
     }
-    // Not found is remembered only if a relay finished; otherwise they are asked again next time.
-    for (const pubkey of wanted) if (answered || newest.has(pubkey)) profiles.set(pubkey, newest.has(pubkey) ? parseProfile(newest.get(pubkey)!) : null);
+    // Kept for the session only from a finished answer: a partial one may lack a newer profile,
+    // so its names are used this time and asked for again next time.
+    const found = new Map(wanted.map((pubkey) => [pubkey, newest.has(pubkey) ? parseProfile(newest.get(pubkey)!) : null]));
+    if (answered) for (const [pubkey, profile] of found) profiles.set(pubkey, profile);
+    else for (const c of comments) { const known = found.get(c.pubkey); if (known) c.author = { name: known.name || c.author.name, picture: known.picture }; }
   }
   for (const c of comments) {
     const known = profiles.get(c.pubkey);

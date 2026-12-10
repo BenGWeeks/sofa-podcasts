@@ -222,7 +222,7 @@
     {/if}
     <div class="item">
       <div><h3>Show comments from Nostr</h3><p class="muted small">Comments and boosts people posted about an episode, in its details. Read only: nothing is posted, and the relays are asked about the episode only, never about you. Shows added by address are off until turned on on their page.</p></div>
-      <button class="btn" class:on={comments.enabled} data-focusable data-key="n-comments" aria-pressed={comments.enabled} onclick={() => comments.setEnabled(!comments.enabled)}>{comments.enabled ? 'On' : 'Off'}</button>
+      <button class="btn" class:on={comments.enabled} data-focusable data-key="n-comments" aria-pressed={comments.enabled} onclick={() => { const on = !comments.enabled; if (!comments.setEnabled(on)) app.toast(on ? 'Couldn’t save that setting' : 'Couldn’t save that setting; comments will be back on after a restart', 'error'); }}>{comments.enabled ? 'On' : 'Off'}</button>
     </div>
   </div>
 
