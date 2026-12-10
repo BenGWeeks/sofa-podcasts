@@ -8,6 +8,8 @@ import { parseFeed } from '../src/lib/feed/parse.ts';
 import { paymentDetails, readPaymentFeed } from '../src/lib/feed/payment-details.ts';
 import { NS } from '../src/lib/feed/xml.ts';
 
+const REC = (p: string, who: string) => `<${p}:valueRecipient name="${who}" type="lnaddress" address="${who.toLowerCase()}@pay.example.com" split="50"/>`;
+
 const FEED_URL = 'https://feeds.example.com/show.xml';
 const AUDIO = 'https://media.example.com/1.mp3';
 const GUID = '917393e3-1b1e-5cef-ace4-edaa54e1f810';
@@ -54,16 +56,35 @@ describe('the podcast namespace', () => {
     expect(strictAddresses(feed(LEGACY_PODCAST_NS, 'podcast', own))).toEqual(['guest@pay.example.com']);
   });
 
-  it('the show page and Boost agree on every declaration (under a prefix other than podcast:)', () => {
-    // Another prefix, so the library's fallback for feeds that use `podcast:` without declaring it
-    // can't stand in for the namespace check.
-    const declarations = [PODCAST_NS, LEGACY_PODCAST_NS, LOWER_LEGACY, `${PODCAST_NS}/`, PODCAST_NS.toUpperCase(), LEGACY_PODCAST_NS.replace('main', 'master'), 'https://example.com/ns'];
-    for (const uri of declarations) {
-      const xml = feed(uri, 'pc');
-      const page = !!lenient(xml).value;
-      const boost = strict(xml);
-      expect(page, uri).toBe(isPodcastNamespace(uri));
-      expect(boost.found && !!boost.value, uri).toBe(page);
+  it('the show page and Boost agree on every declaration, under podcast: or any other prefix', () => {
+    // `podcast:` too: the library's fallback for a literal `podcast:` prefix (bound to anything)
+    // must not count a value block Boost wouldn't pay.
+    const declarations = [PODCAST_NS, LEGACY_PODCAST_NS, LOWER_LEGACY, `${PODCAST_NS}/`, PODCAST_NS.toUpperCase(), LEGACY_PODCAST_NS.toUpperCase(), LEGACY_PODCAST_NS.replace('main', 'master'), 'https://example.com/ns'];
+    for (const prefix of ['podcast', 'pc']) {
+      for (const uri of declarations) {
+        const xml = feed(uri, prefix);
+        const page = lenient(xml).value?.recipients.map((r) => r.address);
+        const boost = strictAddresses(xml);
+        expect(page, `${prefix} ${uri}`).toEqual(isPodcastNamespace(uri) ? ['host@pay.example.com'] : undefined);
+        expect(boost, `${prefix} ${uri}`).toEqual(page);
+      }
+    }
+  });
+
+  it('a recipient whose literal podcast: prefix is bound to another namespace counts on neither side', () => {
+    const xml = `<?xml version="1.0"?><rss version="2.0" xmlns:old="${LEGACY_PODCAST_NS}"><channel><title>Mixed</title>
+<old:value type="lightning" method="keysend">${REC('old', 'Real')}<podcast:valueRecipient xmlns:podcast="https://example.com/other" name="Stray" type="lnaddress" address="stray@pay.example.com" split="50"/></old:value>
+<item><title>One</title><guid>ep-1</guid><enclosure url="${AUDIO}" type="audio/mpeg" length="1"/></item></channel></rss>`;
+    expect(lenient(xml).value?.recipients.map((r) => r.address)).toEqual(['real@pay.example.com']);
+    expect(strictAddresses(xml)).toEqual(['real@pay.example.com']);
+  });
+
+  it('a publisher’s no to comments is still read leniently: another prefix, the namespace in other case', () => {
+    // Not payment details: read as the library always has, so a refresh can't drop the opt-out.
+    for (const uri of [PODCAST_NS.toUpperCase(), LEGACY_PODCAST_NS.toUpperCase(), PODCAST_NS, LEGACY_PODCAST_NS]) {
+      const xml = `<?xml version="1.0"?><rss version="2.0" xmlns:pc="${uri}"><channel><title>Quiet</title><pc:socialInteract protocol="disabled"/>
+<item><title>One</title><guid>ep-1</guid><enclosure url="${AUDIO}" type="audio/mpeg" length="1"/></item></channel></rss>`;
+      expect(lenient(xml).commentsOff, uri).toBe(true);
     }
   });
 

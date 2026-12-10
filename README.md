@@ -172,7 +172,8 @@ there is no budget for this: every payment is approved on the phone.
     `https://podcastindex.org/namespace/1.0`, or the GitHub address the spec gave first
     (`https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md`, which older
     feeds such as Podcasting 2.0's own still declare): whatever the prefix, case counts, and the
-    same list the show page reads with (`src/lib/feed/namespace.ts`). And only as
+    same list, read the same exact way by the show page's "Value for value" (`src/lib/feed/namespace.ts`).
+    And only as
     direct children: of the channel for the show, of the item for the episode. The item's `guid`
     and `enclosure` must be direct children in no namespace. Anything else is ignored. An item
     with two guids or two enclosures, or more than one value block on the item or on the

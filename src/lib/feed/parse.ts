@@ -4,6 +4,7 @@
  */
 import type { Episode, Show, TranscriptLink } from '../types.ts';
 import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../value.ts';
+import { namedPodcast } from './strict.ts';
 import { attr, child, children, parseXml, plainText, safeUrl, text } from './xml.ts';
 
 export class FeedError extends Error {}
@@ -69,7 +70,9 @@ export function parseDuration(value: string): number {
 
 function parseValue(el: Element | undefined): ValueBlock | undefined {
   if (!el) return undefined;
-  const recipients = children(el, 'podcast', 'valueRecipient').map((r) => ({
+  // Payment details are read by their exact names (namespace and local name, direct children), as
+  // Boost reads them (strict.ts), so the show page never counts a recipient Boost wouldn't pay.
+  const recipients = namedPodcast(el, 'valueRecipient').map((r) => ({
     name: attr(r, 'name'),
     type: attr(r, 'type').toLowerCase(),
     address: attr(r, 'address'),
@@ -90,7 +93,7 @@ function parseValue(el: Element | undefined): ValueBlock | undefined {
  * never nothing, since "no episode block" would pay the show's recipients instead.
  */
 export function lightningValue(el: Element, own = false): ValueBlock | undefined {
-  const blocks = children(el, 'podcast', 'value');
+  const blocks = namedPodcast(el, 'value');
   for (const v of blocks) {
     const block = parseValue(v);
     if (block) return block;

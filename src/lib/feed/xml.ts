@@ -1,8 +1,12 @@
 /** Small helpers for reading feeds whatever prefix or namespace URI they use. */
-import { isPodcastNamespace, PODCAST_NAMESPACES } from './namespace.ts';
+import { PODCAST_NAMESPACES } from './namespace.ts';
 
 export const NS = {
-  /** The one list Boost's strict reader uses too (namespace.ts), compared exactly. */
+  /**
+   * The one list Boost's strict reader uses too (namespace.ts). Here, for everything but payment
+   * details, compared leniently like the others (case aside); payment details are read exactly
+   * (parse.ts, with strict.ts's namedPodcast), as Boost reads them.
+   */
   podcast: PODCAST_NAMESPACES,
   itunes: ['http://www.itunes.com/dtds/podcast-1.0.dtd', 'https://www.itunes.com/dtds/podcast-1.0.dtd'],
   content: ['http://purl.org/rss/1.0/modules/content/'],
@@ -16,7 +20,7 @@ export function isNamed(el: Element, prefix: Prefix, name: string): boolean {
   const local = (el.localName || '').toLowerCase();
   const nodeName = el.nodeName.toLowerCase();
   if (!prefix) return !el.namespaceURI || el.namespaceURI === 'http://www.w3.org/1999/xhtml' ? nodeName === name.toLowerCase() : false;
-  if (local === name.toLowerCase() && el.namespaceURI && (prefix === 'podcast' ? isPodcastNamespace(el.namespaceURI) : NS[prefix].some((ns) => ns.toLowerCase() === el.namespaceURI!.toLowerCase()))) return true;
+  if (local === name.toLowerCase() && el.namespaceURI && NS[prefix].some((ns) => ns.toLowerCase() === el.namespaceURI!.toLowerCase())) return true;
   // Feeds that use the prefix without declaring it (parsed leniently).
   return nodeName === `${prefix}:${name}`.toLowerCase();
 }
