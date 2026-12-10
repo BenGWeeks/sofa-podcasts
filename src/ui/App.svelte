@@ -20,6 +20,7 @@
   import ConfirmDialog from './dialogs/ConfirmDialog.svelte';
   import EpisodeDialog from './dialogs/EpisodeDialog.svelte';
   import KeyboardDialog from './dialogs/KeyboardDialog.svelte';
+  import ListenDialog from './dialogs/ListenDialog.svelte';
   import PairDialog from './dialogs/PairDialog.svelte';
   import ShareDialog from './dialogs/ShareDialog.svelte';
 
@@ -31,7 +32,7 @@
   ];
 
   const atRoot = (tab: Tab) => router.stack.length === 1 && router.tab === tab;
-  /** From the menu: the focus stays on the menu, except for Search, which is there to be typed into. */
+  /** From the menu: the focus stays on the menu, except for Search, which is there to be typed or spoken into. */
   function choose(tab: Tab) {
     if (tab === 'search' && !atRoot('search')) router.openTab({ name: 'search' });
     else router.tabTo({ name: tab });
@@ -179,6 +180,7 @@
   {#if dialog.kind === 'confirm'}<ConfirmDialog {dialog} />
   {:else if dialog.kind === 'keyboard'}<KeyboardDialog {dialog} />
   {:else if PAYMENTS && dialog.kind === 'boost'}<BoostDialog {dialog} />
+  {:else if dialog.kind === 'listen'}<ListenDialog {dialog} />
   {:else if dialog.kind === 'share'}<ShareDialog {dialog} />
   {:else if dialog.kind === 'pair'}<PairDialog />
   {:else if dialog.kind === 'episode'}<EpisodeDialog {dialog} />

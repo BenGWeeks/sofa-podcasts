@@ -31,7 +31,14 @@ export const CHARTS = [
 ] as const;
 export type ChartId = typeof CHARTS[number]['id'];
 
+/** `cancelled`: stopped by the viewer, so there is nothing to say (its message is empty). */
+export type DictationError = 'locked' | 'busy' | 'invalid' | 'rate_limited' | 'failed' | 'unavailable' | 'cancelled';
+/** POST /api/dictate: what the viewer said, or a short message to show. */
+export type DictationReply = { ok: true; text: string } | { ok: false; error: DictationError; message: string };
+
 export interface ServerConfig {
+  /** Sofa's control socket is there: voice search can be offered. */
+  dictation: boolean;
   discovery: 'podcastindex' | 'itunes';
   nostrRelays: string[];
   /** NWC_URL is set in .env: the page may ask for it (GET /api/wallet/env). */

@@ -16,6 +16,8 @@ export type Dialog =
   | { kind: 'boost'; episode: Episode; show?: Show }
   | { kind: 'share'; episode: Episode; show?: Show }
   | { kind: 'pair' }
+  /** Sofa is listening for a search: Back (or Cancel) stops it. */
+  | { kind: 'listen'; onText: (text: string) => void }
   | { kind: 'episode'; episode: Episode; show?: Show };
 
 interface OpenDialog {

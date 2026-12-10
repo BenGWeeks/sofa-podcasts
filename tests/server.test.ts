@@ -19,7 +19,7 @@ function fakeRes() {
   return { res, out };
 }
 
-const env: Env = { port: 5177, country: 'gb', nwcMock: false, dailyBudgetSats: 1000, nostrRelays: ['wss://relay.example.com'], dataDir: '/nonexistent', nwcUrl: 'nostr+walletconnect://abc?secret=def' };
+const env: Env = { port: 5177, country: 'gb', nwcMock: false, dailyBudgetSats: 1000, nostrRelays: ['wss://relay.example.com'], dataDir: '/nonexistent', sofaSocket: null, nwcUrl: 'nostr+walletconnect://abc?secret=def' };
 
 describe('who may call the API', () => {
   it('needs our host, our origin and our header', () => {

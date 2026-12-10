@@ -22,6 +22,7 @@
   let latest = 0;
   /** The arrows were used since the search began: the focus is the viewer's. */
   let moved = false;
+  void app.checkDictation();
 
   async function run(q: string) {
     const term = q.trim();
@@ -47,6 +48,11 @@
   }
   // A deep link (/?q=…) searches straight away.
   if (initial) void run(initial);
+
+  function listen() {
+    if (app.router.dialogs.length) return; // already listening
+    app.router.openDialog({ kind: 'listen', onText: (words) => { text = words; void run(words); } });
+  }
 </script>
 
 <svelte:window onkeydowncapture={(e) => { if (e.key.startsWith('Arrow')) moved = true; }} />
@@ -55,7 +61,7 @@
 <section class="search" aria-busy={phase === 'loading'}>
   <div class="kb">
     <h1>Search</h1>
-    <Keyboard bind:value={text} submitLabel="Search" onsubmit={run} keyPrefix="search" autofocus={!results.length} />
+    <Keyboard bind:value={text} submitLabel="Search" onsubmit={run} keyPrefix="search" autofocus={!results.length} onmic={app.config.dictation ? listen : undefined} />
   </div>
   <div class="results" bind:this={resultsEl}>
     {#if phase === 'loading'}
@@ -70,7 +76,7 @@
         {/each}
       </Grid>
     {:else}
-      <p class="muted">Type a show, a host or a topic, then choose Search. You can also type or paste a feed address.</p>
+      <p class="muted">{app.config.dictation ? 'Press the microphone and say a show, a host or a topic, or type it and choose Search.' : 'Type a show, a host or a topic, then choose Search.'} You can also type or paste a feed address.</p>
     {/if}
   </div>
 </section>

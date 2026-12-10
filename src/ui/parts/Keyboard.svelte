@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   /**
    * On-screen keyboard for the remote: arrows and OK. A real keyboard works too (typing, Delete,
    * paste), for long strings such as a wallet connection. With `secret`, the text is shown
@@ -15,7 +16,8 @@
     onsubmit,
     keyPrefix = 'kb',
     autofocus = true,
-  }: { value?: string; submitLabel?: string; secret?: boolean; onsubmit: (value: string) => void; keyPrefix?: string; autofocus?: boolean } = $props();
+    onmic,
+  }: { value?: string; submitLabel?: string; secret?: boolean; onsubmit: (value: string) => void; keyPrefix?: string; autofocus?: boolean; /** Shows a microphone button beside the text. */ onmic?: () => void } = $props();
 
   let page = $state<'abc' | 'sym'>('abc');
   let shift = $state(false);
@@ -74,7 +76,13 @@
 </script>
 
 <div class="kb" bind:this={root}>
-  <div class="field" aria-live="polite">{shown}<span class="caret"></span></div>
+  <div class="top">
+    {#if onmic}
+      <!-- One request a press: a held OK repeats the key, and that must not ask again. -->
+      <button class="mic" data-focusable data-autofocus={autofocus ? '' : undefined} data-key="{keyPrefix}-mic" onclick={onmic} onkeydown={(e) => { if (e.repeat && e.key === 'Enter') e.preventDefault(); }} aria-label="Search by voice"><Icon name="mic" /></button>
+    {/if}
+    <div class="field" aria-live="polite">{#if !value && onmic}<span class="muted hintline">Say it, or type it</span>{/if}{shown}<span class="caret"></span></div>
+  </div>
   {#each rows as row, r (r)}
     <div class="keys">
       {#each row as key, i (i)}
@@ -95,7 +103,11 @@
 
 <style>
   .kb { display: grid; gap: 0.8rem; }
-  .field { min-height: 5rem; margin-bottom: 0.4rem; padding: 1rem 1.6rem; border-radius: var(--radius); background: var(--surface); font-size: 2.2rem; overflow-wrap: anywhere; user-select: text; }
+  .top { display: flex; gap: 1.2rem; align-items: center; margin-bottom: 0.4rem; }
+  .mic { width: 6.6rem; height: 6.6rem; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--surface-2); }
+  .mic :global(.icon) { width: 3.4rem; height: 3.4rem; }
+  .hintline { font-size: 1.6rem; margin-right: 0.4rem; }
+  .field { flex: 1; min-width: 0; min-height: 5rem; padding: 1rem 1.6rem; border-radius: var(--radius); background: var(--surface); font-size: 2.2rem; overflow-wrap: anywhere; user-select: text; }
   .caret { display: inline-block; width: 0.2rem; height: 2.4rem; margin-left: 0.2rem; vertical-align: -0.3rem; background: var(--fg); animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   .keys { display: flex; gap: 0.6rem; }
