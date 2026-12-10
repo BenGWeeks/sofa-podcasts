@@ -7,6 +7,7 @@
   import { SKIP_BACK, SKIP_FORWARD } from '../../lib/player/player.svelte.ts';
   import Artwork from '../parts/Artwork.svelte';
   import Icon from '../parts/Icon.svelte';
+  import SkipIcon from '../parts/SkipIcon.svelte';
   import type { CommentsState } from '../../lib/comments.svelte.ts';
   import { comments } from '../comments.ts';
 
@@ -84,9 +85,9 @@
       <!-- One row for the focus too: Down leaves it, Left and Right run along it. -->
       <div class="row transport" data-focus-row>
         <button class="btn round" data-focusable data-key="np-prev" onclick={() => p.previous()} aria-label="Previous chapter"><Icon name="prev" /></button>
-        <button class="btn round" data-focusable data-key="np-back" onclick={() => p.skip(-SKIP_BACK)} aria-label="Back {SKIP_BACK} seconds"><Icon name="back15" /><span>{SKIP_BACK}</span></button>
+        <button class="btn round" data-focusable data-key="np-back" onclick={() => p.skip(-SKIP_BACK)} aria-label="Back {SKIP_BACK} seconds"><SkipIcon dir="back" seconds={SKIP_BACK} size="3.8rem" /></button>
         <button class="btn round big" data-focusable data-autofocus data-key="np-play" onclick={() => p.toggle()} aria-label={p.playing ? 'Pause' : 'Play'}><Icon name={p.playing ? 'pause' : 'play'} /></button>
-        <button class="btn round" data-focusable data-key="np-fwd" onclick={() => p.skip(SKIP_FORWARD)} aria-label="Forward {SKIP_FORWARD} seconds"><span>{SKIP_FORWARD}</span><Icon name="fwd30" /></button>
+        <button class="btn round" data-focusable data-key="np-fwd" onclick={() => p.skip(SKIP_FORWARD)} aria-label="Forward {SKIP_FORWARD} seconds"><SkipIcon dir="forward" seconds={SKIP_FORWARD} size="3.8rem" /></button>
         <button class="btn round" data-focusable data-key="np-next" onclick={() => void p.next()} aria-label={toc.length ? 'Next chapter' : 'Next in Up next'}><Icon name="next" /></button>
       </div>
 
