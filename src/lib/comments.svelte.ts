@@ -250,15 +250,17 @@ export class Comments {
    * The comments on an episode (reactive), for a screen that shows them; call `release` when it
    * no longer does. The first ask in a session looks them up; later asks share the answer.
    * Off, a show not allowed, the publisher's no, or nothing safe to ask: no request at all.
-   * Pass the library's latest copy of the episode (a feed read since may have said no).
+   * Pass the library's latest copy of the episode (a feed read since may have said no), and
+   * `current` only if that copy is in the latest read of its feed.
    */
-  open(episode: Episode, show?: Show): CommentsHandle {
+  open(episode: Episode, show?: Show, { current = false }: { current?: boolean } = {}): CommentsHandle {
     const showKey = show?.key ?? episode.showKey;
     // The reactive copies, so a screen follows changes; then storage itself decides.
     if (!this.enabled || !this.#storedEnabled()) return fixed('off');
     // The episode's own no, or the show's (kept on the show, so it holds for any copy of an
-    // episode, even one the feed no longer lists), unless the episode names its own thread.
-    if (episode.commentsOff || (show?.commentsOff && !episode.nostrThread)) return fixed('publisher-off');
+    // episode, even one the feed no longer lists). Only a copy from the latest read of the feed
+    // that names its own thread says otherwise: in doubt, the publisher's no wins.
+    if (episode.commentsOff || (show?.commentsOff && !(current && episode.nostrThread))) return fixed('publisher-off');
     if (!this.showAllowed(showKey) || !this.#storedAllowed(showKey)) return fixed('show-off');
     const target = commentTarget(episode, show);
     if (!target) return fixed('unavailable');

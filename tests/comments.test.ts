@@ -822,14 +822,18 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     expect([...storage.map.keys()].filter((k) => k.startsWith(LISTED_KEY))).toHaveLength(2000);
   });
 
-  it('the show’s no holds for any copy of an episode, unless the episode names its own thread', async () => {
+  it('the show’s no holds for any copy, unless one from the latest feed read names its own thread', async () => {
     const reader = new FakeReader();
     const c = store(reader);
     const off = { ...SHOW, commentsOff: true } as Show;
+    const threaded = ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` });
     expect(c.open(ep(), off).state.status).toBe('publisher-off');
+    expect(c.open(ep(), off, { current: true }).state.status).toBe('publisher-off');
+    // A stale or kept copy with a thread: in doubt, the publisher's no wins.
+    expect(c.open(threaded, off).state.status).toBe('publisher-off');
     await settle();
     expect(reader.asked).toHaveLength(0);
-    expect(c.open(ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }), off).state.status).toBe('loading');
+    expect(c.open(threaded, off, { current: true }).state.status).toBe('loading');
   });
 
   it('a show without a guid: replies to its socialInteract root are still found', async () => {
@@ -1016,6 +1020,46 @@ describe('on screen', () => {
     expect(document.querySelector('[data-key="np-comments"]')).toBeNull();
     expect(reader.calls).toHaveLength(1);
     app.player.episode = null;
+    app.library.shows = {};
+    app.library.episodes = {};
+  });
+
+  it('Now Playing: a kept copy with its own thread never outweighs the show’s no; the latest feed’s copy does', async () => {
+    const reader = new HeldReader();
+    useStore(reader);
+    const { app } = await import('../src/lib/app.svelte.ts');
+    const NowPlaying = (await import('../src/ui/screens/NowPlaying.svelte')).default;
+    const threaded = ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` });
+    // The feed has rolled the episode off and now says no for the whole show; the player kept
+    // an older copy that named its own thread.
+    app.library.shows = { [SHOW.key]: { ...SHOW, commentsOff: true } };
+    app.library.episodes = { [SHOW.key]: [ep('ffffffff-0000-4000-8000-000000000009')] };
+    app.player.episode = threaded;
+    app.player.show = SHOW;
+    component = mount(NowPlaying, { target: document.body });
+    flushSync();
+    await settle(1);
+    expect(reader.calls).toHaveLength(0);
+    expect(document.querySelector('[data-key="np-comments"]')).toBeNull();
+    // The latest read lists it, with its own thread: that copy is the publisher's word.
+    app.library.episodes = { [SHOW.key]: [threaded] };
+    flushSync();
+    await settle(1);
+    expect(reader.calls).toHaveLength(1);
+    expect(document.querySelector('[data-key="np-comments"]')).not.toBeNull();
+    app.player.episode = null;
+    app.library.shows = {};
+    app.library.episodes = {};
+  });
+
+  it('the episode section: a kept copy with its own thread never outweighs the show’s no', async () => {
+    const reader = new FakeReader([sign(alice, 1, [['e', ROOT, '', 'root']], 'Reply')]);
+    const { app } = await import('../src/lib/app.svelte.ts');
+    app.library.shows = { [SHOW.key]: { ...SHOW, commentsOff: true } };
+    app.library.episodes = { [SHOW.key]: [] };
+    await render(reader, { episode: ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }) });
+    expect(document.querySelector('[data-key="comments-status"]')!.getAttribute('data-status')).toBe('publisher-off');
+    expect(reader.asked).toHaveLength(0);
     app.library.shows = {};
     app.library.episodes = {};
   });

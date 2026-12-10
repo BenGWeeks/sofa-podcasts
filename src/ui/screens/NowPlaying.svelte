@@ -25,7 +25,9 @@
     if (!p.episode) { said = null; return; }
     // The library's latest copy, not the one the player kept: a feed read since may have said no.
     const latest = app.library.latest(p.episode);
-    const handle = comments.open(latest, app.library.show(latest.showKey) ?? p.show);
+    // In the latest read of its feed: only then may its own thread outweigh a show-wide no.
+    const current = app.library.episodes[latest.showKey]?.some((e) => e === latest) ?? false;
+    const handle = comments.open(latest, app.library.show(latest.showKey) ?? p.show, { current });
     said = handle.state;
     return handle.release;
   });
