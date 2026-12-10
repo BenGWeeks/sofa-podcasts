@@ -5,7 +5,7 @@
  * These are constants in the source on purpose, not settings: nothing in .env, in the browser's
  * storage or in a link can switch them. Only the test build (`npm run build:unlocked`, which
  * swaps in features.unlocked.ts) and the tests turn the wallet on. `npm run check` scans the
- * built page to confirm it matches them (scripts/check-build.mjs).
+ * built page to confirm it matches them (scripts/check-build.ts).
  *
  * QR_BOOSTS (on): boosts by QR code, paid with the phone's own wallet. The server asks the
  * show's Lightning address for an invoice, checks it, and the TV shows it; the TV pays nothing.

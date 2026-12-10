@@ -424,7 +424,7 @@ Payment settings an earlier version kept in the browser are deleted when the app
 and checks the server as built: the QR routes, and no wallet, boost or pairing route, with no
 wallet file, keyring, wallet pairing or NWC client ever made (a build with both off has no
 payment route at all). `tests/payments-qr-only.test.ts` checks the page in this state. After
-the build, `npm run check` scans `dist/` (`scripts/check-build.mjs`): the QR paths must be
+the build, `npm run check` scans `dist/` (`scripts/check-build.ts`): the QR paths must be
 there, and no wallet string (`nostr+walletconnect`, `/api/wallet`, `/api/boost`, the add-wallet
 screen, the wallet's steps) may be.
 
