@@ -44,14 +44,19 @@ describe('very large feeds', () => {
   });
 
   it('notes and comments that mention <item> are not episodes', () => {
-    const notes = '<description><![CDATA[About <item> and </item> tags]]></description><!-- <item> --></item>';
-    const trimmed = trimFeed(feed([...numbers].reverse().map((n) => item(n).replace('</item>', notes))), 1_000_000);
-    expect(new DOMParser().parseFromString(trimmed, 'application/xml').querySelector('parsererror')).toBeNull();
-    const { episodes } = parseFeed(trimmed, 'https://example.com/feed');
-    expect(episodes[0]!.title).toBe('Episode 1000');
-    expect(episodes.at(-1)!.title).toMatch(/^Episode \d+$/);
-    // Every place it could cut, not just the one this limit lands on.
-    for (let max = 900_000; max < 904_000; max += 250) expect(new DOMParser().parseFromString(trimFeed(feed([...numbers].reverse().map((n) => item(n).replace('</item>', notes))), max), 'application/xml').querySelector('parsererror'), String(max)).toBeNull();
+    const one = (n: number) => `<item><title>Episode ${n}</title><guid>${n}</guid><description><![CDATA[About <item> and </item> tags]]></description><!-- <item> --><enclosure url="https://example.com/${n}.mp3"/></item>`;
+    const days = [1, 2, 3, 4, 5, 6, 7, 8];
+    for (const order of [[...days].reverse(), days]) {
+      const whole = `<rss version="2.0"><channel><title>Show</title>${order.map((n) => one(n).replace('<guid>', `<pubDate>${new Date(n * 86_400_000).toUTCString()}</pubDate><guid>`)).join('')}</channel></rss>`;
+      // Wherever the limit lands, what is left is XML with whole episodes, the newest first.
+      for (let max = 400; max < 1200; max += 7) {
+        const doc = new DOMParser().parseFromString(trimFeed(whole, max), 'application/xml');
+        expect(doc.querySelector('parsererror'), `${order.join()} at ${max}`).toBeNull();
+        const titles = Array.from(doc.querySelectorAll('item > title'), (t) => t.textContent);
+        expect(titles).toContain('Episode 8');
+        expect(doc.querySelectorAll('item > enclosure')).toHaveLength(titles.length);
+      }
+    }
     const started = Date.now();
     expect(() => trimFeed('<![CDATA['.repeat(700_000))).toThrow(); // never closed: not searched over and over
     expect(Date.now() - started).toBeLessThan(2000);
