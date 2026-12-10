@@ -58,7 +58,7 @@ describe('QR boosts on, the wallet locked off, in this version', () => {
     expect(made.nwc).not.toHaveBeenCalled();
     expect(made.pairing).not.toHaveBeenCalled();
   };
-  const QR_PATHS = [['POST', '/api/qr/invoice'], ['GET', '/api/qr/paid']];
+  const QR_PATHS = [['POST', '/api/qr/invoice'], ['GET', '/api/qr/paid?id=none']];
   async function statuses(features: { qrBoosts: boolean; wallet: boolean } | undefined, paths: string[][], paymentFakes?: Parameters<typeof createApi>[0]['paymentFakes']) {
     const dir = mkdtempSync(join(tmpdir(), 'sofa-lock-'));
     const fetched: string[] = [];
@@ -66,23 +66,30 @@ describe('QR boosts on, the wallet locked off, in this version', () => {
       const env = { port: 5177, country: 'gb', dailyBudgetSats: 1000, nostrRelays: [], dataDir: dir, sofaSocket: null, walletPairingPort: 1 };
       const api = createApi({ env, version: 't', allowedHosts: () => ['127.0.0.1:5177'], features, paymentFakes, fetchText: async (url) => { fetched.push(url); throw new Error('offline'); } });
       const out: Record<string, number> = {};
+      const replies: Record<string, unknown> = {};
       for (const [method, url] of paths) {
-        let status = 0;
-        const res = { set statusCode(v: number) { status = v; }, setHeader: () => undefined, end: () => undefined };
-        const body = method === 'GET' ? [] : ['{"sats":100,"value":null}'];
+        let status = 0, sent = '';
+        const res = { set statusCode(v: number) { status = v; }, setHeader: () => undefined, end: (data?: string | Buffer) => { sent = data === undefined ? '' : String(data); } };
+        // A body as a real request gives it (Buffers): a boost with no value block.
+        const body = method === 'GET' ? [] : [Buffer.from('{"sats":100,"value":null}')];
         await api(Object.assign(body.values(), { method, url, headers: { host: '127.0.0.1:5177', origin: 'http://127.0.0.1:5177', 'x-sofa-podcasts': '1' } }) as never, res as never);
         out[`${method} ${url}`] = status;
+        try { replies[`${method} ${url}`] = JSON.parse(sent); } catch { replies[`${method} ${url}`] = sent; }
       }
       api.close();
-      return { out, files: readdirSync(dir), fetched };
+      return { out, replies, files: readdirSync(dir), fetched };
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 
   it('as built (shared/features.ts): the QR routes, and no wallet, boost, pairing or NWC route; no wallet file or keyring', async () => {
-    const { out, files, fetched } = await statuses(undefined, [...WALLET_PATHS, ...QR_PATHS]);
+    const { out, replies, files, fetched } = await statuses(undefined, [...WALLET_PATHS, ...QR_PATHS]);
     for (const [method, url] of WALLET_PATHS) expect(out[`${method} ${url}`], url).toBeGreaterThanOrEqual(404);
-    expect(out['POST /api/qr/invoice']).toBe(400); // there, and refusing a show with no value block
-    expect(out['GET /api/qr/paid']).toBe(200);
+    // There, and its own validation reached: the body was read, and a show with no value block refused.
+    expect(out['POST /api/qr/invoice']).toBe(400);
+    expect(replies['POST /api/qr/invoice']).toEqual({ error: 'This episode does not take Lightning payments', needsWallet: false });
+    expect(out['GET /api/qr/paid?id=none']).toBe(200);
+    expect(replies['GET /api/qr/paid?id=none']).toEqual({ paid: null });
+    for (const [method, url] of WALLET_PATHS) expect(JSON.stringify(replies[`${method} ${url}`]), url).not.toMatch(/walletconnect|configured|enabled/);
     nothingOfTheWallet(files);
     expect(fetched).toEqual([]);
   });
