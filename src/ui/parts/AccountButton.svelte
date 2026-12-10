@@ -11,7 +11,7 @@
 
   const name = $derived(app.nostrPubkey ? accountName(app.nostrPubkey, app.account) : '');
   function press() {
-    app.router.openDialog(app.nostrPubkey ? { kind: 'account', pairing: app.pairing } : { kind: 'pair' });
+    app.router.openDialog(app.nostrPubkey ? { kind: 'account', pairing: app.pairing } : { kind: 'pair', pairing: app.pairing });
   }
 </script>
 

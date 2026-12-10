@@ -323,11 +323,11 @@ class App {
   }
 
   /**
-   * The pairing a confirmation is acting for right now (Sign out, Unpair): the change it makes is
-   * its own, so App's pairing effect leaves that dialog to close itself (one toast, one Back).
-   * Not reactive: set just before its action, cleared once that has settled.
+   * The dialog acting on the pairing right now (Sign out, Unpair, a new pairing taking hold): the
+   * change it makes is its own, so App's pairing effect leaves that dialog to close itself (one
+   * toast, one Back). Not reactive: set just before its action, cleared once that has settled.
    */
-  confirmingFor: string | null | undefined = undefined;
+  acting: object | null = null;
 
   /**
    * Is this still the pairing a dialog was opened with? Read from storage now, just before acting

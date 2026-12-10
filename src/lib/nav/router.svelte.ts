@@ -22,7 +22,8 @@ export type Dialog =
   | { kind: 'confirm'; title: string; body: string; confirmLabel: string; cancelLabel?: string; danger?: boolean; onConfirm: () => void | Promise<void>; pairing?: Pairing }
   | { kind: 'boost'; episode: Episode; show?: Show }
   | { kind: 'share'; episode: Episode; show?: Show; pairing: Pairing }
-  | { kind: 'pair' }
+  /** Pairing a signer, started under `pairing` (null: signed out): its result is dropped if that changes. */
+  | { kind: 'pair'; pairing: Pairing }
   /** The header's account menu (signed in): who, Nostr settings, Sign out. */
   | { kind: 'account'; pairing: Pairing }
   | { kind: 'add-wallet' }

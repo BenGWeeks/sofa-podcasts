@@ -10,14 +10,14 @@
     // Opened for one signed-in account, and it has changed: acts for nobody. App closes it, and says so.
     if (dialog.pairing !== undefined && !app.stillSignedIn(dialog.pairing)) return;
     // What it changes (signing out) is its own doing: it says so and closes itself, not App too.
-    if (dialog.pairing !== undefined) app.confirmingFor = dialog.pairing;
+    if (dialog.pairing !== undefined) app.acting = dialog;
     try {
       await dialog.onConfirm();
       await tick(); // App's pairing effect has run, knowing this
     } catch (e) {
       app.toast((e as Error).message, 'error');
     } finally {
-      app.confirmingFor = undefined;
+      app.acting = null;
     }
     app.router.closeDialog();
   }

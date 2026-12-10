@@ -601,9 +601,17 @@ music player.
   own throwaway client key and the bunker's address; the one-time secret in the code is
   dropped once connected. Anything that looks like a private key
   (`nsec1…`, 64-hex) is refused with a warning. It asks the signer only for
-  `get_public_key`, `sign_event:1` and `sign_event:30315`.
+  `get_public_key` and `sign_event:1` (and `sign_event:30315` only in a build with "Now
+  listening", `AUTO_STATUS`).
+- **One QR attempt, one pool.** Each code has its own relay pool: the first signed answer
+  carrying exactly its secret is claimed at once, that pool is destroyed, and a signer pinned to
+  the answer's author (with a pool of its own) is made. Cancel or the five-minute limit settles it
+  at once and closes every relay. The account key the signer gives must be 64 lowercase hex
+  before anything keeps, saves or looks it up. A pairing dialog belongs to the account (or none)
+  it was opened under: if another window pairs meanwhile, its result is dropped.
 - **Nothing is posted until you allow it** (`NostrClient.publish` checks this every time), and
-  unpairing forgets that approval. It also checks that the signer signed as the paired
+  unpairing, or a new pairing replacing the old (whose signer and connections are closed),
+  forgets that approval. It also checks that the signer signed as the paired
   account, and signed exactly the post it was sent. Pressing Back while the signer is awaited
   posts nothing, even if it signs later; once it is on its way to the relays, Share says so.
   Unpairing is immediate, with or without the signer.

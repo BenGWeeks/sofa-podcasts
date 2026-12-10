@@ -8,6 +8,14 @@ vi.mock('../src/lib/kv.ts', async (original) => {
   const kv = await original<{ memoryKV: () => unknown }>();
   return { ...kv, idbKV: () => kv.memoryKV() };
 });
+// No relay: pools only note what they are asked; the pairing codes shown are kept, to answer.
+const codes = vi.hoisted(() => [] as string[]);
+vi.mock('nostr-tools/pool', async (original) => ({ ...await original<object>(), SimplePool: (await import('./pairing-fakes.ts')).FakePool }));
+vi.mock('nostr-tools/nip46', async (original) => {
+  const real = await original<typeof import('nostr-tools/nip46')>();
+  return { ...real, createNostrConnectURI: (p: Parameters<typeof real.createNostrConnectURI>[0]) => { const uri = real.createNostrConnectURI(p); codes.push(uri); return uri; } };
+});
+const { deliver, phoneAnswer } = await import('./pairing-fakes.ts');
 
 const FEED = 'https://example.com/feed';
 const item = (n: number) => `<item><title>Episode ${n}</title><guid>${n}</guid><pubDate>${new Date(Date.now() - n * 3_600_000).toUTCString()}</pubDate><description>Notes</description><podcast:chapters url="https://example.com/${n}.json"/><podcast:transcript url="https://example.com/${n}.vtt" type="text/vtt"/><enclosure url="https://example.com/${n}.mp3" type="audio/mpeg" length="1"/></item>`;
@@ -301,10 +309,11 @@ describe('Pairing and Back', () => {
     const { BunkerSigner } = await import('nostr-tools/nip46');
     const answers: (() => void)[] = [], close = vi.fn(async () => {});
     const fake = () => ({ bp: { ...saved.bunker }, close, connect: async () => undefined, getPublicKey: () => new Promise<string>((r) => { answers.push(() => r(saved.userPubkey)); }) }) as never;
-    const spies = [vi.spyOn(BunkerSigner, 'fromURI').mockImplementation(async () => fake()), vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(fake)];
+    const spies = [vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(fake)];
     app.router.openTab({ name: 'settings' });
     await settle();
-    const pair = async () => { app.router.openDialog({ kind: 'pair' }); await settle(); };
+    // The QR code shown, and the phone's answer to it: then only its account key is awaited.
+    const pair = async () => { app.router.openDialog({ kind: 'pair', pairing: app.pairing }); await settle(); deliver(phoneAnswer(codes.at(-1)!)); await settle(); };
     const useBunker = async () => {
       Array.from(document.querySelectorAll<HTMLElement>('[role=dialog] button')).find((b) => b.textContent!.includes('bunker'))!.click();
       await settle();
@@ -342,6 +351,56 @@ describe('Pairing and Back', () => {
     expect(where()).toEqual(['settings', 0]);
     app.unpairNostr();
     for (const spy of spies) spy.mockRestore();
+  });
+});
+
+describe('A pairing started under one account', () => {
+  const OTHER = { clientSecret: 'f'.repeat(64), bunker: { pubkey: 'e'.repeat(64), relays: ['wss://relay.example.com'], secret: null }, userPubkey: 'd'.repeat(64) };
+  it('another window paired meanwhile (its storage event not here yet): the phone’s answer is dropped, its signer closed, said once', async () => {
+    const { BunkerSigner } = await import('nostr-tools/nip46');
+    const { NOSTR_KEY } = await import('../src/lib/nostr/index.ts');
+    let answer = () => {};
+    const close = vi.fn(async () => {});
+    const spy = vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(() => ({ bp: { ...OTHER.bunker }, close, connect: async () => undefined, getPublicKey: () => new Promise<string>((r) => { answer = () => r('c'.repeat(64)); }) }) as never);
+    app.router.openTab({ name: 'settings' });
+    await settle();
+    app.toasts = [];
+    app.router.openDialog({ kind: 'pair', pairing: app.pairing });
+    await settle();
+    deliver(phoneAnswer(codes.at(-1)!));
+    await settle();
+    localStorage.setItem(NOSTR_KEY, JSON.stringify({ session: OTHER, settings: { approvedAt: null, shareStatus: false } }));
+    answer();
+    await settle();
+    expect(app.nostr.session?.userPubkey).toBe(OTHER.userPubkey); // theirs, kept
+    expect(close).toHaveBeenCalledTimes(1); // ours, dropped
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(app.toasts.map((t) => t.text)).toEqual(['Signed-in account changed']);
+    app.unpairNostr();
+    spy.mockRestore();
+  });
+
+  it('paired here: one toast (Signer paired), the dialog closed once, posting to be allowed again', async () => {
+    const { BunkerSigner } = await import('nostr-tools/nip46');
+    let answer = () => {};
+    const spy = vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(() => ({ bp: { ...OTHER.bunker }, close: async () => {}, connect: async () => undefined, getPublicKey: () => new Promise<string>((r) => { answer = () => r('c'.repeat(64)); }) }) as never);
+    app.router.openTab({ name: 'settings' });
+    await settle();
+    app.toasts = [];
+    const backs = vi.spyOn(history, 'back'), goes = vi.spyOn(history, 'go');
+    app.router.openDialog({ kind: 'pair', pairing: app.pairing });
+    await settle();
+    deliver(phoneAnswer(codes.at(-1)!));
+    await settle();
+    answer();
+    await settle();
+    expect(app.nostr.session?.userPubkey).toBe('c'.repeat(64));
+    expect(app.nostr.approved).toBe(false);
+    expect(app.toasts.map((t) => t.text)).toEqual(['Signer paired']);
+    expect(backs.mock.calls.length + goes.mock.calls.length).toBe(1);
+    backs.mockRestore(); goes.mockRestore();
+    app.unpairNostr();
+    spy.mockRestore();
   });
 });
 
