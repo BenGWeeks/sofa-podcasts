@@ -73,16 +73,8 @@ beforeAll(async () => {
 afterAll(() => unmount(component));
 beforeEach(async () => {
   if (app.router.current.screen.name !== 'home' || app.router.stack.length > 1 || app.router.dialogs.length) {
-    // Going to Home drops the screens' history entries (history.go, which a browser does a moment
-    // later). Wait for it: under a busy test run it can come after the next test's own steps, and
-    // then their history no longer matches the screens.
-    const extra = app.router.stack.length - 1 + app.router.dialogs.length;
-    const popped = extra > 0 ? new Promise<void>((done, fail) => {
-      const timer = setTimeout(() => fail(new Error('Going to Home never went back in history')), 5000);
-      addEventListener('popstate', () => { clearTimeout(timer); done(); }, { once: true });
-    }) : null;
+    // Going to Home changes history at once (nothing comes later to wait for).
     app.router.openTab({ name: 'home' });
-    if (popped) await popped;
     await settle();
   }
   app.toasts = [];
@@ -102,6 +94,35 @@ describe('Back (Alt+Left) goes back one step, from everywhere', () => {
     await back();
     expect(document.title).toContain('[sofa:home]');
     expect(where()).toEqual(['home', 0]);
+  });
+
+  it('fast presses: a show, Home, a show again at once, then Back goes to Home (history keeps up)', async () => {
+    /** OK on a button with no pause after it: the next press comes before the browser has caught up. */
+    const press = (el: HTMLElement) => { el.focus(); if (!keydown('Enter').defaultPrevented) el.click(); flushSync(); };
+    // Counted from here, not read from the title (an earlier test's may still be showing).
+    const askedSofa = vi.spyOn(app.router, 'askSofaForHome');
+    for (let round = 0; round < 3; round++) {
+      await openShow();
+      expect(where()).toEqual(['show', 0]);
+      press(byKey('tab-home'));
+      expect(where()).toEqual(['home', 0]);
+      app.router.push({ name: 'show', feedUrl: FEED }); // a show's card, pressed at once
+      flushSync();
+      await back();
+      await settle(150);
+      expect(where(), `round ${round}`).toEqual(['home', 0]);
+      expect(app.router.stack.length).toBe(1);
+    }
+    // And history still matches: Back from a show opened now goes Home, and then Sofa is asked.
+    await openShow();
+    await back();
+    expect(where()).toEqual(['home', 0]);
+    // The entries the tab changes left below are below the root: Back asks Sofa, and stays Home.
+    expect(askedSofa).not.toHaveBeenCalled();
+    await back();
+    expect(askedSofa).toHaveBeenCalledTimes(1);
+    expect(where()).toEqual(['home', 0]);
+    askedSofa.mockRestore();
   });
 
   it('through transcript, chapters, Now playing (also on the progress bar) and the show, without skipping or pausing', async () => {
