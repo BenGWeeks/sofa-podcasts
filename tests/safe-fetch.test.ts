@@ -106,6 +106,38 @@ describe('the pinned connection', () => {
     await expect(safeFetchText('http://a.example/', { ...options, maxBytes: 50_000 })).rejects.toThrow(/too large/);
   });
 
+  it.each(['identity', 'gzip', 'br'])('a download cut off half-way is an error, not a short feed (%s)', async (encoding) => {
+    const whole = Buffer.from('<rss>'.repeat(20_000)), packed = encoding === 'gzip' ? gzipSync(whole) : encoding === 'br' ? brotliCompressSync(whole) : whole;
+    const request = await serve((req, res) => {
+      if (encoding !== 'identity') res.setHeader('content-encoding', encoding);
+      res.write(packed.subarray(0, packed.length - 5));
+      if (req.url === '/cut') setTimeout(() => res.destroy(), 30);
+    });
+    const options = { resolve: toPublic, request };
+    await expect(safeFetchText('http://a.example/slow', { ...options, timeoutMs: 150 })).rejects.toThrow();
+    await expect(safeFetchText('http://a.example/cut', options)).rejects.toThrow();
+  });
+
+  it('a body that just ends when the time is up is an error too', async () => {
+    const request: PinnedRequest = async (_t, { signal }) => ({ status: 200, headers: {}, body: Readable.from((async function* () { yield Buffer.from('half'); await new Promise((r) => signal.addEventListener('abort', r)); })()) });
+    await expect(safeFetchText('http://a.example/', { resolve: toPublic, request, timeoutMs: 50 })).rejects.toThrow();
+  });
+
+  it('never waits for more after “101 Switching Protocols”, or a server that hangs up or says nothing', async () => {
+    const request = await serve(() => undefined);
+    server!.removeAllListeners('request');
+    server!.on('connection', (socket) => {
+      socket.on('error', () => undefined);
+      socket.once('data', (d) => {
+        if (String(d).includes('/101')) socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n');
+        else if (String(d).includes('/bare')) socket.write('HTTP/1.1 101 Switching Protocols\r\n\r\n');
+        else if (String(d).includes('/bye')) socket.end();
+      });
+    });
+    const options = { resolve: toPublic, request, timeoutMs: 500 };
+    for (const path of ['101', 'bare', 'bye', 'silent']) await expect(safeFetchText(`http://a.example/${path}`, options), path).rejects.toThrow();
+  });
+
   it('stops at the size limit, the time limit, a broken body and a dead host', async () => {
     const request = await serve((req, res) => {
       if (req.url === '/big') res.end('x'.repeat(5000));

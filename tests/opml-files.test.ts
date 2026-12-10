@@ -1,13 +1,13 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, openSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApi } from '../server/api.ts';
 import { loadEnv } from '../server/env.ts';
-import { MAX_OPML_BYTES } from '../server/opml-files.ts';
+import { MAX_OPML_BYTES, readAtMost } from '../server/opml-files.ts';
 
 let dir: string, folder: string;
 beforeEach(() => {
@@ -43,6 +43,13 @@ describe('the import folder', () => {
     expect(got.body).not.toContain(dir);
     expect(got.body).not.toContain('secret');
     expect(warn.mock.calls.flat().join()).not.toContain(dir);
+  });
+
+  it('the cap holds for what is read, not for the size a file had before', () => {
+    writeFileSync(join(folder, 'grown.opml'), 'x'.repeat(101));
+    expect(() => readAtMost(openSync(join(folder, 'grown.opml'), 'r'), 100)).toThrow(/too big/);
+    expect(readAtMost(openSync(join(folder, 'grown.opml'), 'r'), 101)).toHaveLength(101);
+    expect(readAtMost(openSync(join(folder, 'shows.opml'), 'r'), 100).toString()).toBe('<opml/>');
   });
 
   it('is empty when there is no folder', async () => {

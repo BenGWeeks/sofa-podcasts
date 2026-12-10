@@ -84,8 +84,9 @@ export function dictate(path: string, signal: AbortSignal, timeoutMs = DICTATE_T
     socket.on('data', (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
       const end = buffer.indexOf(10);
-      if (end >= 0) finish(parseReply(buffer.subarray(0, end).toString('utf8')));
-      else if (buffer.length > MAX_REPLY_BYTES) finish(dictationFailure('failed'));
+      // However it was cut into pieces on the way, a line that is too long is refused unread.
+      if ((end >= 0 ? end : buffer.length) > MAX_REPLY_BYTES) finish(dictationFailure('failed'));
+      else if (end >= 0) finish(parseReply(buffer.subarray(0, end).toString('utf8')));
     });
     socket.on('error', () => finish(dictationFailure('unavailable')));
     socket.on('close', () => finish(dictationFailure('failed')));

@@ -27,6 +27,26 @@ describe('reading feeds that are not UTF-8', () => {
     expect(decodeText(Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(TITLE, 'utf16le').swap16()]))).toBe(TITLE);
   });
 
+  it('the UTF-8 mark wins over any header or declaration', () => {
+    const xml = `<?xml version="1.0" encoding="utf-16"?><title>${TITLE}</title>`;
+    for (const claim of ['utf-16', 'utf-16be', 'ISO-8859-1', 'iso-2022-jp']) expect(decodeText(Buffer.from(`\ufeff${xml}`), `text/xml; charset=${claim}`)).toBe(xml);
+  });
+
+  it('UTF-16 without a mark is recognised by how the XML starts, whatever the header says', () => {
+    const xml = `<?xml version="1.0" encoding="utf-16"?><title>${TITLE}</title>`;
+    for (const header of ['text/xml', 'text/xml; charset=utf-8', 'text/xml; charset=utf-16']) {
+      expect(decodeText(Buffer.from(xml, 'utf16le'), header)).toBe(xml);
+      expect(decodeText(Buffer.from(xml, 'utf16le').swap16(), header)).toBe(xml);
+    }
+    expect(decodeText(Buffer.from('<rss/>', 'utf16le'), 'text/xml; charset=utf-16')).toBe('<rss/>');
+  });
+
+  it('a claim of UTF-16 is not believed of text that plainly isn’t', () => {
+    const xml = `<?xml version="1.0" encoding="utf-16"?><title>${TITLE}</title>`;
+    expect(decodeText(Buffer.from(xml), 'text/xml; charset=utf-16')).toBe(xml);
+    expect(decodeText(latin1('<?xml version="1.0" encoding="ISO-8859-1"?>Café'), 'text/xml; charset=utf-16')).toContain('Café');
+  });
+
   it('with no usable clue, or an unknown one, marks what it cannot read', () => {
     expect(decodeText(latin1('Café'), 'text/xml; charset=nonsense')).toBe('Caf�');
     expect(decodeText(new Uint8Array())).toBe('');

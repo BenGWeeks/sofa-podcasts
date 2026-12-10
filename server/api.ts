@@ -67,7 +67,8 @@ export function createApi(deps: ApiDeps) {
     if (!url.pathname.startsWith('/api/')) return false;
     const method = url.pathname === '/api/dictate' ? 'POST' : 'GET';
     if (req.method !== method) { send(res, 405, { error: `${method} only` }); return true; }
-    if (!isOwnRequest(req, deps.allowedHosts())) { send(res, 403, { error: 'Not allowed' }); return true; }
+    // A browser always names the page's origin on a POST, so for the one that makes Sofa listen it must be there.
+    if (!isOwnRequest(req, deps.allowedHosts()) || (method === 'POST' && !req.headers.origin)) { send(res, 403, { error: 'Not allowed' }); return true; }
     try {
       switch (url.pathname) {
         case '/api/config': {

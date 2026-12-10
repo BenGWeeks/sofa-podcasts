@@ -35,7 +35,7 @@ async function app(dictateTimeoutMs?: number): Promise<void> {
   base = `http://${host}`;
 }
 
-const post = (init: RequestInit = {}, path = '/api/dictate') => fetch(base + path, { method: 'POST', headers: { 'x-sofa-podcasts': '1' }, ...init });
+const post = (init: RequestInit = {}, path = '/api/dictate') => fetch(base + path, { method: 'POST', headers: { 'x-sofa-podcasts': '1', origin: base }, ...init });
 async function until(check: () => boolean): Promise<void> {
   for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 5));
   expect(check()).toBe(true);
@@ -83,6 +83,17 @@ describe('voice search through Sofa', () => {
     expect(await (await asking).json()).toEqual({ ok: true, text: 'café' });
   });
 
+  it.each([['in one piece', 1], ['in pieces', 4]])('refuses an answer that is too long, %s', async (_how, pieces) => {
+    const line = `${JSON.stringify({ ok: true, text: 'x', more: 'y'.repeat(20_000) })}\n`;
+    await fakeSofa(null);
+    await app();
+    const asking = post();
+    await until(() => requests.length === 1);
+    const size = Math.ceil(line.length / pieces);
+    for (let i = 0; i < line.length; i += size) { sockets[0]!.write(line.slice(i, i + size)); await new Promise((r) => setTimeout(r, 5)); }
+    expect(await (await asking).json()).toMatchObject({ ok: false, error: 'failed' });
+  });
+
   it('anything odd is a failure, not words', () => {
     for (const odd of ['', 'x', 'null', '[]', '{"ok":"yes","text":"a"}', '{"ok":true}', '{"ok":true,"text":" "}', '{"ok":false,"error":{}}']) expect(parseReply(odd)).toMatchObject({ ok: false, error: 'failed' });
     expect(parseReply(JSON.stringify({ ok: true, text: 'a'.repeat(5000) }))).toEqual({ ok: true, text: 'a'.repeat(200) });
@@ -116,7 +127,8 @@ describe('voice search through Sofa', () => {
   it('only our own page may ask, and only with POST', async () => {
     await fakeSofa('{"ok":true,"text":"x"}\n');
     await app();
-    expect((await post({ headers: {} })).status).toBe(403);
+    expect((await post({ headers: { origin: base } })).status).toBe(403);
+    expect((await post({ headers: { 'x-sofa-podcasts': '1' } })).status).toBe(403); // not sent by a browser
     expect((await post({ headers: { 'x-sofa-podcasts': '1', origin: 'https://evil.example' } })).status).toBe(403);
     expect((await post({ method: 'GET' })).status).toBe(405);
     expect(requests).toEqual([]);

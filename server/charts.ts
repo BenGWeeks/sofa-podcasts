@@ -2,7 +2,8 @@
  * The last good charts, on disk (charts.json in the app's own config folder), so one working
  * feed is enough for every later start: a slow or broken feed never leaves Home empty again.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { PodcastSummary } from '../shared/api.ts';
 
@@ -48,12 +49,16 @@ export class FileChartStore extends MemoryChartStore {
 
   override set(key: string, chart: SavedChart): void {
     super.set(key, chart);
-    // Written beside the old file and swapped in, so a power cut never leaves half a file.
+    // Written beside the old file and swapped in, so a power cut never leaves half a file. Its own
+    // name each time, so two servers (an update, say) never write into one another's.
+    const tmp = `${this.#file}.${randomUUID()}.tmp`;
     try {
       mkdirSync(dirname(this.#file), { recursive: true, mode: 0o700 });
-      const tmp = `${this.#file}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ charts: Object.fromEntries(this.charts) }), { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ charts: Object.fromEntries(this.charts) }), { mode: 0o600, flag: 'wx' });
       renameSync(tmp, this.#file);
-    } catch (e) { this.#onError(e); }
+    } catch (e) {
+      try { rmSync(tmp, { force: true }); } catch { /* the folder is the problem */ }
+      this.#onError(e);
+    }
   }
 }

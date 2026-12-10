@@ -65,6 +65,7 @@ export const requestPinned: PinnedRequest = ({ url, addresses }, { headers, sign
   const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
   // agent: false, so no connection is ever reused from another request.
   const req = send(url, { agent: false, lookup: pinned, signal, headers: { ...headers, 'accept-encoding': 'gzip, br' } }, (res: IncomingMessage) => {
+    if ((res.statusCode ?? 0) < 200) { res.destroy(); reject(new Error('That server did not send a page')); return; }
     const encoding = (res.headers['content-encoding'] ?? '').trim().toLowerCase();
     const decoder = encoding === 'gzip' || encoding === 'x-gzip' ? createGunzip() : encoding === 'br' ? createBrotliDecompress() : null;
     // A failure on the way (either stream) ends the body with that error, for whoever reads it.
@@ -72,6 +73,9 @@ export const requestPinned: PinnedRequest = ({ url, addresses }, { headers, sign
     resolve({ status: res.statusCode ?? 0, headers: res.headers, body });
   });
   req.on('error', reject);
+  // An answer that is no answer ("101 Switching Protocols", or just hanging up): never wait for more.
+  req.on('upgrade', (_res, socket) => { socket.destroy(); reject(new Error('That server did not send a page')); });
+  req.on('close', () => reject(new Error('That server hung up')));
   req.end();
 });
 
@@ -109,7 +113,7 @@ export async function safeFetchText(raw: string, options: SafeFetchOptions = {})
   let current = raw;
   for (let hop = 0; hop <= 5; hop++) {
     const target = await orAborted(checkUrl(current, options.resolve), signal);
-    const res = await request(target, { headers: { 'user-agent': USER_AGENT, accept: options.accept ?? '*/*' }, signal });
+    const res = await orAborted(request(target, { headers: { 'user-agent': USER_AGENT, accept: options.accept ?? '*/*' }, signal }), signal);
     try {
       if (res.status >= 300 && res.status < 400) {
         const next = res.headers.location;
@@ -125,6 +129,8 @@ export async function safeFetchText(raw: string, options: SafeFetchOptions = {})
         if (size > maxBytes) throw new FetchRefused('That is too large');
         chunks.push(chunk as Buffer);
       }
+      // Cut off by the time limit, a stream can end as if it were complete: half a feed is no feed.
+      signal.throwIfAborted();
       const contentType = res.headers['content-type'] ?? 'application/octet-stream';
       return { status: res.status, contentType, body: decodeText(Buffer.concat(chunks), contentType), finalUrl: target.url.href };
     } finally {

@@ -17,14 +17,19 @@ export function xmlCharset(bytes: Uint8Array): string | undefined {
 }
 
 /**
- * A byte order mark decides. Otherwise text that is valid UTF-8 is UTF-8, whatever it says
- * (servers often claim another charset by default, and other text is almost never valid UTF-8 by
- * chance). Then what the header says, then what the XML says, then UTF-8 with its errors marked.
+ * A byte order mark decides, whatever else is claimed; so does XML that plainly starts in UTF-16.
+ * Otherwise text that is valid UTF-8 is UTF-8, whatever it says (servers often claim another
+ * charset by default, and other text is almost never valid UTF-8 by chance). Then what the header
+ * says, then what the XML says, then UTF-8 with its errors marked.
  */
 export function decodeText(bytes: Uint8Array, contentType = ''): string {
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
-  const claimed = decoder(headerCharset(contentType)) ?? decoder(xmlCharset(bytes));
+  const starts = (...mark: number[]) => mark.every((b, i) => bytes[i] === b);
+  if (starts(0xef, 0xbb, 0xbf)) return new TextDecoder('utf-8').decode(bytes);
+  if (starts(0xff, 0xfe) || starts(0x3c, 0, 0x3f, 0)) return new TextDecoder('utf-16le').decode(bytes);
+  if (starts(0xfe, 0xff) || starts(0, 0x3c, 0, 0x3f)) return new TextDecoder('utf-16be').decode(bytes);
+  // UTF-16 is only believed of text that has the zero bytes it would have.
+  const believable = (d: TextDecoder | null) => (d && d.encoding.startsWith('utf-16') && !bytes.subarray(0, 200).includes(0) ? null : d);
+  const claimed = believable(decoder(headerCharset(contentType))) ?? believable(decoder(xmlCharset(bytes)));
   // These are valid UTF-8 byte for byte, yet mean something else: believe the claim.
   const sevenBit = !!claimed && /^(utf-16|iso-2022)/.test(claimed.encoding);
   if (!sevenBit) {
