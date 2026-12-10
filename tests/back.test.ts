@@ -210,7 +210,7 @@ describe('the remote’s 0 key opens Now Playing', () => {
     expect(where()).toEqual(['show', 0]);
     input.remove();
     // A dialog open (Share), the focus in it.
-    app.router.openDialog({ kind: 'share', episode: app.library.episodes[FEED]![0]!, show: app.library.show(FEED) });
+    app.router.openDialog({ kind: 'share', episode: app.library.episodes[FEED]![0]!, show: app.library.show(FEED), pairing: app.pairing });
     await settle();
     expect(zero().defaultPrevented).toBe(false);
     await settle();
