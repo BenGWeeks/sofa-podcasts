@@ -353,4 +353,50 @@ describe('a dialog for the signed-in account, when the account changes', () => {
     expect(publish).not.toHaveBeenCalled();
     publish.mockRestore();
   });
+
+  describe('another window saved another pairing, and its storage event hasn’t come yet', () => {
+    /** Written as the other window does, with no event here. */
+    const quietly = (user: string, approvedAt: number | null = null) => localStorage.setItem(NOSTR_KEY, JSON.stringify({ session: { ...session(user), clientSecret: 'f'.repeat(64) }, settings: { approvedAt, shareStatus: false } }));
+    const saved = () => JSON.parse(localStorage.getItem(NOSTR_KEY)!) as { session: { userPubkey: string } | null; settings: { approvedAt: number | null } };
+    const press = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((b) => b.textContent === label)!.click();
+
+    it('Sign out signs nobody out, and leaves their pairing as it was saved', async () => {
+      await signIn();
+      await openSignOut();
+      quietly(OTHER);
+      press('Sign out');
+      await settle();
+      expect(saved().session?.userPubkey).toBe(OTHER);
+      expect(app.nostr.session?.userPubkey).toBe(OTHER);
+      expect(app.toasts.map((t) => t.text)).toContain('Signed-in account changed');
+    });
+
+    it('Allow posting allows nobody', async () => {
+      await signIn();
+      app.router.openTab({ name: 'settings' });
+      await settle();
+      byKey('n-approve')!.click();
+      await settle();
+      quietly(OTHER);
+      press('Allow posting');
+      await settle();
+      expect(saved().settings.approvedAt).toBeNull();
+      expect(saved().session?.userPubkey).toBe(OTHER);
+    });
+
+    it('Share posts nothing', async () => {
+      await signIn();
+      app.nostr.approve(); app.nostrChanged();
+      const publish = vi.spyOn(app.nostr, 'publish');
+      const episode = { id: 'e', showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false };
+      app.router.openDialog({ kind: 'share', episode, pairing: app.pairing });
+      await settle();
+      quietly(OTHER, 1);
+      press('Post');
+      await settle();
+      expect(publish).not.toHaveBeenCalled();
+      expect(saved().session?.userPubkey).toBe(OTHER);
+      publish.mockRestore();
+    });
+  });
 });

@@ -322,8 +322,13 @@ class App {
     this.#syncNostr();
   }
 
-  /** Is this still the pairing a dialog was opened with? If not, say so (the dialog acts for nobody). */
+  /**
+   * Is this still the pairing a dialog was opened with? Read from storage now, just before acting
+   * (another window may have saved another pairing, and its storage event not come yet). If not,
+   * say so: the dialog acts for nobody, and writes nothing over the other window's pairing.
+   */
   stillSignedIn(pairing: string | null | undefined): boolean {
+    this.#reloadNostr();
     if (pairing === this.#pairingId()) return true;
     this.toast('Signed-in account changed');
     return false;

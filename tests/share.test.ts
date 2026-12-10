@@ -22,7 +22,10 @@ beforeEach(() => {
   vi.restoreAllMocks();
   document.body.innerHTML = '';
   app.toasts = [];
-  app.nostrPaired = app.nostrApproved = true;
+  // Paired (a pretend signer, never asked here) and allowed to post, as saved.
+  app.nostr.adopt({ getPublicKey: async () => 'a'.repeat(64), signEvent: vi.fn() } as never, { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: [], secret: null }, userPubkey: 'a'.repeat(64) });
+  app.nostr.approve();
+  app.nostrChanged();
   vi.spyOn(app.nostr, 'approve').mockReturnValue();
   vi.spyOn(app, 'nostrChanged').mockReturnValue();
   component = mount(ShareDialog, { target: document.body, props: { dialog: { kind: 'share', episode, show: undefined, pairing: app.pairing } } });
