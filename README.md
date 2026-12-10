@@ -52,7 +52,7 @@ podcasts by their feed address.
   keyboard work too: typed text followed by Enter searches).
 - **Voice search.** A microphone button beside the search box, when Sofa offers it: press OK, say
   what you want, and the first result is focused (see [Voice search](#voice-search)).
-- **Home, Search, Library**, and a gear for Settings. Home always has something to play: what
+- **Home, Search, Library, Settings.** Home always has something to play: what
   you were listening to, new episodes and your shows, then Apple's charts (Trending, News,
   Comedy, True crime, History, Science) and, with a Podcast Index key, the Lightning shows.
   Library has Up next and your shows.
