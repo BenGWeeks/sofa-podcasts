@@ -1,0 +1,34 @@
+/** Bytes to text, for feeds and other files that are not all UTF-8 and do not all say so. */
+
+function decoder(label: string | undefined): TextDecoder | null {
+  if (!label) return null;
+  try { return new TextDecoder(label.trim().toLowerCase()); } catch { return null; } // not a known charset
+}
+
+/** The charset named in a Content-Type header. */
+export function headerCharset(contentType: string): string | undefined {
+  return /;\s*charset\s*=\s*"?([^\s;"]+)/i.exec(contentType)?.[1];
+}
+
+/** The charset named in an XML declaration, which is plain ASCII in every charset that matters here. */
+export function xmlCharset(bytes: Uint8Array): string | undefined {
+  const start = new TextDecoder('latin1').decode(bytes.subarray(0, 200));
+  return /^\s*<\?xml[^>]*?\bencoding\s*=\s*["']([A-Za-z0-9._:-]+)["']/.exec(start)?.[1];
+}
+
+/**
+ * A byte order mark decides. Otherwise text that is valid UTF-8 is UTF-8, whatever it says
+ * (servers often claim another charset by default, and other text is almost never valid UTF-8 by
+ * chance). Then what the header says, then what the XML says, then UTF-8 with its errors marked.
+ */
+export function decodeText(bytes: Uint8Array, contentType = ''): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
+  const claimed = decoder(headerCharset(contentType)) ?? decoder(xmlCharset(bytes));
+  // These are valid UTF-8 byte for byte, yet mean something else: believe the claim.
+  const sevenBit = !!claimed && /^(utf-16|iso-2022)/.test(claimed.encoding);
+  if (!sevenBit) {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { /* not UTF-8 */ }
+  }
+  return (claimed ?? new TextDecoder('utf-8')).decode(bytes);
+}

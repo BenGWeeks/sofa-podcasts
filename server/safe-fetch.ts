@@ -13,6 +13,7 @@ import { isIP, type LookupFunction } from 'node:net';
 import { pipeline, type Readable } from 'node:stream';
 import { createBrotliDecompress, createGunzip } from 'node:zlib';
 import { isPublicAddress } from './address.ts';
+import { decodeText } from './charset.ts';
 
 export class FetchRefused extends Error {}
 
@@ -124,7 +125,8 @@ export async function safeFetchText(raw: string, options: SafeFetchOptions = {})
         if (size > maxBytes) throw new FetchRefused('That is too large');
         chunks.push(chunk as Buffer);
       }
-      return { status: res.status, contentType: res.headers['content-type'] ?? 'application/octet-stream', body: new TextDecoder('utf-8').decode(Buffer.concat(chunks)), finalUrl: target.url.href };
+      const contentType = res.headers['content-type'] ?? 'application/octet-stream';
+      return { status: res.status, contentType, body: decodeText(Buffer.concat(chunks), contentType), finalUrl: target.url.href };
     } finally {
       res.body.destroy();
     }
