@@ -12,12 +12,11 @@ export const isArrow = (e: KeyboardEvent): boolean => e.key.startsWith('Arrow') 
 export const isBrowserBack = (e: KeyboardEvent): boolean => (e.key === 'ArrowLeft' && e.altKey && !e.ctrlKey && !e.metaKey) || e.key === 'BrowserBack';
 
 /**
- * The remote's 0 key. The key it types decides: a 0. Only when the browser can't say what it
- * types does the physical key count (the top row's 0, or the number pad's): Shift+0 types ")" and
- * the number pad's 0 without Num Lock is Insert, and neither is a 0.
+ * The remote's 0 key: a key that types 0, and nothing else. Shift+0 types ")" and the number
+ * pad's 0 without Num Lock is Insert, and neither is a 0. A key the browser can't name is not
+ * taken as a 0 either: then the on-screen keyboard and the shortcut could disagree about it.
  */
-export const isZeroKey = (e: KeyboardEvent): boolean =>
-  !withModifier(e) && (e.key === '0' || ((!e.key || e.key === 'Unidentified') && (e.code === 'Digit0' || e.code === 'Numpad0')));
+export const isZeroKey = (e: KeyboardEvent): boolean => !withModifier(e) && e.key === '0';
 
 /** Somewhere typing goes: a 0 there is a 0, not a shortcut. */
 export function isTypingTarget(target: EventTarget | null): boolean {
