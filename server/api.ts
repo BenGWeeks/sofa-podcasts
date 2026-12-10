@@ -173,8 +173,20 @@ export function createApi(deps: ApiDeps) {
           // Home's rows from Nostr: a show's podcast:guid and an episode's guid, as the notes tag them.
           if (discovery.mode !== 'podcastindex') { send(res, 404, { error: new NoPodcastIndexKey().message }); return true; }
           if (off(res, 'podcastindex')) return true;
-          const found = await discovery.episodeByGuid(url.searchParams.get('guid') ?? '', url.searchParams.get('item') ?? '');
-          if (found) send(res, 200, found); else send(res, 404, { error: 'Not in Podcast Index' });
+          // The page gave up (the refresh's deadline, or Home left): Podcast Index is asked no more.
+          const gone = new AbortController();
+          const onClose = () => { if (!res.writableFinished) gone.abort(new Error('The page has gone')); };
+          res.once('close', onClose);
+          try {
+            const found = await discovery.episodeByGuid(url.searchParams.get('guid') ?? '', url.searchParams.get('item') ?? '', gone.signal);
+            if (gone.signal.aborted) return true;
+            if (found) send(res, 200, found); else send(res, 404, { error: 'Not in Podcast Index' });
+          } catch (e) {
+            if (gone.signal.aborted) return true;
+            throw e;
+          } finally {
+            res.off('close', onClose);
+          }
           return true;
         }
         case '/api/lightning':

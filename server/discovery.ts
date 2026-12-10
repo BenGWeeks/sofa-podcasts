@@ -231,15 +231,17 @@ export class Discovery {
    * follow-up never goes out after its source is switched off), and aborted if it is switched off
    * while under way.
    */
-  #get(source: DiscoverySource, url: string, headers?: Record<string, string>, timeoutMs?: number, maxBytes?: number): Promise<unknown> {
+  #get(source: DiscoverySource, url: string, headers?: Record<string, string>, timeoutMs?: number, maxBytes?: number, stop?: AbortSignal): Promise<unknown> {
     if (!this.#gate.allowed(source)) return Promise.reject(new SourceOff(source));
-    return this.#getJson(url, headers, timeoutMs, this.#gate.signal(source), maxBytes);
+    if (stop?.aborted) return Promise.reject(stop.reason);
+    const off = this.#gate.signal(source);
+    return this.#getJson(url, headers, timeoutMs, stop ? AbortSignal.any([off, stop]) : off, maxBytes);
   }
 
   #apple(url: string, timeoutMs?: number): Promise<unknown> { return this.#get('itunes', url, undefined, timeoutMs); }
 
-  #pi(path: string, timeoutMs?: number, maxBytes?: number): Promise<unknown> {
-    return this.#get('podcastindex', `${PI}${path}`, podcastIndexHeaders(this.#config.key!, this.#config.secret!, this.#now()), timeoutMs, maxBytes);
+  #pi(path: string, timeoutMs?: number, maxBytes?: number, stop?: AbortSignal): Promise<unknown> {
+    return this.#get('podcastindex', `${PI}${path}`, podcastIndexHeaders(this.#config.key!, this.#config.secret!, this.#now()), timeoutMs, maxBytes, stop);
   }
 
   /**
@@ -419,14 +421,15 @@ export class Discovery {
   /**
    * A show by its podcast:guid and one of its episodes by its guid, from Podcast Index (with a
    * key; Apple can't look up either). Null if it has no such show, or that show no such episode.
+   * `stop` (the page has gone): both requests are dropped, and the second is never sent.
    */
-  async episodeByGuid(guid: string, item: string): Promise<GuidEpisode | null> {
+  async episodeByGuid(guid: string, item: string, stop?: AbortSignal): Promise<GuidEpisode | null> {
     if (this.mode !== 'podcastindex') throw new NoPodcastIndexKey();
     if (!UUID.test(guid) || !validItemGuid(item)) return null;
     const key = `${guid.toLowerCase()}\n${item}`, now = this.#now();
     const kept = this.#byGuid.get(key);
     if (kept && now - kept.at < (kept.found ? BY_GUID_FOUND_S : BY_GUID_MISSING_S)) return kept.found;
-    const feed = (await this.#pi(`/podcasts/byguid?guid=${encodeURIComponent(guid.toLowerCase())}`, undefined, BY_GUID_MAX_BYTES) as { feed?: Record<string, unknown> } | null)?.feed;
+    const feed = (await this.#pi(`/podcasts/byguid?guid=${encodeURIComponent(guid.toLowerCase())}`, undefined, BY_GUID_MAX_BYTES, stop) as { feed?: Record<string, unknown> } | null)?.feed;
     const listed = feed && !Array.isArray(feed) ? fromPodcastIndex({ feeds: [feed] })[0] : undefined;
     // Only what Home shows is kept, each piece short: a huge answer can't fill the server's memory.
     const show: PodcastSummary | undefined = listed && listed.feedUrl.length <= MAX_KEPT_URL && listed.image.length <= MAX_KEPT_URL
@@ -434,7 +437,8 @@ export class Discovery {
       : undefined;
     let found: GuidEpisode | null = null;
     if (show && typeof feed!.id === 'number' && Number.isSafeInteger(feed!.id)) {
-      const episode = (await this.#pi(`/episodes/byguid?guid=${encodeURIComponent(item)}&feedid=${feed!.id}`, undefined, BY_GUID_MAX_BYTES) as { episode?: Record<string, unknown> } | null)?.episode;
+      stop?.throwIfAborted();
+      const episode = (await this.#pi(`/episodes/byguid?guid=${encodeURIComponent(item)}&feedid=${feed!.id}`, undefined, BY_GUID_MAX_BYTES, stop) as { episode?: Record<string, unknown> } | null)?.episode;
       if (episode && !Array.isArray(episode) && str(episode.guid) === item.trim()) {
         found = { show, episode: { guid: item, title: str(episode.title).slice(0, MAX_KEPT_TEXT) || 'Untitled episode' } };
       }

@@ -251,6 +251,24 @@ describe('the rows', () => {
     expect(lists).toEqual([MY_KEY, OTHER]);
   });
 
+  it('A, then B (still asking), then A again: A’s row is asked for again, not taken as fresh', async () => {
+    const other = generateSecretKey(), OTHER = getPublicKey(other);
+    const h = held((f) => (f[0]!.kinds!.includes(3) ? (f[0]!.authors![0] === OTHER ? followsOf(other)() : followsOf(ME)()) : []));
+    const { home, signInAs } = setup({ reader: h.reader });
+    const first = home.refresh();
+    for (let i = 0; i < 5; i++) await h.letGo();
+    await first;
+    expect(home.friendsOf).toBe(MY_KEY);
+    signInAs(OTHER);
+    void home.refresh();
+    await new Promise((r) => setTimeout(r, 0));
+    signInAs(MY_KEY);
+    void home.refresh();
+    await new Promise((r) => setTimeout(r, 0));
+    const lists = h.asked.filter((f) => f[0]!.kinds!.includes(3)).map((f) => f[0]!.authors![0]);
+    expect(lists).toEqual([MY_KEY, OTHER, MY_KEY]);
+  });
+
   it('the deadline (or calling it off) stops Podcast Index lookups too', async () => {
     const signals: AbortSignal[] = [];
     const { home } = setup({ resolve: (_g, _i, signal) => { signals.push(signal); return new Promise((_r, reject) => signal.addEventListener('abort', () => reject(new Error('Called off')))); }, pubkey: () => null });
@@ -318,6 +336,22 @@ describe('Podcast Index by guid (the server)', () => {
     expect(JSON.stringify(got)).not.toContain('x'.repeat(301));
     const huge = vi.fn(async () => ({ feed: { ...feed, url: `https://feeds.example.com/${'y'.repeat(3000)}` } }));
     expect(await new Discovery({ key: 'k', secret: 's', country: 'gb' }, huge, () => NOW).episodeByGuid(SHOW_A, 'ep-1')).toBeNull();
+  });
+
+  it('the page gone: both requests are called off, and the episode is never asked for', async () => {
+    const asked: string[] = [];
+    const page = new AbortController();
+    const getJson = vi.fn(async (url: string, _h?: Record<string, string>, _t?: number, signal?: AbortSignal) => {
+      asked.push(url);
+      if (url.includes('/podcasts/')) { page.abort(new Error('The page has gone')); expect(signal!.aborted).toBe(true); return { feed }; }
+      return { episode: { guid: 'ep-1', title: 'One' } };
+    });
+    await expect(new Discovery({ key: 'k', secret: 's', country: 'gb' }, getJson, () => NOW).episodeByGuid(SHOW_A, 'ep-1', page.signal)).rejects.toThrow(/gone/);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('/podcasts/byguid');
+    // Already gone: nothing is asked.
+    await expect(new Discovery({ key: 'k', secret: 's', country: 'gb' }, getJson, () => NOW).episodeByGuid(SHOW_A, 'ep-2', page.signal)).rejects.toThrow(/gone/);
+    expect(asked).toHaveLength(1);
   });
 
   it('a body past the cap is refused, the rest unread', async () => {
