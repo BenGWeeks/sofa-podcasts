@@ -204,6 +204,12 @@ describe('charts', () => {
     expect(lookups.map((u) => new URL(u).searchParams.get('id'))).toEqual(['1', '2']);
     pending[1]!.ok({ results: [{ collectionId: 2, feedUrl: 'https://example.com/2', collectionName: 'Two' }] });
     await settle();
+    // Show 1's lookup still under way: show 2's address is known already (kept as its own lookup answered).
+    appleDown = true;
+    const meanwhile = lookups.length;
+    expect(await d.feedFor('2')).toBe('https://example.com/2');
+    expect(lookups.length).toBe(meanwhile);
+    appleDown = false;
     pending[0]!.no(new Error('timed out'));
     await settle();
     appleDown = true;

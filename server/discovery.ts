@@ -32,6 +32,8 @@ const CHART_SIZE = 40;
 export const LIGHTNING_POOL = 200;
 /** A Lightning show must have published within this long. */
 export const LIGHTNING_RECENT_S = 60 * 24 * 60 * 60;
+/** Feed addresses found by lookups, kept in memory (the newest). */
+const FOUND_KEPT = 5000;
 /** A date further ahead than this (clocks a little apart) is wrong, not recent. */
 const FUTURE_SLACK_S = 10 * 60;
 const LIGHTNING_KEY = 'podcastindex:lightning';
@@ -186,6 +188,8 @@ export class Discovery {
   #filling = new Map<string, Promise<PodcastSummary[]>>();
   /** Apple feed lookups under way, by show id: opening a card shares the chart's lookup. */
   #looking = new Map<string, Promise<Map<string, string>>>();
+  /** Feed addresses lookups found, kept as soon as each lookup answers (the newest few thousand). */
+  #found = new Map<string, string>();
   #gate: SourceGate;
 
   constructor(config: DiscoveryConfig, getJson: GetJson, now: () => number = () => Math.floor(Date.now() / 1000), charts: ChartStore = new MemoryChartStore(), gate: SourceGate = OPEN_GATE) {
@@ -305,16 +309,11 @@ export class Discovery {
   /** Feed addresses from the saved charts, so most refreshes need no lookup at all. */
   #withKnownFeeds(results: PodcastSummary[]): PodcastSummary[] {
     if (results.every((r) => r.feedUrl)) return results;
-    const known = new Map<string, string>();
+    const known = new Map<string, string>(this.#found);
     for (const { id } of CHARTS) for (const r of this.#charts.get(this.#key(id))?.results ?? []) if (r.itunesId && r.feedUrl) known.set(r.itunesId, r.feedUrl);
     return results.map((r) => (r.feedUrl ? r : { ...r, feedUrl: known.get(r.itunesId ?? '') ?? '' }));
   }
 
-  /**
-   * Apple's feed addresses for these shows. One lookup per show at a time: a show already being
-   * looked up (for another chart, or a card being opened) shares that lookup; only the rest are
-   * asked for. An address found is never replaced by a lookup that found none.
-   */
   /**
    * Feed addresses for these Apple ids: one lookup for those no lookup is under way for, sharing
    * the ones under way. Each id answers for itself: a lookup that failed (or timed out) fails only
@@ -326,7 +325,11 @@ export class Discovery {
     if (fresh.length) {
       const job = (async () => {
         const found = fromItunes(await this.#apple(`https://itunes.apple.com/lookup?id=${fresh.join(',')}&entity=podcast`, CHART_TIMEOUT_MS));
-        return new Map(found.flatMap((r) => (r.itunesId && r.feedUrl ? [[r.itunesId, r.feedUrl] as const] : [])));
+        const feeds = new Map(found.flatMap((r) => (r.itunesId && r.feedUrl ? [[r.itunesId, r.feedUrl] as const] : [])));
+        // Kept at once: a card opened while another chart's lookup is still under way finds it.
+        for (const [show, url] of feeds) { this.#found.delete(show); this.#found.set(show, url); }
+        for (const old of this.#found.keys()) { if (this.#found.size <= FOUND_KEPT) break; this.#found.delete(old); }
+        return feeds;
       })();
       for (const id of fresh) this.#looking.set(id, job);
       const done = () => { for (const id of fresh) if (this.#looking.get(id) === job) this.#looking.delete(id); };

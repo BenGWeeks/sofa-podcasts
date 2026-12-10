@@ -20,6 +20,12 @@
   void loadOpmlFiles();
   // The server's config, if it didn't load at start: the switches (and the key) only count once it has.
   void app.loadConfig();
+  let retrying = $state(false);
+  /** Ask the server for its config again, here and now (it may have started since). */
+  async function retryConfig() {
+    retrying = true;
+    try { await app.loadConfig(); } finally { retrying = false; }
+  }
 
   async function importText(text: string, label: string) {
     const feeds = parseOpml(text);
@@ -184,7 +190,12 @@
         <span class="pill needs" data-key="src-lightning-needs">Needs a Podcast Index key</span>
       {/if}
     </div>
-    {#if !app.sources.known}<p class="muted small note" data-key="src-unknown">The app’s server hasn’t answered yet, so no source is contacted. These switch once it does.</p>{/if}
+    {#if !app.sources.known}
+      <div class="item">
+        <p class="muted small" data-key="src-unknown">The app’s server hasn’t answered yet, so no source is contacted. These switch once it does.</p>
+        <button class="btn" data-focusable data-key="src-retry" disabled={retrying} onclick={retryConfig}>{retrying ? 'Asking…' : 'Try again'}</button>
+      </div>
+    {/if}
     {#if app.sources.unreadable}<p class="muted small note" data-key="src-unreadable">Couldn’t read saved sources; both are off until you change them.</p>{/if}
     {#if app.sources.failed}<p class="muted small note" data-key="src-failed">Couldn’t save that setting. Nothing changed.</p>{/if}
     {#if app.sources.known && !app.sources.apple && !app.sources.lightning}<p class="muted small note">Both off: Home shows only your own shows, and Search only opens a pasted feed address. Neither source is contacted.</p>{/if}

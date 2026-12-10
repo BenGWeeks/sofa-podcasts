@@ -382,6 +382,26 @@ describe('the screens', () => {
     expect([app.sources.known, app.sources.apple, app.sources.lightning, app.sources.lightningAvailable]).toEqual([true, false, true, true]);
   });
 
+  it('Settings with the config not loaded: “Try again” asks for it there and then; the switches work once it is in', async () => {
+    app.config = config(false);
+    app.sources.known = false;
+    const fetched = vi.spyOn(api, 'config').mockRejectedValue(new Error('down'));
+    component = mount(Settings, { target: document.body });
+    await settle();
+    const retry = byKey('src-retry')!;
+    expect(retry.hasAttribute('data-focusable')).toBe(true);
+    retry.click();
+    await settle();
+    expect(fetched).toHaveBeenCalledTimes(2);
+    expect(byKey('src-retry')).not.toBeNull(); // still down
+    fetched.mockResolvedValue({ ...config(true), sources: { apple: true, lightning: false } });
+    byKey('src-retry')!.click();
+    await settle();
+    expect(byKey('src-retry')).toBeNull();
+    expect(byKey('src-apple')!.hasAttribute('disabled')).toBe(false);
+    expect(byKey('src-lightning')!.textContent).toBe('Off'); // the key is known now too
+  });
+
   it('Settings says when the saved sources couldn’t be read (both off), until one is changed', async () => {
     app.config = { ...config(true), sources: { apple: false, lightning: false }, sourcesUnreadable: true };
     app.sources.fromServer(app.config.sources, true);

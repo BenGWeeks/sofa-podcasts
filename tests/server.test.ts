@@ -208,6 +208,8 @@ describe('the switches: kept by the server, asked at every send', () => {
     const damaged: [string, (dir: string) => void][] = [
       ['not JSON', (dir) => writeFileSync(join(dir, 'sources.json'), '{"apple": fal')],
       ['not a set of switches', (dir) => writeFileSync(join(dir, 'sources.json'), '[false]')],
+      ['a switch of the wrong type', (dir) => writeFileSync(join(dir, 'sources.json'), '{"apple":"false","lightning":false}')],
+      ['a switch missing', (dir) => writeFileSync(join(dir, 'sources.json'), '{"apple":false}')],
       ['can’t be read', (dir) => mkdirSync(join(dir, 'sources.json'))], // EISDIR: not "none saved yet"
     ];
     for (const [label, damage] of damaged) {

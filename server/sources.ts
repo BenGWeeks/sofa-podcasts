@@ -67,8 +67,10 @@ export class Switches implements SourceGate {
     }
     try {
       const saved: unknown = JSON.parse(text);
-      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('not a set of switches');
-      this.#state = { ...this.#state, ...cleanSwitches(saved) };
+      // Both switches, each true or false, or it isn't understood: never half of it merged into "on".
+      const { apple, lightning } = (saved ?? {}) as Record<string, unknown>;
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved) || typeof apple !== 'boolean' || typeof lightning !== 'boolean') throw new Error('not a set of switches');
+      this.#state = { apple, lightning };
     } catch (e) { this.#failClosed(e); }
   }
 
