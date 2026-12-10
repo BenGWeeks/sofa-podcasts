@@ -33,6 +33,7 @@
     { tab: 'home', label: 'Home' },
     { tab: 'search', label: 'Search' },
     { tab: 'library', label: 'Library' },
+    { tab: 'settings', label: 'Settings' },
   ];
 
   const atRoot = (tab: Tab) => router.stack.length === 1 && router.tab === tab;
@@ -194,7 +195,6 @@
           </button>
         {/each}
       </nav>
-      <button class="tab gear" class:active={atRoot('settings')} data-focusable data-key="tab-settings" aria-label="Settings" onclick={() => choose('settings')}><Icon name="settings" /></button>
       <span class="me">
         {#if app.player.playing}<i class="onair" title="Playing" aria-label="Playing"></i>{/if}
         <AccountButton />
@@ -244,8 +244,6 @@
   .tab :global(.icon) { width: 1.8rem; height: 1.8rem; }
   /* The tab you are on, when the focus is elsewhere. */
   .tab.active:not(:focus) { color: var(--fg); background: var(--surface-2); }
-  .gear { padding: 0.9rem; border-radius: 50%; }
-  .gear :global(.icon) { width: 2.6rem; height: 2.6rem; }
   .me { display: inline-flex; align-items: center; gap: 1.2rem; }
   .onair { flex: none; width: 1rem; height: 1rem; border-radius: 50%; background: var(--fg); }
   main { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 1.5rem 4rem 4rem; scrollbar-width: none; }
