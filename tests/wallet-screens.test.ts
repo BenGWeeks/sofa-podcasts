@@ -94,7 +94,7 @@ beforeEach(async () => {
   finalUrl = FEED_URL;
   // The owner confirmed this show's feed for tips (in Boost), at the feed's own address.
   app.tipFeeds = new TipFeeds(memoryKV());
-  await app.tipFeeds.confirm(FEED_URL, { finalUrl: FEED_URL });
+  await app.tipFeeds.confirm(FEED_URL, { finalUrl: FEED_URL }, await app.tipFeeds.get(FEED_URL));
 });
 afterEach(async () => {
   if (component) await unmount(component);
@@ -468,7 +468,7 @@ describe('boost by QR code', () => {
 
     const changes: [string, () => Promise<void>, string, string][] = [
       ['another host', async () => { finalUrl = B; }, feedXml(bob), 'b.example.com'],
-      ['the same address, another guid', async () => { await app.tipFeeds.confirm(FEED_URL, { finalUrl: FEED_URL, feedGuid: 'guid-a' }); }, withGuid(feedXml(bob), 'guid-b'), 'example.com'],
+      ['the same address, another guid', async () => { await app.tipFeeds.confirm(FEED_URL, { finalUrl: FEED_URL, feedGuid: 'guid-a' }, await app.tipFeeds.get(FEED_URL)); }, withGuid(feedXml(bob), 'guid-b'), 'example.com'],
       ['confirmed without a guid, now read with one', async () => undefined, withGuid(feedXml(bob), 'guid-b'), 'example.com'],
     ];
     for (const [label, setup, xml, host] of changes) {
@@ -492,7 +492,7 @@ describe('boost by QR code', () => {
     it('Cancel pays nothing and saves nothing (first time, and when the feed has changed)', async () => {
       for (const confirmed of [false, true]) {
         app.tipFeeds = new TipFeeds(memoryKV());
-        if (confirmed) await app.tipFeeds.confirm(FEED_URL, { finalUrl: FEED_URL });
+        if (confirmed) await app.tipFeeds.confirm(FEED_URL, { finalUrl: FEED_URL }, await app.tipFeeds.get(FEED_URL));
         finalUrl = confirmed ? B : FEED_URL;
         await openSaved(episode(lnaddress), undefined, feedXml(bob));
         const closed = vi.spyOn(app.router, 'closeDialog');
@@ -580,7 +580,7 @@ describe('boost by QR code', () => {
         await open('boost');
         if (action === 'send') { byKey('boost-wallet')!.click(); await settle(); expect(sendButton()).toBeDefined(); }
         const reads = asked.filter((k) => k === 'GET /api/payment-details').length;
-        await app.tipFeeds.confirm(FEED_URL, { finalUrl: B });
+        await app.tipFeeds.confirm(FEED_URL, { finalUrl: B }, await app.tipFeeds.get(FEED_URL));
         (action === 'qr' ? byKey('boost-qr')! : action === 'wallet' ? byKey('boost-wallet')! : sendButton()!).click();
         await settle();
         expect(asked.filter((k) => k === 'GET /api/payment-details').length).toBe(reads + 1);
@@ -648,6 +648,71 @@ describe('boost by QR code', () => {
       noWayToPay();
     });
 
+    it('a code asked for while another feed was confirmed (a stale reply) is not shown; the feed is read afresh', async () => {
+      let release!: () => void;
+      replies['POST /api/qr/invoice'] = () => new Promise((ok) => { release = () => ok(INVOICE); });
+      await open('boost');
+      byKey('boost-qr')!.click();
+      await vi.waitFor(() => expect(release).toBeDefined());
+      await app.tipFeeds.confirm(FEED_URL, { finalUrl: B }, await app.tipFeeds.get(FEED_URL)); // another dialog, meanwhile
+      release();
+      await settle();
+      expect(qr()).toBeNull();
+      expect(byKey('boost-notice')!.textContent).toContain('so that code isn’t shown');
+      expect(byKey('boost-feed')!.textContent).toBe('This show’s feed has changed to example.com, “Show”. Use the new feed for tips?');
+      noWayToPay();
+    });
+
+    it('a code on screen goes when the show’s confirmed feed changes, and it says why', async () => {
+      replies['POST /api/qr/invoice'] = () => INVOICE;
+      await open('boost');
+      byKey('boost-qr')!.click();
+      await settle();
+      expect(qr()).not.toBeNull();
+      await app.tipFeeds.confirm(FEED_URL, { finalUrl: B }, await app.tipFeeds.get(FEED_URL));
+      await settle(1300); // the next tick
+      expect(qr()).toBeNull();
+      expect(byKey('boost-notice')!.textContent).toBe('Code hidden: the feed confirmed for this show’s tips changed. If you scanned it, check your phone before paying.');
+      expect(byKey('boost-feed')).not.toBeNull(); // asked again
+      noWayToPay();
+    });
+
+    it('a stale first-time prompt for A, after B was confirmed meanwhile: saves nothing over B, and shows the prompt as it is now', async () => {
+      app.tipFeeds = new TipFeeds(memoryKV());
+      await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
+      expect(byKey('boost-feed')!.textContent).toBe('Feed: example.com, “Show”');
+      await app.tipFeeds.confirm(FEED_URL, { finalUrl: B }, undefined); // another dialog confirmed B
+      byKey('boost-confirm-feed')!.click();
+      await settle();
+      expect(await app.tipFeeds.get(FEED_URL)).toMatchObject({ finalUrl: B });
+      // Read afresh: A is now a change from B, and asked as one.
+      expect(byKey('boost-feed')!.textContent).toBe('This show’s feed has changed to example.com, “Show”. Use the new feed for tips?');
+      noWayToPay();
+      expect(payCalls()).toEqual([]);
+    });
+
+    it('a Send that may have gone stays said during the fresh read and after it, even when the read finds no tips', async () => {
+      wallet();
+      replies['POST /api/boost/prepare'] = () => PREPARED;
+      replies['POST /api/boost/confirm'] = () => ({ error: 'That did not work' });
+      statuses['POST /api/boost/confirm'] = 502;
+      await open('boost');
+      byKey('boost-wallet')!.click();
+      await settle();
+      let answer!: () => void;
+      replies['GET /api/payment-details'] = () => new Promise((ok) => { answer = () => ok({ raw: feedXml(undefined) }); }); // no value block now
+      sendButton()!.click();
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      flushSync();
+      const MAY = 'This may have gone through: check your wallet before trying again.';
+      expect(text()).toContain('Checking payment details');
+      expect(byKey('boost-notice')!.textContent).toBe(MAY);
+      answer();
+      await settle();
+      expect(byKey('boost-no-tips')!.textContent).toBe('This show doesn’t take tips.');
+      expect(byKey('boost-notice')!.textContent).toBe(MAY);
+    });
+
     it('a send error goes back to a fresh read, never to the old choices: a feed changed meanwhile is asked about first', async () => {
       wallet();
       replies['POST /api/boost/prepare'] = () => PREPARED;
@@ -661,7 +726,7 @@ describe('boost by QR code', () => {
       sendButton()!.click();
       await settle();
       expect(asked.filter((k) => k === 'GET /api/payment-details').length).toBe(reads + 1);
-      expect(text()).toContain('Not sure this went through: check your wallet before trying again.');
+      expect(byKey('boost-notice')!.textContent).toBe('This may have gone through: check your wallet before trying again.');
       expect(byKey('boost-feed')!.textContent).toBe('This show’s feed has changed to b.example.com, “Show”. Use the new feed for tips?');
       noWayToPay();
       finalUrl = FEED_URL;
@@ -749,7 +814,7 @@ describe('boost by QR code', () => {
     await settle();
     [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith('Send'))!.click();
     await settle();
-    expect(text()).toContain('Not sure this went through: check your wallet before trying again.');
+    expect(byKey('boost-notice')!.textContent).toBe('This may have gone through: check your wallet before trying again.');
   });
 });
 

@@ -113,7 +113,13 @@ there is no budget for this: every payment is approved on the phone.
     the new feed for tips?", and only that explicit choice makes it the tip feed.
   - Before every payment action (Show QR code, Pay from wallet, Send) Boost checks the saved tip
     feed again; if another feed was confirmed meanwhile, it reads the feed afresh (asking again)
-    and pays nothing. A failed Send goes back to a fresh read too, never to the earlier choices.
+    and pays nothing. A failed Send goes back to a fresh read too, never to the earlier choices,
+    and "This may have gone through: check your wallet before trying again" stays on screen
+    whatever that read finds. A QR code is shown only if the confirmed feed is unchanged when it
+    arrives, and a code on screen is hidden (saying why) if the confirmed feed changes.
+  - A confirmation saves only over what was saved when the owner was asked (checked in the same
+    storage transaction as the write): if another feed was confirmed meanwhile, nothing is saved
+    and the prompt is shown again as it now stands.
   - Nothing else ever sets the tip feed: library reads, refreshes and saved episodes play no part
     in it, and records from earlier test versions are not read (the first tip asks).
   - The episode is looked for only inside that confirmed read: by its exact guid, then its audio

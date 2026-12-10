@@ -15,6 +15,7 @@
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost } from '../../../shared/payments.ts';
   import { episodeDetails, readPaymentFeed, sameFeed, type FeedRead } from '../../lib/feed/payment-details.ts';
+  import { TipFeedChanged, type TipFeed } from '../../lib/feed/tip-feeds.ts';
   import { qrRecipient, UNUSABLE_MESSAGE, type ValueBlock } from '../../lib/value.ts';
   import type { EventTemplate } from 'nostr-tools/pure';
   import { sats } from '../actions.ts';
@@ -38,6 +39,8 @@
   /** This dialog's read, offered to the owner: first for this show, or the feed has changed since they confirmed one. */
   let offer = $state.raw<FeedRead | null>(null);
   let changed = $state(false);
+  /** What was saved when the owner was asked (none: the first time): the confirm saves only over exactly that. */
+  let offerBasedOn: TipFeed | undefined;
   /** The read in use: the confirmed feed, as read here. Everything paid comes from it. */
   let read: FeedRead | null = null;
   /** Why it is untippable, when the reason is the feed itself. */
@@ -76,6 +79,14 @@
   let prepared = $state<PreparedPayment | null>(null);
   let result = $state<PaymentResult | null>(null);
   let error = $state('');
+  /**
+   * What the owner must see whatever the feed check now says: a payment that may have gone, or a
+   * code taken away. Kept through a fresh read and after it, until the dialog closes.
+   */
+  let notice = $state('');
+  const MAY_HAVE_GONE = 'This may have gone through: check your wallet before trying again.';
+  const CODE_HIDDEN = 'Code hidden: the feed confirmed for this show’s tips changed. If you scanned it, check your phone before paying.';
+  const CODE_NOT_SHOWN = 'The feed confirmed for this show’s tips changed, so that code isn’t shown. If you scanned one, check your phone before paying.';
   let noteStatus = $state('');
   /** Boosts of this episode under way or in the last 24 hours: shown before a fresh Send. */
   let recent = $state<RecentBoost[]>([]);
@@ -122,7 +133,14 @@
     // Timed from when it was asked for, not when the answer came: time on the way only shortens it.
     const askedAt = performance.now(), askedAtWall = Date.now();
     try {
+      const using = read;
       const got = await payApi.qrInvoice({ sats: amount, message, value });
+      // The feed confirmed for tips changed while it was asked for: this code isn't shown.
+      if (!gone && (read !== using || !(await confirmedIs(using)))) {
+        notice = CODE_NOT_SHOWN;
+        void checkDetails();
+        return;
+      }
       const at = performance.now();
       if (gone || asked.amount !== amount || asked.message !== message || got.sats !== amount) return;
       // The code pays exactly who the button named, or it isn't shown.
@@ -179,7 +197,7 @@
       }
       const confirmed = await app.tipFeeds.get(episode.showKey);
       if (gone || mine !== checks) return;
-      if (!sameFeed(confirmed, got)) { offer = got; changed = !!confirmed; check = 'confirm'; return; }
+      if (!sameFeed(confirmed, got)) { offer = got; offerBasedOn = confirmed; changed = !!confirmed; check = 'confirm'; return; }
       settleCheck(got);
     } catch {
       if (!gone && mine === checks) check = 'failed';
@@ -197,16 +215,22 @@
 
   /**
    * "Use this feed for tips": saved as the show's tip feed, and only once that is saved does
-   * anything follow (the usual choices; nothing is paid in this step). Not saved: says so, and stops.
+   * anything follow (the usual choices; nothing is paid in this step). Saved only over what was
+   * saved when the owner was asked: if another feed was confirmed meanwhile, nothing is saved and
+   * the feed is read afresh, so the owner sees the prompt as it is now. Not saved: says so, and stops.
    */
   async function confirmFeed() {
-    const got = offer, mine = checks;
+    const got = offer, basedOn = offerBasedOn, mine = checks;
     if (!got || gone || busy) return;
     busy = true;
     try {
-      await app.tipFeeds.confirm(episode.showKey, { finalUrl: got.finalUrl, feedGuid: got.feedGuid });
-    } catch {
-      if (!gone && mine === checks) { offer = null; check = 'not-saved'; }
+      await app.tipFeeds.confirm(episode.showKey, { finalUrl: got.finalUrl, feedGuid: got.feedGuid }, basedOn);
+    } catch (e) {
+      if (!gone && mine === checks) {
+        offer = null;
+        if (e instanceof TipFeedChanged) void checkDetails();
+        else check = 'not-saved';
+      }
       return;
     } finally { busy = false; }
     if (gone || mine !== checks) return;
@@ -221,12 +245,17 @@
    */
   async function stillConfirmed(): Promise<boolean> {
     const using = read;
-    let confirmed;
-    try { confirmed = await app.tipFeeds.get(episode.showKey); } catch { confirmed = undefined; }
+    const ok = await confirmedIs(using);
     if (gone) return false;
-    if (using && read === using && check === 'done' && sameFeed(confirmed, using)) return true;
+    if (ok && using && read === using && check === 'done') return true;
     void checkDetails();
     return false;
+  }
+
+  /** Is `using` (a read) exactly the feed saved as confirmed for this show now? */
+  async function confirmedIs(using: FeedRead | null): Promise<boolean> {
+    if (!using) return false;
+    try { return sameFeed(await app.tipFeeds.get(episode.showKey), using); } catch { return false; }
   }
 
   async function review() {
@@ -285,13 +314,15 @@
     } catch (e) {
       // 400: refused before anything was sent. Anything else (the server unreachable or failing
       // part-way): it can't be known whether money moved.
-      const said = e instanceof ApiError && e.status === 400 ? e.message : 'Not sure this went through: check your wallet before trying again.';
+      const refused = e instanceof ApiError && e.status === 400 ? e.message : '';
+      // Anything but a refusal: it may have gone. Said until the dialog closes, whatever the read says next.
+      if (!refused) notice = MAY_HAVE_GONE;
       prepared = null;
       note = null;
       step = 'choose';
       // Never back to the old choices: the feed is read afresh (and checked against the confirmed one) first.
       if (!gone) void checkDetails();
-      error = said;
+      error = refused;
     }
   }
 
@@ -339,8 +370,21 @@
     document.addEventListener('visibilitychange', resumed);
     window.addEventListener('focus', resumed);
     window.addEventListener('pageshow', resumed);
+    /** A check of the confirmed feed under way (one at a time). */
+    let checkingFeed = false;
     const timer = setInterval(async () => {
       if (timeUp() || !invoice) return;
+      // While a code is shown: if the feed confirmed for this show's tips changes, it goes, and it says why.
+      if (!checkingFeed) {
+        checkingFeed = true;
+        const shown = invoice.id, using = read;
+        void confirmedIs(using).then((ok) => {
+          if (ok || gone || invoice?.id !== shown) return;
+          hideCode();
+          notice = CODE_HIDDEN;
+          void checkDetails();
+        }).finally(() => { checkingFeed = false; });
+      }
       // The recipient can say when it is paid (LUD-21): ask every few seconds.
       if (!invoice.verifiable || asking.has(invoice.id) || Math.floor(now / 1000) % 3) return;
       const id = invoice.id;
@@ -359,6 +403,7 @@
 </script>
 
 <Frame title="Boost “{episode.title}”" wide>
+  {#if notice}<p class="warn" data-key="boost-notice" role="status">{notice}</p>{/if}
   {#if step === 'unresolved' && unresolved.length}
     <p>Not sure {unresolved.length === 1 ? 'this payment' : 'these payments'} from your wallet went through. {unresolved.length === 1 ? 'It counts' : 'They count'} against the daily budget until you check your wallet.</p>
     <ul class="splits unresolved">

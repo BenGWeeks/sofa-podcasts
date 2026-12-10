@@ -18,6 +18,14 @@ export interface TipFeed {
 
 const PREFIX = 'tip-feed:';
 
+/** What the owner was asked about isn't what is saved any more (another dialog confirmed a feed meanwhile). */
+export class TipFeedChanged extends Error {
+  constructor() { super('The feed confirmed for this show’s tips changed meanwhile'); }
+}
+
+const same = (a: TipFeed | undefined, b: TipFeed | undefined) =>
+  a === b || (!!a && !!b && a.finalUrl === b.finalUrl && a.feedGuid === b.feedGuid && a.confirmedAt === b.confirmedAt);
+
 const isTipFeed = (v: unknown): v is TipFeed => {
   const t = v as TipFeed | undefined;
   return !!t && typeof t.finalUrl === 'string' && t.finalUrl.startsWith('https://')
@@ -34,11 +42,17 @@ export class TipFeeds {
     return isTipFeed(saved) ? saved : undefined;
   }
 
-  /** The owner confirmed this feed for the show's tips: resolves once it is saved; throws if it couldn't be. */
-  async confirm(showKey: string, read: { finalUrl: string; feedGuid?: string }): Promise<TipFeed> {
+  /**
+   * The owner confirmed this feed for the show's tips, asked when `basedOn` was what was saved
+   * (none: the first time). Saved only if that is still so, checked in the same transaction as
+   * the write; otherwise TipFeedChanged, and nothing is saved. Resolves once it is saved; throws
+   * if it couldn't be.
+   */
+  async confirm(showKey: string, read: { finalUrl: string; feedGuid?: string }, basedOn: TipFeed | undefined): Promise<TipFeed> {
     if (!read.finalUrl.startsWith('https://')) throw new Error('Only an https feed can be confirmed');
     const feed: TipFeed = { finalUrl: read.finalUrl, ...(read.feedGuid ? { feedGuid: read.feedGuid } : {}), confirmedAt: Date.now() };
-    await this.#kv.set(PREFIX + showKey, feed);
+    const saved = await this.#kv.swap(PREFIX + showKey, (now) => same(isTipFeed(now) ? now : undefined, basedOn), feed);
+    if (!saved) throw new TipFeedChanged();
     return feed;
   }
 }

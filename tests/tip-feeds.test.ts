@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../src/lib/api.ts';
 import { trimFeed } from '../src/lib/feed/parse.ts';
-import { TipFeeds } from '../src/lib/feed/tip-feeds.ts';
+import { TipFeedChanged, TipFeeds } from '../src/lib/feed/tip-feeds.ts';
 import { memoryKV } from '../src/lib/kv.ts';
 import { Library } from '../src/lib/library/library.svelte.ts';
 
@@ -18,18 +18,32 @@ describe('the confirmed feeds', () => {
   it('a confirm resolves once it is saved, and is read back as saved; another show has none', async () => {
     const tips = new TipFeeds(memoryKV());
     expect(await tips.get('show')).toBeUndefined();
-    await tips.confirm('show', { finalUrl: A, feedGuid: 'guid-a' });
+    await tips.confirm('show', { finalUrl: A, feedGuid: 'guid-a' }, await tips.get('show'));
     expect(await tips.get('show')).toMatchObject({ finalUrl: A, feedGuid: 'guid-a' });
     expect(await tips.get('other')).toBeUndefined();
-    await tips.confirm('show', { finalUrl: A }); // confirmed again, now with no guid: replaced
+    await tips.confirm('show', { finalUrl: A }, await tips.get('show')); // confirmed again, now with no guid: replaced
     expect((await tips.get('show'))!.feedGuid).toBeUndefined();
+  });
+
+  it('a confirm saves only over what the owner was asked about: if another was confirmed meanwhile, nothing is saved', async () => {
+    const tips = new TipFeeds(memoryKV());
+    const B = 'https://b.example.com/feed.xml';
+    // A first-time prompt for A, while B gets confirmed elsewhere.
+    await tips.confirm('show', { finalUrl: B }, undefined);
+    await expect(tips.confirm('show', { finalUrl: A }, undefined)).rejects.toBeInstanceOf(TipFeedChanged);
+    expect((await tips.get('show'))!.finalUrl).toBe(B);
+    // A prompt based on an older confirmation: refused too; based on the current one: saved.
+    const b = await tips.get('show');
+    await tips.confirm('show', { finalUrl: A, feedGuid: 'g' }, b);
+    await expect(tips.confirm('show', { finalUrl: B }, b)).rejects.toBeInstanceOf(TipFeedChanged);
+    expect(await tips.get('show')).toMatchObject({ finalUrl: A, feedGuid: 'g' });
   });
 
   it('a confirm that can’t be saved throws (nothing counts as confirmed)', async () => {
     const kv = memoryKV();
-    kv.set = async () => { throw new Error('quota'); };
+    kv.swap = async () => { throw new Error('quota'); };
     const tips = new TipFeeds(kv);
-    await expect(tips.confirm('show', { finalUrl: A })).rejects.toThrow('quota');
+    await expect(tips.confirm('show', { finalUrl: A }, undefined)).rejects.toThrow('quota');
     expect(await tips.get('show')).toBeUndefined();
   });
 
@@ -40,7 +54,7 @@ describe('the confirmed feeds', () => {
     const tips = new TipFeeds(kv);
     expect(await tips.get('show')).toBeUndefined();
     expect(await tips.get('odd')).toBeUndefined();
-    await expect(tips.confirm('show', { finalUrl: 'http://a.example.com/feed.xml' })).rejects.toThrow();
+    await expect(tips.confirm('show', { finalUrl: 'http://a.example.com/feed.xml' }, await tips.get('show'))).rejects.toThrow();
   });
 
   it('the library never writes one: subscribing, refreshing and unsubscribing leave no confirmed feed', async () => {

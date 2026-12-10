@@ -8,6 +8,11 @@ export interface KV {
   list<T>(prefix: string): Promise<Record<string, T>>;
   /** Save and delete together: all of it, or none. */
   change(save: Record<string, unknown>, remove?: string[]): Promise<void>;
+  /**
+   * Save `value` only if what is saved now passes `expected` (read and written in one
+   * transaction, so nothing can come between). Says whether it was saved.
+   */
+  swap(key: string, expected: (now: unknown) => boolean, value: unknown): Promise<boolean>;
 }
 
 export function memoryKV(): KV {
@@ -21,6 +26,11 @@ export function memoryKV(): KV {
       const copy = structuredClone(save);
       for (const key of remove) map.delete(key);
       for (const [key, value] of Object.entries(copy)) map.set(key, value);
+    },
+    swap: async (key, expected, value) => {
+      if (!expected(structuredClone(map.get(key)))) return false;
+      map.set(key, structuredClone(value));
+      return true;
     },
   };
 }
@@ -72,6 +82,16 @@ export function idbKV(name = 'sofa-podcasts', store = 'kv'): KV {
         for (const [key, value] of entries) last = s.put(value, key);
         return last;
       });
+    },
+    swap: async (key, expected, value) => {
+      let saved = false;
+      await run('readwrite', (s) => {
+        const now = s.get(key);
+        // Still in the same transaction: the check and the write can't be split by another.
+        now.addEventListener('success', () => { if (expected(now.result)) { saved = true; s.put(value, key); } });
+        return now;
+      });
+      return saved;
     },
   };
 }

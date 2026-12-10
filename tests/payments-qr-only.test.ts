@@ -47,7 +47,7 @@ async function boost(value: ValueBlock | undefined, feedNow = feedXml(value), sh
   feed = feedNow;
   // The owner confirmed this show's feed for tips (in Boost).
   app.tipFeeds = new TipFeeds(memoryKV());
-  await app.tipFeeds.confirm('https://example.com/feed', { finalUrl: 'https://example.com/feed' });
+  await app.tipFeeds.confirm('https://example.com/feed', { finalUrl: 'https://example.com/feed' }, await app.tipFeeds.get('https://example.com/feed'));
   const dialog = { kind: 'boost', episode: episode(value), show: show ?? { key: 'https://example.com/feed', feedUrl: 'https://example.com/feed', title: 'Show' } };
   component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
   flushSync();
