@@ -47,9 +47,11 @@ export function approvalPage(url: unknown): string {
   }
 }
 
-/** What the pairing screen says the app will ask to sign. */
-export function pairingAsks(autoStatus: boolean = AUTO_STATUS): string {
-  return `Sofa Podcasts asks only to sign notes${autoStatus ? ' and “now listening” statuses' : ''}. Your private key never leaves your phone.`;
+/** What the pairing screen says the app will ask to sign: exactly what PERMISSIONS asks for. */
+export function pairingAsks(autoStatus: boolean = AUTO_STATUS, zaps: boolean = ZAPS): string {
+  const kinds = ['notes', ...(autoStatus ? ['“now listening” statuses'] : []), ...(zaps ? ['zap requests'] : [])];
+  const list = kinds.length > 1 ? `${kinds.slice(0, -1).join(', ')} and ${kinds.at(-1)}` : kinds[0];
+  return `Sofa Podcasts asks only to sign ${list}. Your private key never leaves your phone.`;
 }
 
 /** Every relay of a pairing attempt closed before an answer came: nothing can arrive now. */
@@ -197,6 +199,12 @@ export function startPairing(options: PairingOptions): Pairing {
   const secret = bytesToHex(generateSecretKey()).slice(0, 16);
   const uri = pairingUri(clientSecret, secret, options);
   const relays = [...options.relays];
+  // No relay to listen on (none configured, or all filtered out): nothing can ever arrive.
+  if (!relays.length) {
+    const session = Promise.reject(new PairingUnreachable('No relay is set for pairing'));
+    session.catch(() => undefined); // told to whoever listens; never unhandled
+    return { uri, session, cancel: () => {} };
+  }
   const abort = new AbortController();
   const pool = (options.discoveryPool ?? newPool)();
   let claimed = false, over = false, sub: { close(reason?: string): void } | null = null;

@@ -1,7 +1,7 @@
 // The whole app, driven as the remote drives it. Sofa sends Back as Alt+Left: the browser goes
 // back, but only if nothing in the app cancels the key. No server, signer, relay or microphone.
 import { flushSync, mount, unmount } from 'svelte';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Signer } from '../src/lib/nostr/index.ts';
 
 vi.mock('../src/lib/kv.ts', async (original) => {
@@ -51,6 +51,8 @@ const App = (await import('../src/ui/App.svelte')).default;
 let component: Record<string, unknown>;
 
 const settle = async (ms = 80) => { await new Promise((r) => setTimeout(r, ms)); flushSync(); };
+/** Settle until `check` holds (the browser's history steps land late on a busy machine), up to 5 s. */
+const until = async (check: () => boolean) => { for (let i = 0; i < 100 && !check(); i++) await settle(50); };
 const focused = () => (document.activeElement as HTMLElement | null)?.dataset.key ?? document.activeElement?.tagName;
 const byKey = (key: string) => document.querySelector<HTMLElement>(`[data-key="${key}"]`)!;
 function keydown(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
@@ -304,6 +306,9 @@ describe('Share and Back', () => {
 });
 
 describe('Pairing and Back', () => {
+  // Pairing listens on a relay (faked: the pool only notes it); the rest of the app reads none.
+  beforeEach(() => { app.config.nostrRelays = ['wss://relay.example.com']; });
+  afterEach(() => { app.config.nostrRelays = []; });
   const saved = { clientSecret: '1'.repeat(64), bunker: { pubkey: '2'.repeat(64), relays: ['wss://relay.example.com'], secret: null }, userPubkey: '3'.repeat(64) };
   it('once Back is pressed, a phone that answers late pairs nothing and closes nothing; before, it does', async () => {
     const { BunkerSigner } = await import('nostr-tools/nip46');
@@ -349,7 +354,7 @@ describe('Pairing and Back', () => {
     expect(where()).toEqual(['settings', 1]);
     expect(app.toasts).toHaveLength(0);
     answers.at(-2)!(); // the QR code's
-    await settle();
+    await until(() => app.router.dialogs.length === 0); // adopted, then closed (after the app has seen it)
     expect(app.nostrPaired).toBe(true);
     expect(where()).toEqual(['settings', 0]);
     app.unpairNostr();
@@ -358,6 +363,9 @@ describe('Pairing and Back', () => {
 });
 
 describe('A pairing started under one account', () => {
+  // Pairing listens on a relay (faked: the pool only notes it); the rest of the app reads none.
+  beforeEach(() => { app.config.nostrRelays = ['wss://relay.example.com']; });
+  afterEach(() => { app.config.nostrRelays = []; });
   const OTHER = { clientSecret: 'f'.repeat(64), bunker: { pubkey: 'e'.repeat(64), relays: ['wss://relay.example.com'], secret: null }, userPubkey: 'd'.repeat(64) };
   it('another window paired meanwhile (its storage event not here yet): the phone’s answer is dropped, its signer closed, said once', async () => {
     const { BunkerSigner } = await import('nostr-tools/nip46');
@@ -374,7 +382,7 @@ describe('A pairing started under one account', () => {
     await settle();
     localStorage.setItem(NOSTR_KEY, JSON.stringify({ session: OTHER, settings: { approvedAt: null, shareStatus: false } }));
     answer();
-    await settle();
+    await until(() => app.router.dialogs.length === 0);
     expect(app.nostr.session?.userPubkey).toBe(OTHER.userPubkey); // theirs, kept
     expect(close).toHaveBeenCalledTimes(1); // ours, dropped
     expect(app.router.dialogs).toHaveLength(0);
@@ -408,15 +416,18 @@ describe('A pairing started under one account', () => {
 });
 
 describe('The pairing screen', () => {
+  // Pairing listens on a relay (faked: the pool only notes it); the rest of the app reads none.
+  beforeEach(() => { app.config.nostrRelays = ['wss://relay.example.com']; });
+  afterEach(() => { app.config.nostrRelays = []; });
   const POINTER = { pubkey: '2'.repeat(64), relays: ['wss://relay.example.com'], secret: null };
-  type Captured = { onauth?: (url: string) => void; answer: () => void; close: ReturnType<typeof vi.fn> };
+  type Captured = { onauth?: (url: string) => void; answer: () => void; fail: (e: Error) => void; close: ReturnType<typeof vi.fn> };
   async function withFakeSigners(run: (made: Captured[]) => Promise<void>) {
     const { BunkerSigner } = await import('nostr-tools/nip46');
     const made: Captured[] = [];
     const spy = vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation((_sk, _bp, params) => {
-      const c: Captured = { onauth: params?.onauth, answer: () => {}, close: vi.fn(async () => {}) };
+      const c: Captured = { onauth: params?.onauth, answer: () => {}, fail: () => {}, close: vi.fn(async () => {}) };
       made.push(c);
-      return { bp: { ...POINTER }, close: c.close, connect: async () => undefined, getPublicKey: () => new Promise<string>((r) => { c.answer = () => r('c'.repeat(64)); }) } as never;
+      return { bp: { ...POINTER }, close: c.close, connect: async () => undefined, getPublicKey: () => new Promise<string>((r, j) => { c.answer = () => r('c'.repeat(64)); c.fail = j; }) } as never;
     });
     app.router.openTab({ name: 'settings' });
     await settle();
@@ -441,7 +452,7 @@ describe('The pairing screen', () => {
       await settle();
       expect(made).toHaveLength(1);
       history.back(); // no key: the browser's Back alone
-      await settle();
+      await until(() => app.router.dialogs.length === 1);
       expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['pair']);
       expect(made[0]!.close).toHaveBeenCalledTimes(1);
       made[0]!.answer();
@@ -464,12 +475,67 @@ describe('The pairing screen', () => {
     });
   });
 
-  it('says it asks to sign notes only (Now listening is locked off)', async () => {
+  it('says what it asks to sign: notes, zap requests only with zaps, never statuses (Now listening is locked off)', async () => {
+    const { ZAPS } = await import('../shared/features.ts');
     await withFakeSigners(async () => {
       app.router.openDialog({ kind: 'pair', pairing: app.pairing });
       await settle();
-      expect(text()).toContain('asks only to sign notes.');
+      expect(text()).toContain(ZAPS ? 'asks only to sign notes and zap requests.' : 'asks only to sign notes.');
       expect(text().toLowerCase()).not.toContain('now listening');
+    });
+  });
+
+  it('Try again starts over: the scan instructions back, the failure gone', async () => {
+    await withFakeSigners(async () => {
+      const { FakePool } = await import('./pairing-fakes.ts');
+      app.router.openDialog({ kind: 'pair', pairing: app.pairing });
+      await settle();
+      const sub = FakePool.made.at(-1)!.subs.at(-1)!;
+      sub.params.onclose!(sub.relays.map((url) => ({ url, reason: 'connection failed' })));
+      await settle();
+      expect(text()).toContain('No answer from a signer');
+      Array.from(document.querySelectorAll<HTMLElement>('[role=dialog] button')).find((b) => b.textContent === 'Try again')!.click();
+      await settle();
+      expect(text()).toContain('Scan this with your signer app');
+      expect(text()).not.toContain('No answer from a signer');
+      expect(text()).not.toContain('Try again');
+    });
+  });
+
+  it('a pasted bunker’s approval page is shown on its keyboard (the dialog on top), and goes when that attempt does', async () => {
+    await withFakeSigners(async (made) => {
+      const top = () => [...document.querySelectorAll('[role=dialog]')].at(-1)!;
+      const under = () => [...document.querySelectorAll('[role=dialog]')].at(-2);
+      const paste = async () => {
+        Array.from(document.querySelectorAll<HTMLElement>('[role=dialog] button')).find((b) => b.textContent!.includes('bunker'))!.click();
+        await settle();
+        window.dispatchEvent(Object.assign(new Event('paste', { cancelable: true }), { clipboardData: { getData: () => `bunker://${POINTER.pubkey}?relay=wss%3A%2F%2Frelay.example.com` } }));
+        await settle();
+        document.querySelector<HTMLElement>('[data-key="dlg-submit"]')!.click();
+        await settle();
+      };
+      app.router.openDialog({ kind: 'pair', pairing: app.pairing });
+      await settle();
+      await paste();
+      made.at(-1)!.onauth!('https://nsec.app/approve?token=abc');
+      await settle();
+      expect(top().textContent).toContain('Approve on your phone');
+      expect(top().querySelectorAll('svg[aria-label="QR code"]')).toHaveLength(1);
+      expect(under()!.textContent).not.toContain('Approve on your phone');
+      // Back (the browser's own): the attempt ends, and nothing is left asking for approval.
+      history.back();
+      await until(() => app.router.dialogs.length === 1);
+      expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['pair']);
+      expect(top().textContent).not.toContain('Approve on your phone');
+      // Again, and the attempt fails: the keyboard's approval goes with it.
+      await paste();
+      made.at(-1)!.onauth!('https://nsec.app/approve?token=def');
+      await settle();
+      expect(top().textContent).toContain('Approve on your phone');
+      made.at(-1)!.fail(new Error('The signer said no'));
+      await settle();
+      expect(top().textContent).not.toContain('Approve on your phone');
+      expect(app.toasts.map((t) => t.text)).toContain('The signer said no');
     });
   });
 

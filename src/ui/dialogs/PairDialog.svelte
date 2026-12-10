@@ -3,16 +3,22 @@
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import { approvalPage, connectBunker, pairingAsks, startPairing, type Pairing, type SavedSession, type Signer } from '../../lib/nostr/signer.ts';
+  import Approval from '../parts/Approval.svelte';
   import QrCode from '../parts/QrCode.svelte';
   import Frame from './Frame.svelte';
 
   let { dialog }: { dialog: Extract<Dialog, { kind: 'pair' }> } = $props();
   let pairing = $state<Pairing | null>(null);
-  let status = $state('Scan this with your signer app (for example Amber), then approve the connection on your phone.');
+  const SCAN = 'Scan this with your signer app (for example Amber), then approve the connection on your phone.';
+  let status = $state(SCAN);
   let failed = $state(false);
-  /** The signer's approval page (nsec.app and the like), shown as a QR code to open on the phone. */
+  /**
+   * The signer's approval page (nsec.app and the like), shown as a QR code to open on the phone:
+   * the QR code attempt's here, a pasted bunker's on its keyboard (the dialog on top). Each is
+   * cleared when its attempt ends.
+   */
   let approval = $state('');
-  const onAuth = (url: string) => { const page = approvalPage(url); if (page && !gone) approval = page; };
+  let typedApproval = $state('');
 
   /** The bunker:// string being connected to. */
   let typed: AbortController | null = null;
@@ -42,9 +48,14 @@
 
   function begin() {
     failed = false;
+    status = SCAN;
     approval = '';
-    const mine = pairing = startPairing({ relays: app.config.nostrRelays, appName: 'Sofa Podcasts', onAuth });
+    const mine: Pairing = pairing = startPairing({
+      relays: app.config.nostrRelays, appName: 'Sofa Podcasts',
+      onAuth: (url) => { const page = approvalPage(url); if (page && !gone && pairing === mine) approval = page; },
+    });
     mine.session.then((done) => paired(done, 'qr'), () => {
+      if (pairing === mine) approval = '';
       if (gone || pairing !== mine) return;
       failed = true;
       status = 'No answer from a signer. Try again, or use a bunker:// string.';
@@ -62,17 +73,22 @@
     app.router.openDialog({
       kind: 'keyboard', title: 'Paste a bunker:// string', submitLabel: 'Connect', secret: true,
       hint: 'From your signer app: “bunker://…”. Never paste your nsec (private key) anywhere.',
+      approval: () => typedApproval,
       onSubmit: async (value, keyboardGone) => {
         typed?.abort(); // pressed twice: the last one counts
         const mine = typed = new AbortController();
+        typedApproval = '';
         // Given up the moment the keyboard goes, however it goes.
         if (keyboardGone.aborted) mine.abort(); else keyboardGone.addEventListener('abort', () => mine.abort(), { once: true });
+        const onAuth = (url: string) => { const page = approvalPage(url); if (page && typed === mine && !mine.signal.aborted) typedApproval = page; };
         try {
           const done = await connectBunker(value, mine.signal, onAuth);
           if (mine.signal.aborted) { void done.signer.close?.().catch(() => undefined); return; }
           await paired(done, 'typed');
         } catch (e) {
           if (!mine.signal.aborted) app.toast((e as Error).message, 'error');
+        } finally {
+          if (typed === mine) typedApproval = ''; // this attempt is over, however it ended
         }
       },
     });
@@ -81,15 +97,9 @@
 
 <Frame title="Pair your Nostr signer" wide>
   <div class="pair">
-    {#if approval}<QrCode text={approval} />{:else if pairing}<QrCode text={pairing.uri} />{/if}
+    {#if approval}<Approval url={approval} />{:else if pairing}<QrCode text={pairing.uri} />{/if}
     <div class="side">
-      {#if approval}
-        <p data-key="pair-approve"><strong>Approve on your phone</strong></p>
-        <p class="muted">Your signer asks you to approve Sofa Podcasts on its page: scan this code to open it, then approve.</p>
-        <p class="muted small"><bdi>{new URL(approval).host}</bdi></p>
-      {:else}
-        <p class:muted={!failed}>{status}</p>
-      {/if}
+      {#if !approval}<p class:muted={!failed}>{status}</p>{/if}
       <p class="muted small">{pairingAsks()}</p>
       <div class="row">
         <button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>Cancel</button>

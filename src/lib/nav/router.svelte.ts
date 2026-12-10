@@ -18,7 +18,7 @@ import type { Episode, Show } from '../types.ts';
 export type Pairing = string | null;
 
 export type Dialog =
-  | { kind: 'keyboard'; title: string; value?: string; hint?: string; submitLabel?: string; secret?: boolean; onSubmit: (value: string, gone: AbortSignal) => void | Promise<void> }
+  | { kind: 'keyboard'; title: string; value?: string; hint?: string; submitLabel?: string; secret?: boolean; onSubmit: (value: string, gone: AbortSignal) => void | Promise<void>; /** A signer's approval page to show over the keys (read when drawn; its attempt sets and clears it). */ approval?: () => string }
   | { kind: 'confirm'; title: string; body: string; confirmLabel: string; cancelLabel?: string; danger?: boolean; onConfirm: () => void | Promise<void>; pairing?: Pairing }
   | { kind: 'boost'; episode: Episode; show?: Show }
   | { kind: 'share'; episode: Episode; show?: Show; pairing: Pairing }

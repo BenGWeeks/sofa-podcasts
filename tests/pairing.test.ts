@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SimplePool } from 'nostr-tools/pool';
 import { decrypt, encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
+import { AUTO_STATUS, ZAPS } from '../shared/features.ts';
 import { PairingCancelled, PairingUnreachable, PERMISSIONS, approvalPage, pairingAsks, startPairing } from '../src/lib/nostr/signer.ts';
 import { FakePool, codeParts, deliver, fakePool, phoneAnswer } from './pairing-fakes.ts';
 
@@ -175,16 +176,28 @@ describe('pairing by QR code', () => {
     for (const bad of ['http://nsec.app/a', 'javascript:alert(1)', 'https://u:p@nsec.app/a', 'data:text/html,x', `https://nsec.app/${'a'.repeat(2100)}`, 7]) expect(approvalPage(bad), String(bad)).toBe('');
   });
 
-  it('the pairing screen mentions status signing only when Now listening is built in', () => {
-    expect(pairingAsks(false)).not.toMatch(/now listening/i);
-    expect(pairingAsks(true)).toMatch(/now listening/i);
-    expect(pairingAsks()).toBe(pairingAsks(false)); // locked off in this build
+  it('the pairing screen names exactly what is asked for: notes, statuses with Now listening, zap requests with zaps', () => {
+    expect(pairingAsks(false, false)).toBe('Sofa Podcasts asks only to sign notes. Your private key never leaves your phone.');
+    expect(pairingAsks(true, false)).toBe('Sofa Podcasts asks only to sign notes and “now listening” statuses. Your private key never leaves your phone.');
+    expect(pairingAsks(false, true)).toBe('Sofa Podcasts asks only to sign notes and zap requests. Your private key never leaves your phone.');
+    expect(pairingAsks(true, true)).toBe('Sofa Podcasts asks only to sign notes, “now listening” statuses and zap requests. Your private key never leaves your phone.');
+    expect(pairingAsks()).toBe(pairingAsks(AUTO_STATUS, ZAPS)); // this build
+    expect(PERMISSIONS.includes('sign_event:9734')).toBe(ZAPS);
+    expect(PERMISSIONS.includes('sign_event:30315')).toBe(AUTO_STATUS);
+  });
+
+  it('no relay to listen on (none set, or all filtered out): it ends at once, before anything is asked', async () => {
+    const pairing = startPairing({ relays: [], appName: 'x', discoveryPool: fakePool, signerPool: fakePool });
+    await expect(pairing.session).rejects.toBeInstanceOf(PairingUnreachable);
+    expect(FakePool.made).toHaveLength(0);
+    pairing.cancel(); // harmless
   });
 
   it('asks only for what this build uses: no status permission while Now listening is locked off', () => {
-    expect(PERMISSIONS).toEqual(['get_public_key', 'sign_event:1']);
+    const expected = ['get_public_key', 'sign_event:1', ...(ZAPS ? ['sign_event:9734'] : [])];
+    expect(PERMISSIONS).toEqual(expected);
     const pairing = startPairing({ relays: RELAYS, appName: 'x', discoveryPool: fakePool, signerPool: fakePool });
-    expect(new URL(pairing.uri).searchParams.get('perms')).toBe('get_public_key,sign_event:1');
+    expect(new URL(pairing.uri).searchParams.get('perms')).toBe(expected.join(','));
     pairing.cancel();
   });
 });
