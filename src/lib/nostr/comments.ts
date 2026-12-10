@@ -525,13 +525,16 @@ export async function addAuthors(comments: { pubkey: string; author: Author }[],
       throwIfAborted(signal);
       for (const e of candidates.slice(i, i + BATCH)) if (!newest.has(e.pubkey) && signedEvent(e)) newest.set(e.pubkey, e);
     }
-    // Kept for the session only from a finished answer: a partial one may lack a newer profile,
-    // so its names are used this time and asked for again next time.
+    // Kept for the session (a profile, or none) only for an author a finished relay was asked
+    // about: a partial answer may lack a newer profile, and a guard may have kept someone out of
+    // the question. Anything else found is used this time only, and asked for again next time.
     const found = new Map(wanted.map((pubkey) => [pubkey, newest.has(pubkey) ? parseProfile(newest.get(pubkey)!) : null]));
-    // "No profile" is kept only for an author a finished relay was really asked about (a guard may
-    // have kept someone out of the question: they are asked about again next time).
-    if (answered) for (const [pubkey, profile] of found) { if (profile || !askedOf || askedOf.has(pubkey)) profiles.set(pubkey, profile); }
-    else for (const c of comments) { const known = found.get(c.pubkey); if (known) c.author = { name: known.name || c.author.name, picture: known.picture }; }
+    const settled = (pubkey: string) => answered && (!askedOf || askedOf.has(pubkey));
+    for (const [pubkey, profile] of found) if (settled(pubkey)) profiles.set(pubkey, profile);
+    for (const c of comments) {
+      const known = found.get(c.pubkey);
+      if (known && !settled(c.pubkey)) c.author = { name: known.name || c.author.name, picture: known.picture };
+    }
   }
   for (const c of comments) {
     if (own && c.pubkey === own.pubkey) continue;

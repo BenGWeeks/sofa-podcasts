@@ -118,6 +118,38 @@ describe('the app’s readers', () => {
     for (const m of sentAnywhere()) expect(m).toContain(B);
   });
 
+  it('B’s profile from a relay that closes before EOSE, the other asked only about C: shown, not kept; asked about after signing out', async () => {
+    const { addAuthors } = await import('../src/lib/nostr/comments.ts');
+    const { finalizeEvent, generateSecretKey, getPublicKey } = await import('nostr-tools/pure');
+    const bKey = generateSecretKey(), B2 = getPublicKey(bKey);
+    const profileOfB = finalizeEvent({ kind: 0, created_at: Math.floor(Date.now() / 1000) - 60, tags: [], content: JSON.stringify({ name: 'Bee' }) }, bKey);
+    // The configured relay (asked about B and C) sends B's profile, then closes without EOSE; the
+    // fallback (asked about C only) finishes.
+    class Mixed extends FakeSocket {
+      override send(data: string) {
+        super.send(data);
+        const sub = (JSON.parse(data) as string[])[1];
+        setTimeout(() => {
+          if (this.url === 'wss://mine.example.com') { this.onmessage?.({ data: JSON.stringify(['EVENT', sub, profileOfB]) } as MessageEvent); this.onclose?.(); }
+          else this.onmessage?.({ data: JSON.stringify(['EOSE', sub]) } as MessageEvent);
+        }, 1);
+      }
+    }
+    let signedIn = true;
+    const guard = keyGuard({ configured: () => ['wss://mine.example.com'], keys: () => [signedIn ? B2 : null] });
+    const r = new SocketReader(Mixed as unknown as typeof WebSocket, guard);
+    const profiles = new Map();
+    const people = [{ pubkey: B2, author: { name: 'b', picture: '' } }, { pubkey: C, author: { name: 'c', picture: '' } }];
+    await addAuthors(people, { relays: ['wss://mine.example.com', 'wss://nos.lol'], reader: r, profiles, maxWaitMs: 50, now: Math.floor(Date.now() / 1000) });
+    expect(people[0]!.author.name).toBe('Bee'); // shown this time
+    expect(profiles.has(B2)).toBe(false); // not kept: no relay asked about B finished
+    expect(profiles.has(C)).toBe(true);
+    signedIn = false;
+    FakeSocket.all = [];
+    await addAuthors([{ pubkey: B2, author: { name: 'b', picture: '' } }], { relays: ['wss://nos.lol'], reader: r, profiles, maxWaitMs: 50, now: Math.floor(Date.now() / 1000) });
+    expect(sentAnywhere().some((m) => m.includes(B2))).toBe(true);
+  });
+
   it('B alone, signing in before the sockets open: nothing is sent', async () => {
     const asking = reader().query(FALLBACKS, [{ kinds: [0], authors: [B] }], { maxWaitMs: 30 });
     app.nostr.adopt({ getPublicKey: async () => B, signEvent: vi.fn() } as never, { clientSecret: 'f'.repeat(64), bunker: { pubkey: 'e'.repeat(64), relays: [], secret: null }, userPubkey: B });
