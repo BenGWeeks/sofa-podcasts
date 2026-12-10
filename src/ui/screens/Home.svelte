@@ -46,10 +46,10 @@
   <h1>{greeting}</h1>
   {#if fresh && discovery}<p class="muted intro">Pick a show to listen. Subscribe, and its new episodes appear here first.</p>{/if}
   {#if fresh && !discovery}
-    <p class="muted intro">Apple charts and Lightning shows are off, so there is nothing to suggest. Search for a show, or switch them on in Settings.</p>
+    <p class="muted intro">Apple Podcasts and Lightning shows are off, so there is nothing to suggest. Paste a show’s feed address, or turn a source on in Settings.</p>
     <div class="row off">
-      <button class="btn" data-focusable data-autofocus data-key="home-search" onclick={() => app.router.openTab({ name: 'search' })}>Search for a show</button>
-      <button class="btn" data-focusable data-key="home-settings" onclick={() => app.router.openTab({ name: 'settings' })}>Settings</button>
+      <button class="btn" data-focusable data-autofocus data-key="home-search" onclick={() => app.router.openTab({ name: 'search' })}>Paste a feed address</button>
+      <button class="btn" data-focusable data-key="home-settings" onclick={() => app.router.openTab({ name: 'settings' })}>Turn on a source in Settings</button>
     </div>
   {/if}
   {#if fresh && opmlFiles}

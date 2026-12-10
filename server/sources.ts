@@ -1,0 +1,82 @@
+/**
+ * Which directories may be contacted: the owner's switches in Settings → Discovery, kept by this
+ * server (in the data folder), not by the page. Every request to a directory asks `allowed` at
+ * the moment it is sent, so a lookup that follows a reply, or a refresh behind a saved chart,
+ * never goes out after its source is switched off; switching one off also aborts its requests
+ * still under way.
+ */
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import type { DiscoverySource, SourceSwitches } from '../shared/api.ts';
+
+const NAMES: Record<DiscoverySource, string> = { itunes: 'Apple Podcasts', podcastindex: 'Podcast Index' };
+
+/** A request to a directory switched off in Settings. */
+export class SourceOff extends Error {
+  readonly source: DiscoverySource;
+  constructor(source: DiscoverySource) { super(`${NAMES[source]} is switched off in Settings`); this.source = source; }
+}
+
+/** What Discovery asks before each request. */
+export interface SourceGate {
+  allowed(source: DiscoverySource): boolean;
+  /** Aborted when the source is switched off. */
+  signal(source: DiscoverySource): AbortSignal;
+}
+
+/** Every source allowed (tests, and the dev server's fallback). */
+export const OPEN_GATE: SourceGate = { allowed: () => true, signal: () => new AbortController().signal };
+
+/** Only booleans count: anything else in a saved file or a request is ignored. */
+export function cleanSwitches(v: unknown): Partial<SourceSwitches> {
+  if (!v || typeof v !== 'object') return {};
+  const { apple, lightning } = v as Record<string, unknown>;
+  return { ...(typeof apple === 'boolean' ? { apple } : {}), ...(typeof lightning === 'boolean' ? { lightning } : {}) };
+}
+
+export class Switches implements SourceGate {
+  #file: string | null;
+  #hasKey: boolean;
+  #state: SourceSwitches;
+  #controllers: Record<DiscoverySource, AbortController> = { itunes: new AbortController(), podcastindex: new AbortController() };
+  #onError: (e: unknown) => void;
+
+  /** `file`: where they are kept (null: only in memory). Both are on until switched off. */
+  constructor(file: string | null, hasKey: boolean, onError: (e: unknown) => void = () => undefined) {
+    this.#file = file;
+    this.#hasKey = hasKey;
+    this.#onError = onError;
+    let saved: Partial<SourceSwitches> = {};
+    try { if (file) saved = cleanSwitches(JSON.parse(readFileSync(file, 'utf8'))); } catch { /* none yet, or damaged: both on */ }
+    this.#state = { apple: true, lightning: true, ...saved };
+  }
+
+  /** The switches as saved (Lightning's is kept even without a key; it only counts with one). */
+  get(): SourceSwitches { return { ...this.#state }; }
+
+  allowed(source: DiscoverySource): boolean {
+    return source === 'itunes' ? this.#state.apple : this.#hasKey && this.#state.lightning;
+  }
+
+  signal(source: DiscoverySource): AbortSignal { return this.#controllers[source].signal; }
+
+  /** Change them, save them, and stop whatever a source switched off still has under way. */
+  set(change: Partial<SourceSwitches>): SourceSwitches {
+    const before = { itunes: this.allowed('itunes'), podcastindex: this.allowed('podcastindex') };
+    this.#state = { ...this.#state, ...cleanSwitches(change) };
+    for (const source of ['itunes', 'podcastindex'] as const) {
+      if (before[source] && !this.allowed(source)) {
+        this.#controllers[source].abort(new SourceOff(source));
+        this.#controllers[source] = new AbortController();
+      }
+    }
+    if (this.#file) {
+      try {
+        mkdirSync(dirname(this.#file), { recursive: true });
+        writeFileSync(`${this.#file}.tmp`, JSON.stringify(this.#state));
+        renameSync(`${this.#file}.tmp`, this.#file);
+      } catch (e) { this.#onError(e); /* in force until a restart */ }
+    }
+    return this.get();
+  }
+}

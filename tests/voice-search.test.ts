@@ -18,7 +18,7 @@ let signals: AbortSignal[];
 let afterClose: (() => void) | undefined;
 const mounted: Record<string, unknown>[] = [];
 const onText = vi.fn();
-const config = { discovery: 'itunes' as const, nostrRelays: [], envWallet: false, mockWallet: false, defaultDailyBudgetSats: 0, version: 't' };
+const config = { discovery: 'itunes' as const, sources: { apple: true, lightning: true }, nostrRelays: [], envWallet: false, mockWallet: false, defaultDailyBudgetSats: 0, version: 't' };
 
 beforeEach(() => {
   vi.restoreAllMocks();

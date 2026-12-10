@@ -48,7 +48,17 @@ export type DictationError = 'locked' | 'busy' | 'invalid' | 'rate_limited' | 'f
 /** POST /api/dictate: what the viewer said, or a short message to show. */
 export type DictationReply = { ok: true; text: string } | { ok: false; error: DictationError; message: string };
 
+/** Settings → Discovery's switches, kept by the server: a source switched off is never contacted. */
+export interface SourceSwitches {
+  /** Apple Podcasts: charts and search. */
+  apple: boolean;
+  /** Podcast Index's Lightning shows and search (only with a key). */
+  lightning: boolean;
+}
+
 export interface ServerConfig {
+  /** The discovery switches as the server keeps them. */
+  sources: SourceSwitches;
   /** Sofa's control socket is there: voice search can be offered. */
   dictation: boolean;
   /** `podcastindex` when a Podcast Index key is set in .env (only that: the key never reaches the page). */

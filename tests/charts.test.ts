@@ -143,6 +143,47 @@ describe('charts', () => {
     await expect(new Discovery({ country: 'gb' }, web({}), undefined, new FileChartStore(file)).chart()).rejects.toThrow('timed out');
   });
 
+  it('opening a card while the chart’s lookup for it is under way shares that lookup (one, not two)', async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const lookups: string[] = [];
+    const get = vi.fn((url: string) => {
+      if (url.includes('/rss/toppodcasts')) return Promise.resolve({ feed: { entry: [entry('1', 'One')] } });
+      if (url.includes('/lookup')) { lookups.push(url); return new Promise((ok) => { answer = ok; }); }
+      return Promise.reject(new Error('no'));
+    });
+    const d = new Discovery({ country: 'gb' }, get);
+    await d.chart();
+    await settle();
+    const opened = d.feedFor('1');
+    await settle();
+    expect(lookups).toHaveLength(1);
+    answer({ results: [{ collectionId: 1, feedUrl: 'https://example.com/1', collectionName: 'One' }] });
+    expect(await opened).toBe('https://example.com/1');
+    expect(lookups).toHaveLength(1);
+  });
+
+  it('a refresh of all-new shows whose lookup finds no feeds keeps the last playable chart: only cards with a feed address count', async () => {
+    let now = 1_000_000;
+    let rss: unknown = { feed: { entry: [entry('1', 'One')] } };
+    let lookup: unknown = LOOKUP;
+    const get = vi.fn((url: string) => {
+      if (url.includes('/rss/toppodcasts')) return Promise.resolve(rss);
+      if (url.includes('/lookup')) return Promise.resolve(lookup);
+      return Promise.reject(new Error('no'));
+    });
+    const d = new Discovery({ country: 'gb' }, get, () => now);
+    await d.chart();
+    await settle();
+    expect((await d.chart()).map((r) => [r.title, r.feedUrl])).toEqual([['One', 'https://example.com/1']]);
+    // An hour later: a chart of shows never seen, and Apple knows no feed for them.
+    now += CHART_FRESH_MS / 1000 + 1;
+    rss = { feed: { entry: [entry('8', 'Eight'), entry('9', 'Nine')] } };
+    lookup = { results: [] };
+    await d.refreshChart('top');
+    await settle();
+    expect((await d.chart()).map((r) => [r.title, r.feedUrl])).toEqual([['One', 'https://example.com/1']]);
+  });
+
   it('a one-show chart whose lookup comes back empty keeps its show; a lookup under way is the refresh (one, never two)', async () => {
     let answer: (v: unknown) => void = () => undefined;
     const lookups: string[] = [];
@@ -292,6 +333,17 @@ describe('the Lightning shows (Podcast Index value feeds)', () => {
     const before = get.mock.calls.length;
     await Promise.all([d.refreshLightning(), d.refreshLightning()]);
     expect(get.mock.calls.length).toBe(before + 1);
+  });
+
+  it('a date more than a day ahead isn’t recent: an episode’s falls back to the feed’s last update', () => {
+    const old = NOW - 200 * day, ahead = NOW + 365 * day;
+    const shows = lightningShows({ feeds: [
+      feed(1, { lastUpdateTime: old, newestItemPubdate: ahead }), // the reviewer's case: out
+      feed(2, { lastUpdateTime: NOW - day, newestItemPubdate: ahead }), // falls back to a recent update: in
+      feed(3, { lastUpdateTime: ahead }), // only a future update: out
+      feed(4, { lastUpdateTime: old, newestItemPubdate: NOW + 3600 }), // clocks a little apart: in
+    ] }, NOW);
+    expect(shows.map((s) => s.title)).toEqual(['Value 2', 'Value 4']);
   });
 
   it('recent means the newest episode when Podcast Index gives its date, else the feed’s last update', () => {

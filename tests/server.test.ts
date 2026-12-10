@@ -1,6 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { createApi, isOwnRequest } from '../server/api.ts';
 import { Discovery, fromItunes, fromPodcastIndex, podcastIndexHeaders } from '../server/discovery.ts';
 import { loadEnv, parseDotEnv, type Env } from '../server/env.ts';
@@ -96,14 +100,18 @@ describe('discovery routes: the page says which source, the key stays here', () 
   const directory = () => vi.fn(async (url: string, _init?: RequestInit) => new Response(JSON.stringify(url.includes('podcastindex') ? { feeds: [{ url: 'https://example.com/pi', title: 'PI' }] } : { results: [{ feedUrl: 'https://example.com/apple', collectionName: 'Apple' }] })));
   const withKey = { ...env, podcastIndexKey: 'KEY12345', podcastIndexSecret: 'SECRET12345' };
 
-  it('nothing is contacted until the page asks for an enabled row or a search (no warm-up at start)', async () => {
+  it('the service, started as `npm start` does, contacts nothing by itself (no warm-up)', async () => {
     const fetch = directory();
     vi.stubGlobal('fetch', fetch);
+    const { serve } = await import('../server/main.ts');
+    const server = await serve({ ...withKey, port: 0, dataDir: mkdtempSync(join(tmpdir(), 'sofa-start-')) }, 't', '/nonexistent');
     try {
-      createApi({ env: withKey, version: 't', allowedHosts: () => HOSTS });
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 100));
       expect(fetch).not.toHaveBeenCalled();
-    } finally { vi.unstubAllGlobals(); }
+    } finally {
+      await new Promise((r) => server.close(r));
+      vi.unstubAllGlobals();
+    }
   });
 
   it('without a key: no Lightning shows, and no Podcast Index search (never Apple instead); nothing asked', async () => {
@@ -159,6 +167,87 @@ describe('discovery routes: the page says which source, the key stays here', () 
       const config = await ask(api, '/api/config');
       for (const out of [apple, pi, config]) { expect(out.body).not.toContain('KEY12345'); expect(out.body).not.toContain('SECRET12345'); }
       expect(JSON.parse(config.body).discovery).toBe('podcastindex');
+    } finally { vi.unstubAllGlobals(); }
+  });
+});
+
+describe('the switches: kept by the server, asked at every send', () => {
+  const ask = async (api: ReturnType<typeof createApi>, path: string, method = 'GET', body?: unknown) => {
+    const { res, out } = fakeRes();
+    const r = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), {
+      headers: { host: '127.0.0.1:5177', 'x-sofa-podcasts': '1', ...(method === 'GET' ? {} : { origin: 'http://127.0.0.1:5177' }) }, method, url: path,
+    }) as unknown as IncomingMessage;
+    await api(r, res);
+    return out;
+  };
+  const withKey = { ...env, podcastIndexKey: 'KEY12345', podcastIndexSecret: 'SECRET12345' };
+  const fresh = (dataDir = mkdtempSync(join(tmpdir(), 'sofa-src-'))) => createApi({ env: { ...withKey, dataDir }, version: 't', allowedHosts: () => HOSTS });
+  const directory = () => vi.fn(async (url: string, _init?: RequestInit) => new Response(JSON.stringify(url.includes('podcastindex') ? { feeds: [] } : { results: [{ feedUrl: 'https://example.com/apple', collectionName: 'Apple' }] })));
+  const appleUrls = (fetch: ReturnType<typeof vi.fn>) => fetch.mock.calls.map(([u]) => String(u)).filter((u) => u.includes('apple.com'));
+
+  it('are saved in the data folder: a restart (or another tab) gets the same; junk is ignored', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sofa-src-'));
+    const api = fresh(dir);
+    expect(JSON.parse((await ask(api, '/api/sources')).body)).toEqual({ apple: true, lightning: true });
+    expect(JSON.parse((await ask(api, '/api/sources', 'PUT', { apple: false, lightning: 'no', other: 1 })).body)).toEqual({ apple: false, lightning: true });
+    expect(JSON.parse(readFileSync(join(dir, 'sources.json'), 'utf8'))).toEqual({ apple: false, lightning: true });
+    const again = fresh(dir);
+    expect(JSON.parse((await ask(again, '/api/config')).body).sources).toEqual({ apple: false, lightning: true });
+    expect((await ask(again, '/api/sources', 'PUT', 'x')).status).toBe(400);
+    // A change needs the page's origin, like any other that does something.
+    const { res, out } = fakeRes();
+    await again(Object.assign(Readable.from([Buffer.from('{"apple":true}')]), { headers: { host: '127.0.0.1:5177', 'x-sofa-podcasts': '1' }, method: 'PUT', url: '/api/sources' }) as unknown as IncomingMessage, res);
+    expect(out.status).toBe(403);
+  });
+
+  it('a source switched off is refused (403), whatever a tab asks, and nothing is sent', async () => {
+    const fetch = directory();
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const api = fresh();
+      await ask(api, '/api/sources', 'PUT', { apple: false, lightning: false });
+      for (const path of ['/api/search?q=x&source=itunes', '/api/search?q=x&source=podcastindex', '/api/trending', '/api/trending?chart=news', '/api/lightning', '/api/feed-url?id=123']) {
+        const out = await ask(api, path);
+        expect([path, out.status]).toEqual([path, 403]);
+        expect(JSON.parse(out.body).error).toMatch(/switched off/);
+      }
+      expect(fetch).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('the replay: Trending held open, Apple switched off, then released: what was under way is aborted, and no Apple request follows', async () => {
+    let release: (r: Response) => void = () => undefined;
+    const fetch = vi.fn((url: string, _init?: RequestInit) => {
+      if (url.includes('/rss/toppodcasts')) return new Promise<Response>((ok) => { release = ok; }); // ignores its signal: the send-time check must hold alone
+      return Promise.resolve(new Response(JSON.stringify({ results: [] })));
+    });
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const api = fresh();
+      const trending = ask(api, '/api/trending');
+      await new Promise((r) => setTimeout(r, 10));
+      expect(appleUrls(fetch)).toHaveLength(1);
+      const signal = fetch.mock.calls[0]![1]!.signal!;
+      expect(signal.aborted).toBe(false);
+      await ask(api, '/api/sources', 'PUT', { apple: false });
+      expect(signal.aborted).toBe(true); // what was under way is stopped
+      // Released anyway: shows without feed addresses, whose lookup would follow.
+      release(new Response(JSON.stringify({ feed: { entry: [{ id: { attributes: { 'im:id': '1' } }, 'im:name': { label: 'One' } }] } })));
+      await trending;
+      await new Promise((r) => setTimeout(r, 20));
+      expect(appleUrls(fetch)).toHaveLength(1); // no lookup, no marketing feed, nothing more
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('switched on again: asked again', async () => {
+    const fetch = directory();
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const api = fresh();
+      await ask(api, '/api/sources', 'PUT', { apple: false });
+      await ask(api, '/api/sources', 'PUT', { apple: true });
+      expect((await ask(api, '/api/search?q=x&source=itunes')).status).toBe(200);
+      expect(appleUrls(fetch)).toHaveLength(1);
     } finally { vi.unstubAllGlobals(); }
   });
 });

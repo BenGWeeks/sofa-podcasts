@@ -28,9 +28,12 @@ It is its own app with its own design, and is not affiliated with any other podc
   Library has Up next and your shows.
 - **Media keys.** Play/pause, next/previous and seek work through the browser's Media Session,
   which is also how Sofa's "now playing" (and Nod.ie) sees what's playing, over MPRIS.
-- **Discovery**, two switches in Settings → Discovery, saved on the TV. A source switched off is
-  never contacted, by the page or by the server (which fetches nothing at start: only what Home
-  or Search asks for).
+- **Discovery**, two switches in Settings → Discovery, kept by the local server
+  (`~/.config/sofa-podcasts/sources.json`), so every tab and every restart has the same ones. A
+  source switched off is never contacted: the server fetches nothing at start, asks the switches
+  as it sends each directory request (follow-up lookups and refreshes behind a saved chart
+  included), aborts that source's requests still under way when it is switched off, and answers
+  403 to any tab asking for it.
   - **Apple Podcasts (charts and search)** (on unless switched off): Home's Trending and category
     rows, from Apple's keyless charts for `PODCAST_COUNTRY`, and Search while Lightning shows are
     off.
@@ -45,8 +48,9 @@ It is its own app with its own design, and is not affiliated with any other podc
     unmarked).
 
   With both off, Home shows only your own rows (continue listening, new episodes and your
-  shows), and Search says "Search is off. Turn on a source in Settings, or paste a feed
-  address.": a pasted feed address still opens.
+  shows; with none, "Paste a feed address" and "Turn on a source in Settings"), and Search says
+  "Search is off. Turn on a source in Settings, or paste a feed address.": a pasted feed
+  address still opens.
   The last good charts and Lightning shows are kept on disk and shown at once, so Home works
   when a directory doesn't answer. A feed address typed into Search opens that feed. The bolt is
   only a hint from the directory: tipping, where unlocked, reads who to pay from the feed itself.
@@ -200,8 +204,9 @@ How it fits with Sofa, using standard web APIs only:
   feed changes the id, it counts as a new episode, and the old one keeps its place. Progress of an episode that is in none of your lists
   is dropped at the first start after 180 days. The app is made for one window at a time (Sofa
   opens one): two at once can overwrite each other's changes.
-  OPML files to import go in `~/.config/sofa-podcasts/import/`. The server keeps one file of its
-  own, `~/.config/sofa-podcasts/charts.json` (the last good charts).
+  OPML files to import go in `~/.config/sofa-podcasts/import/`. The server keeps two files of its
+  own: `~/.config/sofa-podcasts/charts.json` (the last good charts) and `sources.json` (the
+  discovery switches).
 
 ## Remote
 
@@ -339,8 +344,11 @@ API for the page, on 127.0.0.1 only:
 
 - `/api/search?q=&source=`: exactly the source the page names (`podcastindex`, only with a key,
   or `itunes`); none or any other is refused, never assumed. `/api/trending?chart=`, `/api/feed-url?id=`:
-  Apple. `/api/lightning`: the Lightning shows (404 without a key). The last good charts and
-  Lightning shows are saved in `~/.config/sofa-podcasts/charts.json`.
+  Apple. `/api/lightning`: the Lightning shows (404 without a key). Each answers 403 while its
+  source is switched off. The last good charts and Lightning shows are saved in
+  `~/.config/sofa-podcasts/charts.json`; a refresh whose shows have no feed address never
+  replaces a chart that has some.
+- `GET`/`PUT /api/sources`: the discovery switches, `{ "apple": true, "lightning": true }`.
 - `/api/fetch?url=`: feeds, chapters, transcripts, OPML and Lightning-address lookups, which
   most podcast hosts don't allow a web page to fetch directly (no CORS). It refuses anything that
   is not a public address (loopback, private, link-local and the like, however it is written,
@@ -354,7 +362,8 @@ API for the page, on 127.0.0.1 only:
 
 Every API call must name this server in its Host header, come from its own origin, and carry
 an `x-sofa-podcasts` header, so other websites open in a browser can't use it. Only GET is
-accepted, apart from that one POST, whose contents are ignored. Pages get a strict Content-Security-Policy.
+accepted, apart from that one POST, whose contents are ignored, and `PUT /api/sources` (the
+discovery switches: two true/false values, nothing else is read). Pages get a strict Content-Security-Policy.
 
 ## Project layout
 

@@ -1,11 +1,11 @@
 /** Calls to the app's small local server (server/api.ts). */
-import { CLIENT_HEADER, type ChartId, type DictationReply, type DiscoverySource, type PodcastSummary, type ServerConfig } from '../../shared/api.ts';
+import { CLIENT_HEADER, type ChartId, type DictationReply, type DiscoverySource, type PodcastSummary, type ServerConfig, type SourceSwitches } from '../../shared/api.ts';
 
 export class ApiError extends Error {}
 
 async function get(path: string, init: RequestInit = {}): Promise<Response> {
   let res: Response;
-  try { res = await fetch(path, { ...init, headers: { [CLIENT_HEADER]: '1' } }); } catch { throw new ApiError('The app’s server is not running'); }
+  try { res = await fetch(path, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), [CLIENT_HEADER]: '1' } }); } catch { throw new ApiError('The app’s server is not running'); }
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try { message = ((await res.json()) as { error?: string }).error ?? message; } catch { /* not JSON */ }
@@ -16,6 +16,7 @@ async function get(path: string, init: RequestInit = {}): Promise<Response> {
 
 export const api = {
   config: async (): Promise<ServerConfig> => (await get('/api/config')).json(),
+  saveSources: async (switches: SourceSwitches): Promise<SourceSwitches> => (await get('/api/sources', { method: 'PUT', body: JSON.stringify(switches), headers: { 'content-type': 'application/json' } })).json(),
   search: async (q: string, source: DiscoverySource): Promise<PodcastSummary[]> => ((await (await get(`/api/search?q=${encodeURIComponent(q)}&source=${source}`)).json()) as { results: PodcastSummary[] }).results,
   /** Home's Lightning shows (the server has a Podcast Index key). */
   lightning: async (): Promise<PodcastSummary[]> => ((await (await get('/api/lightning')).json()) as { results: PodcastSummary[] }).results,

@@ -37,7 +37,7 @@ const FEED_RETRIES = 5;
 const DEFAULT_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net'];
 
 class App {
-  config = $state<ServerConfig>({ discovery: 'itunes', nostrRelays: DEFAULT_RELAYS, envWallet: false, mockWallet: false, defaultDailyBudgetSats: 1000, dictation: false, version: VERSION });
+  config = $state<ServerConfig>({ discovery: 'itunes', sources: { apple: true, lightning: true }, nostrRelays: DEFAULT_RELAYS, envWallet: false, mockWallet: false, defaultDailyBudgetSats: 1000, dictation: false, version: VERSION });
   toasts = $state<Toast[]>([]);
   wallet = $state<WalletStatus>({ configured: false, source: null, walletLabel: null, enabled: false, mock: false, dailyBudgetSats: 1000, spentTodaySats: 0, satsPerMinute: 10, streamingShows: [] });
   nostrPaired = $state(false);
@@ -49,7 +49,7 @@ class App {
 
   router = new Router();
   /** Which discovery sources are switched on (Settings → Discovery). */
-  sources = new Sources(globalThis.localStorage ?? null, () => this.config.discovery === 'podcastindex');
+  sources = new Sources(globalThis.localStorage ?? null, () => this.config.discovery === 'podcastindex', (s) => api.saveSources(s));
   library = new Library(idbKV());
   walletSource = new WalletSource(storageStateStore(localStorage));
   payments: PaymentService;
@@ -92,6 +92,7 @@ class App {
     this.router.start();
     try {
       this.config = await api.config();
+      this.sources.fromServer(this.config.sources);
       // Rebuild with the .env budget default now that we know it.
       this.payments = new PaymentService({
         state: storageStateStore(localStorage),

@@ -20,7 +20,7 @@ const Settings = (await import('../src/ui/screens/Settings.svelte')).default;
 const summary = (n: number, value = false): PodcastSummary => ({ feedUrl: `https://example.com/${n}.xml`, title: `Show ${n}`, author: 'Host', image: '', source: value ? 'podcastindex' : 'itunes', ...(value ? { value: true as const } : {}) });
 const APPLE = [summary(1), summary(2)];
 const LIGHTNING = [summary(10, true), summary(11, true)];
-const config = (key: boolean): ServerConfig => ({ discovery: key ? 'podcastindex' : 'itunes', nostrRelays: [], envWallet: false, mockWallet: false, defaultDailyBudgetSats: 0, dictation: false, version: 't' });
+const config = (key: boolean): ServerConfig => ({ discovery: key ? 'podcastindex' : 'itunes', sources: { apple: true, lightning: true }, nostrRelays: [], envWallet: false, mockWallet: false, defaultDailyBudgetSats: 0, dictation: false, version: 't' });
 const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); flushSync(); };
 const text = () => document.body.textContent ?? '';
 const byKey = (key: string) => document.querySelector<HTMLElement>(`[data-key="${key}"]`);
@@ -108,9 +108,13 @@ describe('the screens', () => {
   const show: Show = { key: 'https://mine.example.com/feed', feedUrl: 'https://mine.example.com/feed', title: 'My show', author: '', image: '', description: '', link: '' };
   const mine: Episode = { id: `${show.key}\u0001e`, showKey: show.key, guid: 'e', title: 'Mine 1', description: '', pubDate: Date.now() - 86_400_000, duration: 60, enclosure: { url: 'https://mine.example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false };
 
-  beforeEach(() => {
+  /** Answers a test left waiting: settled after it, so no row stays busy into the next test. */
+  let held: ((e: Error) => void)[] = [];
+  const hold = () => new Promise<PodcastSummary[]>((_ok, fail) => { held.push(fail); });
+  beforeEach(async () => {
     localStorage.clear();
-    app.sources.set({ apple: true, lightning: true });
+    vi.spyOn(api, 'saveSources').mockImplementation(async (s) => s);
+    await app.sources.set({ apple: true, lightning: true });
     localStorage.clear();
     document.body.innerHTML = '';
     for (const row of charts.rows) { row.results = []; row.phase = 'idle'; }
@@ -120,6 +124,9 @@ describe('the screens', () => {
     app.library.loaded = true;
   });
   afterEach(async () => {
+    for (const fail of held) fail(new Error('test over'));
+    held = [];
+    await settle();
     if (component) await unmount(component);
     component = null;
     vi.restoreAllMocks();
@@ -157,7 +164,7 @@ describe('the screens', () => {
 
   it('the first focus goes to the first row with shows in it, Lightning included; Home isn’t busy waiting on Trending', async () => {
     app.config = config(true);
-    vi.spyOn(api, 'chart').mockImplementation(() => new Promise(() => undefined)); // Trending never answers
+    vi.spyOn(api, 'chart').mockImplementation(hold); // Trending doesn't answer (until the test is over)
     await home();
     expect(document.querySelector('section')!.getAttribute('aria-busy')).toBe('false');
     const focusFirst = [...document.querySelectorAll('[data-autofocus]')].map((e) => e.getAttribute('data-key'));
@@ -166,8 +173,10 @@ describe('the screens', () => {
 
   it('Trending failing while Lightning has shows: no “Search for a show” taking the first focus', async () => {
     app.config = config(true);
-    vi.spyOn(api, 'chart').mockRejectedValue(new Error('down'));
+    const chart = vi.spyOn(api, 'chart').mockRejectedValue(new Error('down'));
     await home();
+    expect(chart).toHaveBeenCalledWith('top');
+    expect(charts.top.phase).toBe('error'); // it really failed
     expect(byKey('home-retry')).toBeNull();
     expect([...document.querySelectorAll('[data-autofocus]')].map((e) => e.getAttribute('data-key'))).toEqual(['home-lightning-https://example.com/10.xml']);
   });
@@ -182,14 +191,39 @@ describe('the screens', () => {
     expect(api.lightning).not.toHaveBeenCalled();
   });
 
-  it('both off with nothing of your own: says so, and offers Search and Settings', async () => {
+  it('both off with nothing of your own: says so, and offers what works: pasting a feed address, or Settings', async () => {
     app.config = config(true);
-    app.sources.set({ apple: false, lightning: false });
+    await app.sources.set({ apple: false, lightning: false });
     await home();
-    expect(text()).toContain('Apple charts and Lightning shows are off');
-    expect(byKey('home-search')).not.toBeNull();
-    expect(byKey('home-settings')).not.toBeNull();
+    expect(text()).toContain('Apple Podcasts and Lightning shows are off');
+    expect(byKey('home-search')!.textContent).toBe('Paste a feed address');
+    expect(byKey('home-search')!.hasAttribute('data-autofocus')).toBe(true);
+    expect(byKey('home-settings')!.textContent).toBe('Turn on a source in Settings');
     expect(document.querySelector('section')!.getAttribute('aria-busy')).toBe('false');
+  });
+
+  it('Settings hands the switches to the server, and shows what it keeps; if it can’t be reached, nothing changes and it says so', async () => {
+    app.config = config(true);
+    const save = vi.spyOn(api, 'saveSources').mockImplementation(async (s) => ({ ...s, lightning: true })); // the server's answer wins
+    component = mount(Settings, { target: document.body });
+    await settle();
+    byKey('src-apple')!.click();
+    await settle();
+    expect(save).toHaveBeenCalledWith({ apple: false, lightning: true });
+    expect([app.sources.apple, app.sources.lightning]).toEqual([false, true]);
+    save.mockRejectedValue(new Error('gone'));
+    byKey('src-lightning')!.click();
+    await settle();
+    expect(app.sources.lightning).toBe(true);
+    expect(byKey('src-lightning')!.textContent).toBe('On');
+    expect(byKey('src-failed')).not.toBeNull();
+  });
+
+  it('the server’s switches, from its config, win over this page’s copy (another tab changed them)', async () => {
+    await app.sources.set({ apple: true, lightning: true });
+    app.sources.fromServer({ apple: false, lightning: false });
+    expect([app.sources.apple, app.sources.lightning]).toEqual([false, false]);
+    expect(JSON.parse(localStorage.getItem(SOURCES_KEY)!)).toEqual({ apple: false, lightning: false });
   });
 
   it('Settings: both switches with a key, saved when pressed', async () => {

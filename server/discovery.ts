@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import { CHARTS, type ChartId, type DiscoverySource, type PodcastSummary } from '../shared/api.ts';
 import { MemoryChartStore, type ChartStore } from './charts.ts';
 import { USER_AGENT } from './safe-fetch.ts';
+import { OPEN_GATE, SourceOff, type SourceGate } from './sources.ts';
 
 export interface DiscoveryConfig {
   key?: string;
@@ -20,7 +21,7 @@ export interface DiscoveryConfig {
   country: string;
 }
 
-type GetJson = (url: string, headers?: Record<string, string>, timeoutMs?: number) => Promise<unknown>;
+type GetJson = (url: string, headers?: Record<string, string>, timeoutMs?: number, signal?: AbortSignal) => Promise<unknown>;
 
 /** Each chart source gets this long; the next one is tried after it. */
 export const CHART_TIMEOUT_MS = 5_000;
@@ -31,6 +32,8 @@ const CHART_SIZE = 40;
 export const LIGHTNING_POOL = 200;
 /** A Lightning show must have published within this long. */
 export const LIGHTNING_RECENT_S = 60 * 24 * 60 * 60;
+/** A date further ahead than this is wrong, not recent. */
+const FUTURE_SLACK_S = 24 * 60 * 60;
 const LIGHTNING_KEY = 'podcastindex:lightning';
 
 /** Asked for the Lightning shows without a Podcast Index key. */
@@ -104,7 +107,8 @@ export function lightningShows(json: unknown, nowSeconds: number, size = CHART_S
   if (!Array.isArray(feeds)) return [];
   const live = feeds.filter((f) => {
     const r = (f ?? {}) as Record<string, unknown>;
-    const time = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+    // A date more than a day ahead is a mistake in the feed: it doesn't count (an episode's falls back to the update time).
+    const time = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= nowSeconds + FUTURE_SLACK_S ? v : 0);
     const updated = time(r.newestItemPubdate) || time(r.newestItemPublishTime) || time(r.lastUpdateTime);
     const lang = str(r.language).toLowerCase();
     return hasValueBlock(r.value) && r.dead !== 1 && nowSeconds - updated < LIGHTNING_RECENT_S && (!lang || lang.startsWith('en'));
@@ -180,8 +184,12 @@ export class Discovery {
   #refreshing = new Map<string, Promise<PodcastSummary[]>>();
   /** Charts whose missing feed addresses are being looked up (see refreshChart). */
   #filling = new Map<string, Promise<PodcastSummary[]>>();
+  /** Apple feed lookups under way, by show id: opening a card shares the chart's lookup. */
+  #looking = new Map<string, Promise<Map<string, string>>>();
+  #gate: SourceGate;
 
-  constructor(config: DiscoveryConfig, getJson: GetJson, now: () => number = () => Math.floor(Date.now() / 1000), charts: ChartStore = new MemoryChartStore()) {
+  constructor(config: DiscoveryConfig, getJson: GetJson, now: () => number = () => Math.floor(Date.now() / 1000), charts: ChartStore = new MemoryChartStore(), gate: SourceGate = OPEN_GATE) {
+    this.#gate = gate;
     this.#charts = charts;
     this.#config = config;
     this.#getJson = getJson;
@@ -193,8 +201,20 @@ export class Discovery {
     return this.#config.key && this.#config.secret ? 'podcastindex' : 'itunes';
   }
 
+  /**
+   * Every request to a directory goes through here: asked of the switches as it is sent (so a
+   * follow-up never goes out after its source is switched off), and aborted if it is switched off
+   * while under way.
+   */
+  #get(source: DiscoverySource, url: string, headers?: Record<string, string>, timeoutMs?: number): Promise<unknown> {
+    if (!this.#gate.allowed(source)) return Promise.reject(new SourceOff(source));
+    return this.#getJson(url, headers, timeoutMs, this.#gate.signal(source));
+  }
+
+  #apple(url: string, timeoutMs?: number): Promise<unknown> { return this.#get('itunes', url, undefined, timeoutMs); }
+
   #pi(path: string, timeoutMs?: number): Promise<unknown> {
-    return this.#getJson(`${PI}${path}`, podcastIndexHeaders(this.#config.key!, this.#config.secret!, this.#now()), timeoutMs);
+    return this.#get('podcastindex', `${PI}${path}`, podcastIndexHeaders(this.#config.key!, this.#config.secret!, this.#now()), timeoutMs);
   }
 
   /**
@@ -214,7 +234,7 @@ export class Discovery {
       const tippable = new Set(valued.map((r) => r.feedUrl));
       return fromPodcastIndex(all).map((r) => (tippable.has(r.feedUrl) ? { ...r, value: true as const } : r));
     }
-    return fromItunes(await this.#getJson(`https://itunes.apple.com/search?media=podcast&entity=podcast&limit=40&term=${encodeURIComponent(q)}`));
+    return fromItunes(await this.#apple(`https://itunes.apple.com/search?media=podcast&entity=podcast&limit=40&term=${encodeURIComponent(q)}`));
   }
 
   // --- charts ---
@@ -252,24 +272,27 @@ export class Discovery {
     const { genre } = CHARTS.find((c) => c.id === id)!;
     const { country } = this.#config;
     const sources: (() => Promise<PodcastSummary[]>)[] = [];
-    sources.push(async () => fromItunesRss(await this.#getJson(`https://itunes.apple.com/${country}/rss/toppodcasts/limit=${CHART_SIZE}${genre ? `/genre=${genre}` : ''}/json`, undefined, CHART_TIMEOUT_MS)));
+    sources.push(async () => fromItunesRss(await this.#apple(`https://itunes.apple.com/${country}/rss/toppodcasts/limit=${CHART_SIZE}${genre ? `/genre=${genre}` : ''}/json`, CHART_TIMEOUT_MS)));
     // The marketing feed has no genre charts.
-    if (!genre) sources.push(async () => fromMarketingFeed(await this.#getJson(`https://rss.marketingtools.apple.com/api/v2/${country}/podcasts/top/30/podcasts.json`, undefined, CHART_TIMEOUT_MS)));
+    if (!genre) sources.push(async () => fromMarketingFeed(await this.#apple(`https://rss.marketingtools.apple.com/api/v2/${country}/podcasts/top/30/podcasts.json`, CHART_TIMEOUT_MS)));
 
     let failure: unknown = new Error('The charts are empty');
     for (const source of sources) {
       try {
         const results = this.#withKnownFeeds(await source());
         if (!results.length) continue;
-        this.#save(id, results);
+        // Only cards with a feed address count: a chart with none never replaces one that has some.
+        const key = this.#key(id);
+        const last = this.#charts.get(key)?.results;
+        const keep = !results.some((r) => r.feedUrl) && !!last?.some((r) => r.feedUrl);
+        if (!keep) this.#save(id, results);
         // Feed addresses that are still missing are looked up behind it: opening a show works without.
         if (results.some((r) => !r.feedUrl)) {
-          const key = this.#key(id);
           const fill = this.#fillFeeds(id, results).finally(() => this.#filling.delete(key));
           this.#filling.set(key, fill);
           void fill;
         }
-        return results;
+        return keep ? last! : results;
       } catch (e) { failure = e; }
     }
     throw failure;
@@ -287,9 +310,15 @@ export class Discovery {
     return results.map((r) => (r.feedUrl ? r : { ...r, feedUrl: known.get(r.itunesId ?? '') ?? '' }));
   }
 
-  async #lookup(ids: string[]): Promise<Map<string, string>> {
-    const found = fromItunes(await this.#getJson(`https://itunes.apple.com/lookup?id=${ids.join(',')}&entity=podcast`, undefined, CHART_TIMEOUT_MS));
-    return new Map(found.flatMap((r) => (r.itunesId ? [[r.itunesId, r.feedUrl] as const] : [])));
+  #lookup(ids: string[]): Promise<Map<string, string>> {
+    const job = (async () => {
+      const found = fromItunes(await this.#apple(`https://itunes.apple.com/lookup?id=${ids.join(',')}&entity=podcast`, CHART_TIMEOUT_MS));
+      return new Map(found.flatMap((r) => (r.itunesId ? [[r.itunesId, r.feedUrl] as const] : [])));
+    })();
+    for (const id of ids) this.#looking.set(id, job);
+    const done = () => { for (const id of ids) if (this.#looking.get(id) === job) this.#looking.delete(id); };
+    job.then(done, done);
+    return job;
   }
 
   /** Look up the chart's missing feed addresses and save it with them; the list it ends with. */
@@ -300,8 +329,8 @@ export class Discovery {
       if (!feeds.size && missing.length > 5) return results; // an empty answer, not a page of feedless shows
       // Shows Apple lists without a public feed (subscriber-only ones) can't be played here: leave them out.
       const filled = results.map((r) => (r.feedUrl ? r : { ...r, feedUrl: feeds.get(r.itunesId!) ?? '' })).filter((r) => r.feedUrl);
-      // Never an empty chart in place of one with shows in it.
-      if (!filled.length) return results;
+      // Never a chart without playable cards in place of one that has them.
+      if (!filled.length) return this.#charts.get(this.#key(id))?.results ?? results;
       this.#save(id, filled);
       return filled;
     } catch { return results; /* tried again with the next request */ }
@@ -311,7 +340,14 @@ export class Discovery {
   async feedFor(id: string): Promise<string> {
     if (!itunesId(id)) return '';
     const [known] = this.#withKnownFeeds([{ feedUrl: '', itunesId: id, title: '', author: '', image: '', source: 'itunes' }]);
-    return known?.feedUrl || ((await this.#lookup([id])).get(id) ?? '');
+    if (known?.feedUrl) return known.feedUrl;
+    // The chart's lookup for it is under way: its answer, not a second lookup.
+    const pending = this.#looking.get(id);
+    if (pending) {
+      const found = await pending.catch(() => undefined);
+      if (found) return found.get(id) ?? '';
+    }
+    return (await this.#lookup([id])).get(id) ?? '';
   }
 
   // --- the Lightning shows ---
