@@ -606,7 +606,10 @@ music player.
 - **One QR attempt, one pool.** Each code has its own relay pool: the first signed answer
   carrying exactly its secret is claimed at once, that pool is destroyed, and a signer pinned to
   the answer's author (with a pool of its own) is made. Cancel or the five-minute limit settles it
-  at once and closes every relay. The account key the signer gives must be 64 lowercase hex
+  at once and closes every relay; so does every relay closing (Try again shows straight away). A
+  signer that asks for approval on its own page first (nsec.app: `auth_url`) has that https page
+  shown as a QR code, "Approve on your phone". A pasted `bunker://` attempt gives up the moment
+  its keyboard goes, however it goes (the browser's own Back included). The account key the signer gives must be 64 lowercase hex
   before anything keeps, saves or looks it up. A pairing dialog belongs to the account (or none)
   it was opened under: if another window pairs meanwhile, its result is dropped.
 - **Nothing is posted until you allow it** (`NostrClient.publish` checks this every time), and

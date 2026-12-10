@@ -36,6 +36,25 @@ export function withoutSecret(pointer: BunkerPointer): BunkerPointer {
 /** Given up before it was done: the phone may still answer, but nobody is listening. */
 export class PairingCancelled extends Error {}
 
+/** A signer's approval page (its auth_url) worth showing: https, no credentials, not too long; '' otherwise. */
+export function approvalPage(url: unknown): string {
+  if (typeof url !== 'string' || url.length > 2048) return '';
+  try {
+    const u = new URL(url.trim());
+    return u.protocol === 'https:' && !u.username && !u.password && u.hostname ? u.href : '';
+  } catch {
+    return '';
+  }
+}
+
+/** What the pairing screen says the app will ask to sign. */
+export function pairingAsks(autoStatus: boolean = AUTO_STATUS): string {
+  return `Sofa Podcasts asks only to sign notes${autoStatus ? ' and “now listening” statuses' : ''}. Your private key never leaves your phone.`;
+}
+
+/** Every relay of a pairing attempt closed before an answer came: nothing can arrive now. */
+export class PairingUnreachable extends Error {}
+
 /** An account key as a signer must give it: 64 lowercase hex characters. */
 export function isAccountKey(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
@@ -49,9 +68,10 @@ const newPool: PoolMaker = () => new SimplePool();
  * A signer for one bunker, pinned to its transport key from the start, with a pool of its own:
  * closing it closes its subscription and every connection of that pool.
  */
-export function pinnedSigner(clientSecret: Uint8Array, pointer: BunkerPointer, makePool: PoolMaker = newPool): BunkerSigner {
+export function pinnedSigner(clientSecret: Uint8Array, pointer: BunkerPointer, makePool: PoolMaker = newPool, onAuth?: (url: string) => void): BunkerSigner {
   const pool = makePool();
-  const signer = BunkerSigner.fromBunker(clientSecret, pointer, { pool });
+  // A signer may ask for approval on a web page first (nsec.app): `onAuth` is told its address.
+  const signer = BunkerSigner.fromBunker(clientSecret, pointer, { pool, ...(onAuth ? { onauth: onAuth } : {}) });
   const close = signer.close?.bind(signer);
   signer.close = async () => {
     try { await close?.(); } finally { pool.destroy(); }
@@ -119,6 +139,8 @@ export interface PairingOptions {
   /** The pools (one for finding the phone's answer, one for the signer): fakes in tests. */
   discoveryPool?: PoolMaker;
   signerPool?: PoolMaker;
+  /** The signer asks for approval on a web page (its auth_url, unchecked: see approvalPage). */
+  onAuth?: (url: string) => void;
 }
 
 const NOSTR_CONNECT = 24133;
@@ -191,8 +213,16 @@ export function startPairing(options: PairingOptions): Pairing {
         closeDiscovery();
         const pointer: BunkerPointer = { pubkey: event.pubkey, relays, secret: null };
         let signer: BunkerSigner;
-        try { signer = pinnedSigner(clientSecret, pointer, options.signerPool); } catch (e) { reject(e); return; }
+        try { signer = pinnedSigner(clientSecret, pointer, options.signerPool, options.onAuth); } catch (e) { reject(e); return; }
         finishPairing(signer, pointer, clientSecret, abort.signal).then(resolve, reject);
+      },
+      // Every relay closed (or never opened) with no answer: say so now, not when the time is up.
+      onclose: () => {
+        if (claimed) return;
+        claimed = true;
+        abort.signal.removeEventListener('abort', giveUp);
+        closeDiscovery();
+        reject(new PairingUnreachable('No relay is open for pairing'));
       },
     });
   });
@@ -200,14 +230,14 @@ export function startPairing(options: PairingOptions): Pairing {
   return { uri, session, cancel: () => { if (over) return; clearTimeout(timer); abort.abort(); } };
 }
 
-export async function connectBunker(input: string, signal: AbortSignal = new AbortController().signal): Promise<{ signer: Signer; saved: SavedSession }> {
+export async function connectBunker(input: string, signal: AbortSignal = new AbortController().signal, onAuth?: (url: string) => void): Promise<{ signer: Signer; saved: SavedSession }> {
   if (looksLikePrivateKey(input)) throw new SignerInputError('That is a private key. Never paste it anywhere: use a bunker:// string from your signer app instead.');
   if (!input.trim().toLowerCase().startsWith('bunker://')) throw new SignerInputError('That is not a bunker:// string');
   const pointer = await parseBunkerInput(input.trim());
   if (!pointer) throw new SignerInputError('That bunker:// string could not be read');
   if (signal.aborted) throw new PairingCancelled('Pairing was cancelled');
   const clientSecret = generateSecretKey();
-  const signer = pinnedSigner(clientSecret, pointer);
+  const signer = pinnedSigner(clientSecret, pointer, newPool, onAuth);
   return finishPairing(signer, pointer, clientSecret, signal, () => signer.connect());
 }
 

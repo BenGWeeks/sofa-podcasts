@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
-  import { connectBunker, startPairing, type Pairing, type SavedSession, type Signer } from '../../lib/nostr/signer.ts';
+  import { approvalPage, connectBunker, pairingAsks, startPairing, type Pairing, type SavedSession, type Signer } from '../../lib/nostr/signer.ts';
   import QrCode from '../parts/QrCode.svelte';
   import Frame from './Frame.svelte';
 
@@ -10,6 +10,9 @@
   let pairing = $state<Pairing | null>(null);
   let status = $state('Scan this with your signer app (for example Amber), then approve the connection on your phone.');
   let failed = $state(false);
+  /** The signer's approval page (nsec.app and the like), shown as a QR code to open on the phone. */
+  let approval = $state('');
+  const onAuth = (url: string) => { const page = approvalPage(url); if (page && !gone) approval = page; };
 
   /** The bunker:// string being connected to. */
   let typed: AbortController | null = null;
@@ -39,7 +42,8 @@
 
   function begin() {
     failed = false;
-    const mine = pairing = startPairing({ relays: app.config.nostrRelays, appName: 'Sofa Podcasts' });
+    approval = '';
+    const mine = pairing = startPairing({ relays: app.config.nostrRelays, appName: 'Sofa Podcasts', onAuth });
     mine.session.then((done) => paired(done, 'qr'), () => {
       if (gone || pairing !== mine) return;
       failed = true;
@@ -58,12 +62,15 @@
     app.router.openDialog({
       kind: 'keyboard', title: 'Paste a bunker:// string', submitLabel: 'Connect', secret: true,
       hint: 'From your signer app: “bunker://…”. Never paste your nsec (private key) anywhere.',
-      onSubmit: async (value) => {
+      onSubmit: async (value, keyboardGone) => {
         typed?.abort(); // pressed twice: the last one counts
         const mine = typed = new AbortController();
-        app.router.whenLeaving(() => mine.abort());
+        // Given up the moment the keyboard goes, however it goes.
+        if (keyboardGone.aborted) mine.abort(); else keyboardGone.addEventListener('abort', () => mine.abort(), { once: true });
         try {
-          await paired(await connectBunker(value, mine.signal), 'typed');
+          const done = await connectBunker(value, mine.signal, onAuth);
+          if (mine.signal.aborted) { void done.signer.close?.().catch(() => undefined); return; }
+          await paired(done, 'typed');
         } catch (e) {
           if (!mine.signal.aborted) app.toast((e as Error).message, 'error');
         }
@@ -74,10 +81,16 @@
 
 <Frame title="Pair your Nostr signer" wide>
   <div class="pair">
-    {#if pairing}<QrCode text={pairing.uri} />{/if}
+    {#if approval}<QrCode text={approval} />{:else if pairing}<QrCode text={pairing.uri} />{/if}
     <div class="side">
-      <p class:muted={!failed}>{status}</p>
-      <p class="muted small">Sofa Podcasts asks only to sign notes and “now listening” statuses. Your private key never leaves your phone.</p>
+      {#if approval}
+        <p data-key="pair-approve"><strong>Approve on your phone</strong></p>
+        <p class="muted">Your signer asks you to approve Sofa Podcasts on its page: scan this code to open it, then approve.</p>
+        <p class="muted small"><bdi>{new URL(approval).host}</bdi></p>
+      {:else}
+        <p class:muted={!failed}>{status}</p>
+      {/if}
+      <p class="muted small">{pairingAsks()}</p>
       <div class="row">
         <button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>Cancel</button>
         {#if failed}<button class="btn" data-focusable onclick={begin}>Try again</button>{/if}

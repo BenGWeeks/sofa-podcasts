@@ -4,15 +4,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SimplePool } from 'nostr-tools/pool';
 import { decrypt, encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
-import { PairingCancelled, PERMISSIONS, startPairing } from '../src/lib/nostr/signer.ts';
+import { PairingCancelled, PairingUnreachable, PERMISSIONS, approvalPage, pairingAsks, startPairing } from '../src/lib/nostr/signer.ts';
 import { FakePool, codeParts, deliver, fakePool, phoneAnswer } from './pairing-fakes.ts';
 
 const RELAYS = ['wss://a.example', 'wss://b.example', 'wss://c.example'];
 const USER = 'a'.repeat(64);
 
 /** A phone on fake relays: answers get_public_key with `user` (whatever it is). */
-function phoneRelays(phone: Uint8Array, user: unknown = USER) {
+function phoneRelays(phone: Uint8Array, user: unknown = USER, approveAt?: string) {
   const sockets: FakeRelaySocket[] = [];
+  /** With `approveAt`: the account key is sent only once this is called (approved on the page). */
+  let approved = () => {};
   class FakeRelaySocket {
     static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
     readyState = 0;
@@ -37,15 +39,19 @@ function phoneRelays(phone: Uint8Array, user: unknown = USER) {
         this.reply(['OK', e.id, true, '']);
         const client = e.pubkey;
         const ask = JSON.parse(decrypt(e.content, getConversationKey(phone, client))) as { id: string; method: string };
-        const answer = finalizeEvent({ kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', client]], content: encrypt(JSON.stringify({ id: ask.id, result: ask.method === 'get_public_key' ? user : 'ack' }), getConversationKey(phone, client)) }, phone);
-        for (const sub of this.reqs.keys()) this.reply(['EVENT', sub, answer]);
+        const say = (body: object) => {
+          const answer = finalizeEvent({ kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', client]], content: encrypt(JSON.stringify({ id: ask.id, ...body }), getConversationKey(phone, client)) }, phone);
+          for (const sub of this.reqs.keys()) this.reply(['EVENT', sub, answer]);
+        };
+        if (approveAt && ask.method === 'get_public_key') { say({ result: 'auth_url', error: approveAt }); approved = () => say({ result: user }); return; }
+        say({ result: ask.method === 'get_public_key' ? user : 'ack' });
       }
     }
     reply(msg: unknown[]) { setTimeout(() => this.onmessage?.({ data: JSON.stringify(msg) }), 1); }
     close() { this.readyState = 3; setTimeout(() => this.onclose?.({ code: 1000 }), 0); }
   }
   const pool = () => new SimplePool({ websocketImplementation: FakeRelaySocket } as never);
-  return { sockets, pool };
+  return { sockets, pool, approve: () => approved() };
 }
 
 afterEach(() => { vi.useRealTimers(); FakePool.made = []; });
@@ -130,6 +136,49 @@ describe('pairing by QR code', () => {
       expect((ended as Error)?.message, String(bad)).toMatch(/not an account key/);
       expect(relays.sockets[0]!.reqs.size).toBe(0);
     }
+  });
+
+  it('every relay closed with no answer: it ends at once (so Try again shows), and closes what is left', async () => {
+    const pairing = startPairing({ relays: RELAYS, appName: 'x', discoveryPool: fakePool, signerPool: fakePool });
+    let ended: unknown = null;
+    pairing.session.catch((e) => { ended = e; });
+    const pool = FakePool.made[0]!;
+    pool.subs[0]!.params.onclose!(RELAYS.map((url) => ({ url, reason: 'connection failed' })));
+    await Promise.resolve(); await Promise.resolve();
+    expect(ended).toBeInstanceOf(PairingUnreachable);
+    expect(pool.destroyed).toBe(1);
+    pairing.cancel(); // nothing more to do
+    expect(pool.destroyed).toBe(1);
+  });
+
+  it('a signer that asks for approval on its page (nsec.app): its address is told, and pairing goes on once approved', async () => {
+    vi.useFakeTimers();
+    const phone = generateSecretKey();
+    const page = 'https://nsec.app/approve?token=abc';
+    const relays = phoneRelays(phone, USER, page);
+    const told: string[] = [];
+    const pairing = startPairing({ relays: [RELAYS[0]!], appName: 'x', discoveryPool: fakePool, signerPool: relays.pool, onAuth: (url) => told.push(url) });
+    deliver(phoneAnswer(pairing.uri, phone));
+    let done: Awaited<typeof pairing.session> | null = null;
+    void pairing.session.then((d) => { done = d; });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(told).toEqual([page]);
+    expect(done).toBeNull();
+    relays.approve();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(done!.saved.userPubkey).toBe(USER);
+    await done!.signer.close?.();
+  });
+
+  it('an approval page is shown only if it is https (no credentials)', () => {
+    expect(approvalPage('https://nsec.app/approve?x=1')).toBe('https://nsec.app/approve?x=1');
+    for (const bad of ['http://nsec.app/a', 'javascript:alert(1)', 'https://u:p@nsec.app/a', 'data:text/html,x', `https://nsec.app/${'a'.repeat(2100)}`, 7]) expect(approvalPage(bad), String(bad)).toBe('');
+  });
+
+  it('the pairing screen mentions status signing only when Now listening is built in', () => {
+    expect(pairingAsks(false)).not.toMatch(/now listening/i);
+    expect(pairingAsks(true)).toMatch(/now listening/i);
+    expect(pairingAsks()).toBe(pairingAsks(false)); // locked off in this build
   });
 
   it('asks only for what this build uses: no status permission while Now listening is locked off', () => {
