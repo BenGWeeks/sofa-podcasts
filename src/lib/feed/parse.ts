@@ -118,16 +118,21 @@ function number(value: string): number | undefined {
 }
 
 /**
- * The uri of the episode's Nostr comment thread: its podcast:socialInteract with protocol "nostr"
- * (the lowest priority number first). Only the episode's own: a show-wide thread is not about it.
+ * The episode's podcast:socialInteract. `thread`: the uri of its Nostr comment thread (protocol
+ * "nostr", the lowest priority number first); only the episode's own, as a show-wide thread is
+ * not about it. `off`: the publisher turned comments off (protocol "disabled") for the episode,
+ * or for the whole show and the episode says nothing of its own.
  */
-function nostrThread(item: Element): string | undefined {
+function socialInteract(item: Element): { thread?: string; off: boolean } {
+  const own = children(item, 'podcast', 'socialInteract');
+  const disabled = (els: Element[]) => els.some((el) => attr(el, 'protocol').toLowerCase() === 'disabled');
+  const off = own.length ? disabled(own) : disabled(children(item.parentElement, 'podcast', 'socialInteract'));
   const order = (el: Element) => { const n = Number(attr(el, 'priority')); return Number.isFinite(n) && attr(el, 'priority') !== '' ? n : Infinity; };
-  const uri = children(item, 'podcast', 'socialInteract')
+  const uri = own
     .filter((el) => attr(el, 'protocol').toLowerCase() === 'nostr' && attr(el, 'uri'))
     .sort((a, b) => order(a) - order(b))
     .map((el) => attr(el, 'uri'))[0];
-  return uri && uri.length <= 500 ? uri : undefined;
+  return { off, ...(uri && uri.length <= 500 && !off ? { thread: uri } : {}) };
 }
 
 const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv)(\?|$)/i;
@@ -163,8 +168,9 @@ function parseItem(item: Element, show: Show, base: string): Episode | null {
   const ep = number(text(child(item, 'itunes', 'episode')) || text(child(item, 'podcast', 'episode')));
   if (season !== undefined) episode.season = season;
   if (ep !== undefined) episode.episode = ep;
-  const thread = nostrThread(item);
-  if (thread) episode.nostrThread = thread;
+  const social = socialInteract(item);
+  if (social.thread) episode.nostrThread = social.thread;
+  if (social.off) episode.commentsOff = true;
   return episode;
 }
 

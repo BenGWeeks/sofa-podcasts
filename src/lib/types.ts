@@ -40,6 +40,8 @@ export interface Episode {
   chaptersUrl?: string;
   /** podcast:socialInteract protocol="nostr": the uri of the publisher's root note for comments. */
   nostrThread?: string;
+  /** podcast:socialInteract protocol="disabled": the publisher turned comments off. */
+  commentsOff?: true;
   transcripts: TranscriptLink[];
   value?: ValueBlock;
   season?: number;

@@ -7,14 +7,15 @@
  *   ids, such as `podcast:item:guid:<episode guid>`.
  * - kind 1 notes carrying such an `i` tag (how podcast apps post boosts and shares).
  * - Replies to a root note the publisher named (podcast:socialInteract, protocol "nostr"):
- *   kind 1 with an `e` tag, or kind 1111 with an `E` tag, pointing at it.
+ *   kind 1 replying to it the NIP-10 way, or kind 1111 whose root `E` is it.
  *
- * Everything from a relay is untrusted: every event is signature-checked, must really carry one
- * of the ids asked for, and its text is cut down to short plain text. Pictures must be https.
+ * Everything from a relay is untrusted. Budgets are kept while it arrives (events per
+ * subscription, characters in all, size of one message), then every event is checked in small
+ * batches: it must carry one of the ids asked for, name no other show, not be from the future,
+ * and be signed. Its text is cut down to short plain text. Pictures must be https.
  */
 import { nip19 } from 'nostr-tools';
 import type { Filter } from 'nostr-tools/filter';
-import { SimplePool } from 'nostr-tools/pool';
 import { verifyEvent, type Event } from 'nostr-tools/pure';
 
 /** At most this many comments are shown (the newest). */
@@ -27,21 +28,28 @@ export const MAX_NAME = 40;
 const MAX_PICTURE = 1000;
 /** A stated boost above this (1 BTC) is not believed: no amount is shown. */
 const MAX_SATS = 100_000_000;
-/** How long the relays get to answer each question. */
+/** How long the relays get to answer each question (connecting included). */
 export const QUERY_WAIT_MS = 4000;
-const CONNECT_WAIT_MS = 3000;
-/** A comment dated further ahead than this is someone's clock, or a trick: left out. */
-const FUTURE_SLACK_S = 15 * 60;
+/** Events taken from one relay for one question; then it is closed. */
+export const MAX_EVENTS_PER_RELAY = 200;
+/** Characters taken from all relays for one question; then they are all closed. */
+export const MAX_RECEIVED_CHARS = 2_000_000;
+/** One relay message longer than this is not even parsed. */
+export const MAX_MESSAGE_CHARS = 64_000;
+/** Events checked at a time before the page gets a turn. */
+const BATCH = 10;
+/** An event dated further ahead than this is someone's clock, or a trick: left out. */
+export const FUTURE_SLACK_S = 5 * 60;
 
 export interface CommentTarget {
   /** NIP-73 ids of the content itself (e.g. podcast:item:guid:…): a comment must carry one. */
   ids: string[];
   /**
-   * The show's ids (podcast:guid:…). A comment that names a show, and not this one, is about
-   * another show's episode with the same guid: left out.
+   * The show's ids (podcast:guid:…, lower case). A comment that names any other show is left out,
+   * whatever else it names.
    */
   showIds?: string[];
-  /** The content's id is too short to be anyone's alone ("42"): a comment must name this show too. */
+  /** The content's id is not unique by itself ("episode-001"): a comment must name this show too. */
   requireShow?: boolean;
   /** Hex id of the publisher's root note (podcast:socialInteract): its replies count too. */
   rootId?: string;
@@ -66,34 +74,115 @@ export interface Comment {
   author: Author;
 }
 
-/** Reads events from relays. Tests use a fake; nothing in tests reaches a relay. */
-export interface RelayReader {
-  /** Every matching event the relays send within `maxWaitMs`. Rejects if no relay could be reached. */
-  query(relays: string[], filters: Filter[], maxWaitMs: number): Promise<Event[]>;
-  /** Done with these relays for now: close the connections. */
-  release?(relays: string[]): void;
+export interface QueryOptions {
+  maxWaitMs: number;
+  /** Abort: every connection is closed at once and the query rejects. */
+  signal?: AbortSignal;
+  maxEventsPerRelay?: number;
+  maxChars?: number;
 }
 
-/** The real one: a pool of its own (never the posting one), no auth, no reconnecting. */
-export class PoolReader implements RelayReader {
-  #pool = new SimplePool({ enableReconnect: false, enablePing: false });
+/**
+ * Reads events from relays. Each query owns its connections and closes them when it ends, so
+ * one lookup never cuts another short. Tests use a fake; nothing in tests reaches a relay.
+ */
+export interface RelayReader {
+  /** Event-shaped objects the relays sent (not yet checked). Rejects if no relay could be reached, or on abort. */
+  query(relays: string[], filters: Filter[], options: QueryOptions): Promise<Event[]>;
+}
 
-  async query(relays: string[], filters: Filter[], maxWaitMs: number): Promise<Event[]> {
-    const reached = await Promise.allSettled(relays.map((url) => this.#pool.ensureRelay(url, { connectionTimeout: Math.min(CONNECT_WAIT_MS, maxWaitMs) })));
-    const open = relays.filter((_, i) => reached[i]!.status === 'fulfilled');
-    if (!open.length) throw new Error('No relay answered');
-    const lists = await Promise.all(filters.map((filter) => this.#pool.querySync(open, filter, { maxWait: maxWaitMs })));
-    return lists.flat();
+const HEX64 = /^[0-9a-f]{64}$/;
+const HEX128 = /^[0-9a-f]{128}$/;
+
+/** An object with an event's fields, of the right types (nothing checked beyond that). */
+export function eventShaped(e: unknown): e is Event {
+  const v = e as Event;
+  return !!v && typeof v === 'object' && typeof v.id === 'string' && HEX64.test(v.id) && typeof v.pubkey === 'string' && HEX64.test(v.pubkey)
+    && typeof v.sig === 'string' && HEX128.test(v.sig) && Number.isSafeInteger(v.kind) && Number.isSafeInteger(v.created_at)
+    && typeof v.content === 'string' && Array.isArray(v.tags) && v.tags.length <= 2000
+    && v.tags.every((t) => Array.isArray(t) && t.every((x) => typeof x === 'string'));
+}
+
+export const abortError = (signal?: AbortSignal): Error => (signal?.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'));
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortError(signal);
+}
+
+/**
+ * The real one: plain WebSockets, one REQ per relay, no AUTH and no reconnecting. Budgets are
+ * kept as messages arrive: a relay is closed after MAX_EVENTS_PER_RELAY events or its EOSE, all
+ * of them after MAX_RECEIVED_CHARS, and a message over MAX_MESSAGE_CHARS is dropped unparsed.
+ */
+export class SocketReader implements RelayReader {
+  #WS: typeof WebSocket | undefined;
+
+  /** `WS`: for tests; the page's own WebSocket otherwise (looked up when asked). */
+  constructor(WS?: typeof WebSocket) {
+    this.#WS = WS;
   }
 
-  release(relays: string[]): void {
-    try { this.#pool.close(relays); } catch { /* already closed */ }
+  query(relays: string[], filters: Filter[], { maxWaitMs, signal, maxEventsPerRelay = MAX_EVENTS_PER_RELAY, maxChars = MAX_RECEIVED_CHARS }: QueryOptions): Promise<Event[]> {
+    return new Promise<Event[]>((resolve, reject) => {
+      if (signal?.aborted) { reject(abortError(signal)); return; }
+      const WS = this.#WS ?? globalThis.WebSocket;
+      const events: Event[] = [];
+      const sockets: WebSocket[] = [];
+      const sub = `c${Math.random().toString(36).slice(2, 10)}`;
+      let chars = 0, opened = 0, pending = relays.length, settled = false;
+      const shut = (ws: WebSocket) => {
+        ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+        try {
+          if (ws.readyState === 1) ws.send(JSON.stringify(['CLOSE', sub]));
+          ws.close();
+        } catch { /* already closed */ }
+      };
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        for (const ws of sockets) shut(ws);
+        if (error) reject(error);
+        else if (!opened) reject(new Error('No relay answered'));
+        else resolve(events);
+      };
+      const onAbort = () => finish(abortError(signal));
+      signal?.addEventListener('abort', onAbort, { once: true });
+      const timer = setTimeout(() => finish(), maxWaitMs);
+      const relayDone = () => { if (--pending <= 0) finish(); };
+      for (const url of relays) {
+        let ws: WebSocket;
+        try { ws = new WS(url); } catch { relayDone(); continue; }
+        sockets.push(ws);
+        let count = 0, ended = false;
+        const end = () => { if (ended) return; ended = true; shut(ws); relayDone(); };
+        ws.onopen = () => {
+          opened++;
+          try { ws.send(JSON.stringify(['REQ', sub, ...filters])); } catch { end(); }
+        };
+        ws.onerror = end;
+        ws.onclose = end;
+        ws.onmessage = (m: MessageEvent) => {
+          if (ended || settled || typeof m.data !== 'string') return;
+          chars += m.data.length;
+          if (chars > maxChars) { finish(); return; }
+          if (m.data.length > MAX_MESSAGE_CHARS) return;
+          let msg: unknown;
+          try { msg = JSON.parse(m.data); } catch { return; }
+          if (!Array.isArray(msg) || msg[1] !== sub) return;
+          if (msg[0] === 'EVENT') {
+            if (eventShaped(msg[2])) events.push(msg[2]);
+            if (++count >= maxEventsPerRelay) end();
+          } else if (msg[0] === 'EOSE' || msg[0] === 'CLOSED') end();
+        };
+      }
+      if (!relays.length) finish();
+    });
   }
 }
 
 // --- What a comment must be ---
-
-const HEX64 = /^[0-9a-f]{64}$/;
 
 /** The hex event id in a socialInteract uri: nostr:nevent1…, note1…, a web link ending in one, or hex. */
 export function rootNoteId(uri: string | undefined): string | undefined {
@@ -134,24 +223,39 @@ export const signedEvent = ({ id, pubkey, created_at, kind, tags, content, sig }
 const values = (event: Event, ...names: string[]): string[] => event.tags.filter((t) => names.includes(t[0]!) && typeof t[1] === 'string').map((t) => t[1]!);
 
 /**
- * Is this event a comment on the target? Signed, kind 1 or 1111, not from the future, and it
- * really carries one of the target's ids (relays can send anything), and names no other show.
+ * Does it reply to the root note? kind 1111: its root (uppercase E) is the note. kind 1 (NIP-10):
+ * an `e` tag marked root or reply; with no markers, the deprecated positional form (the first is
+ * the root, the last the note replied to). An `e` marked mention is only a mention.
  */
-export function isCommentOn(event: Event, target: CommentTarget, nowSeconds = Math.floor(Date.now() / 1000)): boolean {
+export function repliesTo(event: Event, rootId: string): boolean {
+  if (event.kind === 1111) return values(event, 'E').includes(rootId);
+  const es = event.tags.filter((t) => t[0] === 'e' && typeof t[1] === 'string');
+  const marked = es.some((t) => t[3] === 'root' || t[3] === 'reply' || t[3] === 'mention');
+  if (marked) return es.some((t) => (t[3] === 'root' || t[3] === 'reply') && t[1] === rootId);
+  return es.length > 0 && (es[0]![1] === rootId || es[es.length - 1]![1] === rootId);
+}
+
+/**
+ * Do its tags make it a comment on the target? (The signature is checked separately.) kind 1 or
+ * 1111, not from the future, names no other show, and carries one of the target's ids (with
+ * this show named too where the id alone is not unique), or replies to the root note.
+ */
+export function matchesTarget(event: Event, target: CommentTarget, nowSeconds = Math.floor(Date.now() / 1000)): boolean {
   if (event.kind !== 1 && event.kind !== 1111) return false;
-  if (typeof event.created_at !== 'number' || event.created_at > nowSeconds + FUTURE_SLACK_S) return false;
+  if (!Number.isSafeInteger(event.created_at) || event.created_at > nowSeconds + FUTURE_SLACK_S) return false;
   if (typeof event.content !== 'string' || !Array.isArray(event.tags)) return false;
-  const ids = new Set(target.ids);
   const external = event.kind === 1111 ? values(event, 'i', 'I') : values(event, 'i');
-  const byId = external.some((v) => ids.has(v));
-  const roots = event.kind === 1111 ? values(event, 'e', 'E') : values(event, 'e');
-  const byRoot = !!target.rootId && roots.includes(target.rootId);
-  if (!byId && !byRoot) return false;
-  // A guid like "42" is used by many shows: a note that says which show it is about must say this one.
-  const shows = external.filter((v) => v.startsWith('podcast:guid:'));
-  if (byId && !byRoot && target.showIds?.length && shows.length && !shows.some((v) => target.showIds!.includes(v))) return false;
-  if (byId && !byRoot && target.requireShow && !shows.some((v) => target.showIds?.includes(v))) return false;
-  return signedEvent(event);
+  const shows = external.filter((v) => v.startsWith('podcast:guid:')).map((v) => v.toLowerCase());
+  const ours = new Set(target.showIds ?? []);
+  if (ours.size && shows.some((v) => !ours.has(v))) return false;
+  const ids = new Set(target.ids);
+  const byId = external.some((v) => ids.has(v)) && (!target.requireShow || shows.some((v) => ours.has(v)));
+  return byId || (!!target.rootId && repliesTo(event, target.rootId));
+}
+
+/** matchesTarget, and signed. */
+export function isCommentOn(event: Event, target: CommentTarget, nowSeconds = Math.floor(Date.now() / 1000)): boolean {
+  return eventShaped(event) && matchesTarget(event, target, nowSeconds) && signedEvent(event);
 }
 
 // --- Plain, short text ---
@@ -271,50 +375,70 @@ export interface FetchOptions {
   profiles?: Map<string, Author | null>;
   now?: number;
   maxWaitMs?: number;
+  /** Abort: connections close at once, no further question is asked, and it rejects. */
+  signal?: AbortSignal;
 }
+
+/** Let the page draw and take key presses between batches of checks. */
+const yieldToPage = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 /**
  * The comments on a target, newest first, at most MAX_COMMENTS, with their authors' names and
- * pictures where they can be found. Rejects only if no relay could be reached.
+ * pictures where they can be found. Rejects if no relay could be reached, or on abort.
  */
-export async function fetchComments(target: CommentTarget, { relays, reader, profiles = new Map(), now = Math.floor(Date.now() / 1000), maxWaitMs = QUERY_WAIT_MS }: FetchOptions): Promise<Comment[]> {
+export async function fetchComments(target: CommentTarget, { relays, reader, profiles = new Map(), now = Math.floor(Date.now() / 1000), maxWaitMs = QUERY_WAIT_MS, signal }: FetchOptions): Promise<Comment[]> {
   const filters = commentFilters(target);
   if (!filters.length || !relays.length) return [];
-  try {
-    return await commentsFrom(await reader.query(relays, filters, maxWaitMs), target, { relays, reader, profiles, now, maxWaitMs });
-  } finally {
-    reader.release?.(relays);
-  }
-}
-
-async function commentsFrom(events: Event[], target: CommentTarget, { relays, reader, profiles, now, maxWaitMs }: Required<FetchOptions>): Promise<Comment[]> {
+  throwIfAborted(signal);
+  const received = await reader.query(relays, filters, { maxWaitMs, signal });
+  throwIfAborted(signal);
+  // Cheap checks first, on a capped set; then the newest are signature-checked a few at a time.
   const seen = new Set<string>();
-  const comments: Comment[] = [];
-  for (const event of events.sort((a, b) => b.created_at - a.created_at)) {
-    if (comments.length >= MAX_COMMENTS) break;
-    if (!event || typeof event.id !== 'string' || seen.has(event.id)) continue;
+  const candidates: Event[] = [];
+  for (const event of received.slice(0, MAX_EVENTS_PER_RELAY * relays.length)) {
+    if (!eventShaped(event) || seen.has(event.id)) continue;
     seen.add(event.id);
-    if (!isCommentOn(event, target, now)) continue;
-    const comment = toComment(event);
-    if (comment) comments.push(comment);
+    if (matchesTarget(event, target, now)) candidates.push(event);
   }
-  await addAuthors(comments, { relays, reader, profiles, maxWaitMs });
+  candidates.sort((a, b) => b.created_at - a.created_at);
+  const comments: Comment[] = [];
+  for (let i = 0; i < candidates.length && comments.length < MAX_COMMENTS; i += BATCH) {
+    if (i) await yieldToPage();
+    throwIfAborted(signal);
+    for (const event of candidates.slice(i, i + BATCH)) {
+      if (comments.length >= MAX_COMMENTS) break;
+      const comment = signedEvent(event) ? toComment(event) : null;
+      if (comment) comments.push(comment);
+    }
+  }
+  throwIfAborted(signal);
+  await addAuthors(comments, { relays, reader, profiles, maxWaitMs, now, signal });
   return comments;
 }
 
 /** Fill in names and pictures from kind 0 profiles, asking only for the ones not known yet. */
-async function addAuthors(comments: Comment[], { relays, reader, profiles, maxWaitMs }: Required<Pick<FetchOptions, 'relays' | 'reader' | 'profiles' | 'maxWaitMs'>>): Promise<void> {
+async function addAuthors(comments: Comment[], { relays, reader, profiles, maxWaitMs, now, signal }: Required<Pick<FetchOptions, 'relays' | 'reader' | 'profiles' | 'maxWaitMs' | 'now'>> & { signal?: AbortSignal }): Promise<void> {
   const wanted = [...new Set(comments.map((c) => c.pubkey))].filter((p) => HEX64.test(p) && !profiles.has(p));
   if (wanted.length) {
+    throwIfAborted(signal);
+    let events: Event[] = [], answered = true;
     try {
-      const events = await reader.query(relays, [{ kinds: [0], authors: wanted, limit: wanted.length * 2 }], maxWaitMs);
-      const newest = new Map<string, Event>();
-      for (const e of events) {
-        if (e?.kind !== 0 || !wanted.includes(e.pubkey) || (newest.get(e.pubkey)?.created_at ?? -1) >= e.created_at) continue;
-        if (signedEvent(e)) newest.set(e.pubkey, e);
-      }
-      for (const pubkey of wanted) profiles.set(pubkey, newest.has(pubkey) ? parseProfile(newest.get(pubkey)!) : null);
-    } catch { /* names can wait: the comments are still worth showing */ }
+      events = await reader.query(relays, [{ kinds: [0], authors: wanted, limit: wanted.length * 2 }], { maxWaitMs, signal, maxEventsPerRelay: wanted.length * 2, maxChars: MAX_RECEIVED_CHARS / 4 });
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      answered = false; // names can wait: the comments are still worth showing
+    }
+    const want = new Set(wanted);
+    const newest = new Map<string, Event>();
+    const candidates = events.slice(0, MAX_EVENTS_PER_RELAY).filter((e) => eventShaped(e) && e.kind === 0 && want.has(e.pubkey) && e.created_at <= now + FUTURE_SLACK_S)
+      .sort((a, b) => b.created_at - a.created_at);
+    for (let i = 0; i < candidates.length; i += BATCH) {
+      await yieldToPage();
+      throwIfAborted(signal);
+      for (const e of candidates.slice(i, i + BATCH)) if (!newest.has(e.pubkey) && signedEvent(e)) newest.set(e.pubkey, e);
+    }
+    // Not found is remembered only if the relays answered; otherwise they are asked again next time.
+    for (const pubkey of wanted) if (answered || newest.has(pubkey)) profiles.set(pubkey, newest.has(pubkey) ? parseProfile(newest.get(pubkey)!) : null);
   }
   for (const c of comments) {
     const known = profiles.get(c.pubkey);

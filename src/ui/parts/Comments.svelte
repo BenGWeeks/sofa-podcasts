@@ -1,26 +1,34 @@
 <script lang="ts">
   /**
-   * What people said about an episode on Nostr, read-only. Each comment is a focusable row, so
-   * Up and Down go through them with the remote. Text is shown as plain text: links are not links.
+   * What people said about an episode on Nostr, read-only. The head (title and status) and each
+   * comment take the focus, so Up and Down go through them with the remote. Text is shown as
+   * plain text: links are not links. A result arriving later never moves the focus.
    */
-  import { tick } from 'svelte';
-  import { focusEl } from '../../lib/nav/focus.ts';
+  import type { CommentsState } from '../../lib/comments.svelte.ts';
   import type { Episode, Show } from '../../lib/types.ts';
   import { sats } from '../actions.ts';
   import { comments } from '../comments.ts';
   import Artwork from './Artwork.svelte';
 
-  /** `focus`: opened to read the comments: the first one takes the focus as soon as it is there. */
+  /** `focus`: opened to read the comments: the head takes the focus first. */
   let { episode, show, focus = false }: { episode: Episode; show?: Show; focus?: boolean } = $props();
-  const found = $derived(comments.for(episode, show));
+  let found = $state.raw<CommentsState>({ status: 'off', comments: [] });
+  // Held while shown: closing, or another episode, stops a lookup nobody else is showing.
+  $effect.pre(() => {
+    const handle = comments.open(episode, show);
+    found = handle.state;
+    return handle.release;
+  });
   const list = $derived(found.comments);
-  let rows: HTMLElement | undefined = $state();
-  let focused = false;
-
-  $effect(() => {
-    if (!focus || focused || !list.length || !rows) return;
-    focused = true;
-    void tick().then(() => focusEl(rows?.querySelector<HTMLElement>('[data-focusable]')));
+  const status = $derived.by(() => {
+    switch (found.status) {
+      case 'loading': return 'Looking on Nostr…';
+      case 'failed': return 'Couldn’t reach Nostr just now.';
+      case 'show-off': return 'Comments are off for shows added by address. Turn on in the show’s page.';
+      case 'publisher-off': return 'The publisher has turned comments off for this episode.';
+      case 'ready': return list.length ? '' : 'No comments yet';
+      default: return '';
+    }
   });
 
   function ago(seconds: number, now = Date.now() / 1000): string {
@@ -36,15 +44,14 @@
 
 {#if found.status !== 'off' && found.status !== 'unavailable'}
   <section class="comments" aria-label="Comments from Nostr">
-    <h3>Comments{#if found.status === 'ready'}<span class="pill count" data-key="comments-count">{list.length}{list.length >= 50 ? '+' : ''}</span>{/if}</h3>
-    {#if found.status === 'loading'}
-      <p class="muted small">Looking on Nostr…</p>
-    {:else if found.status === 'failed'}
-      <p class="muted small" data-key="comments-failed">Couldn’t reach Nostr just now.</p>
-    {:else if !list.length}
-      <p class="muted small" data-key="comments-none">No comments yet</p>
-    {:else}
-      <ol bind:this={rows}>
+    <!-- The head is read, not pressed: it takes the focus so the remote can land on it. -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div class="head" data-focusable data-key="comments-head" data-autofocus={focus ? '' : undefined} tabindex="0" role="group" aria-label={status ? `Comments: ${status}` : `Comments: ${list.length}`}>
+      <h3>Comments{#if found.status === 'ready' && list.length}<span class="pill count" data-key="comments-count">{list.length}{list.length >= 50 ? '+' : ''}</span>{/if}</h3>
+      {#if status}<p class="muted small" data-key="comments-status" data-status={found.status}>{status}</p>{/if}
+    </div>
+    {#if found.status === 'ready' && list.length}
+      <ol>
         {#each list as c, i (c.id)}
           <!-- A comment is read, not pressed: it takes the focus so the remote can go through them. -->
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -63,6 +70,8 @@
 
 <style>
   .comments { display: grid; gap: 1rem; }
+  .head { display: grid; gap: 0.4rem; padding: 0.6rem 1rem; margin: 0 -1rem; border-radius: var(--radius); }
+  .head:focus { background: var(--surface-2); }
   h3 { display: flex; align-items: center; gap: 1rem; font-size: 1.9rem; }
   .count { font-weight: 650; }
   ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.8rem; }
