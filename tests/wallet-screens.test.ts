@@ -736,7 +736,9 @@ describe('boost by QR code', () => {
     });
 
     it('the saved tip feed can’t be read while a code is shown: the code goes, and it says it couldn’t check (not that the feed changed)', async () => {
+      wallet();
       replies['POST /api/qr/invoice'] = () => INVOICE;
+      replies['POST /api/boost/prepare'] = () => PREPARED;
       await open('boost');
       byKey('boost-qr')!.click();
       await settle();
@@ -745,10 +747,40 @@ describe('boost by QR code', () => {
       vi.spyOn(app.tipFeeds, 'get').mockRejectedValue(new Error('storage'));
       await settle(1300);
       expect(qr()).toBeNull();
-      expect(byKey('boost-code-notice')!.textContent).toBe('Couldn’t check the saved tip feed, try again.');
-      expect(text()).not.toMatch(/changed/);
+      // It was on screen, so the phone may have it: never just "try again".
+      expect(byKey('boost-code-notice')!.textContent).toBe('Code hidden because Sofa couldn’t check the saved tip feed. If you scanned it, check your phone before making another code.');
+      expect(text()).not.toMatch(/changed|try again/i);
       expect(asked.filter((k) => k === 'GET /api/payment-details').length).toBe(reads); // no re-read: nothing is known to have changed
-      expect(byKey('boost-qr')).not.toBeNull(); // try again from here
+      // Storage back: the warning stays, even after a later check succeeds (here, before the wallet's review).
+      vi.mocked(app.tipFeeds.get).mockRestore();
+      byKey('boost-wallet')!.click();
+      await settle();
+      expect(sendButton()).toBeDefined();
+      expect(byKey('boost-code-notice')!.textContent).toContain('check your phone before making another code');
+    });
+
+    it('a passing “couldn’t check” (a code not yet shown) goes once a later check succeeds: never beside “Sent”', async () => {
+      wallet();
+      let release!: () => void;
+      replies['POST /api/qr/invoice'] = () => new Promise((ok) => { release = () => ok(INVOICE); });
+      replies['POST /api/boost/prepare'] = () => PREPARED;
+      replies['POST /api/boost/confirm'] = () => ({ paidSats: 1000, unknownSats: 0, budgetLeftSats: 0, outcomes: [{ name: 'Alice', address: 'alice@pay.example.com', sats: 1000, status: 'paid', note: '' }] });
+      await open('boost');
+      byKey('boost-qr')!.click();
+      await vi.waitFor(() => expect(release).toBeDefined());
+      const get = vi.spyOn(app.tipFeeds, 'get').mockRejectedValue(new Error('storage'));
+      release();
+      await settle();
+      expect(qr()).toBeNull();
+      expect(byKey('boost-code-notice')!.textContent).toBe('Couldn’t check the saved tip feed, try again.');
+      get.mockRestore();
+      byKey('boost-wallet')!.click();
+      await settle();
+      sendButton()!.click();
+      await settle();
+      expect(text()).toContain('Sent 1,000 sats');
+      expect(byKey('boost-code-notice')).toBeNull();
+      expect(text()).not.toContain('Couldn’t check the saved tip feed');
     });
 
     it('the saved tip feed can’t be read before a payment action: nothing asked for, “try again”, no claim of a change', async () => {
