@@ -19,6 +19,7 @@ import { nip19 } from 'nostr-tools';
 import type { Filter } from 'nostr-tools/filter';
 import { verifyEvent, type Event } from 'nostr-tools/pure';
 import { accountPicture } from './picture.ts';
+import type { BeforeSend } from './key-guard.ts';
 
 /** At most this many comments are shown (the newest). */
 export const MAX_COMMENTS = 50;
@@ -141,10 +142,16 @@ function throwIfAborted(signal?: AbortSignal): void {
  */
 export class SocketReader implements RelayReader {
   #WS: typeof WebSocket | undefined;
+  #beforeSend: BeforeSend | undefined;
 
-  /** `WS`: for tests; the page's own WebSocket otherwise (looked up when asked). */
-  constructor(WS?: typeof WebSocket) {
+  /**
+   * `WS`: for tests; the page's own WebSocket otherwise (looked up when asked). `beforeSend`:
+   * asked as each socket is opened and again as its REQ is sent, what may go to that relay
+   * (null: nothing, and the socket is closed).
+   */
+  constructor(WS?: typeof WebSocket, beforeSend?: BeforeSend) {
     this.#WS = WS;
+    this.#beforeSend = beforeSend;
   }
 
   query(relays: string[], filters: Filter[], { maxWaitMs, signal, maxEventsPerRelay = MAX_EVENTS_PER_RELAY, maxChars = MAX_RECEIVED_CHARS, maxMessageChars = MAX_MESSAGE_CHARS }: QueryOptions): Promise<QueryResult> {
@@ -177,6 +184,7 @@ export class SocketReader implements RelayReader {
       const timer = setTimeout(() => finish(), maxWaitMs);
       const relayDone = () => { if (--pending <= 0) finish(); };
       for (const url of relays) {
+        if (this.#beforeSend && !this.#beforeSend(url, filters)) { relayDone(); continue; }
         let ws: WebSocket;
         try { ws = new WS(url); } catch { relayDone(); continue; }
         sockets.push(ws);
@@ -185,7 +193,10 @@ export class SocketReader implements RelayReader {
         const end = () => { if (ended) return; ended = true; shut(ws); relayDone(); };
         ws.onopen = () => {
           opened++;
-          try { ws.send(JSON.stringify(['REQ', sub, ...filters])); } catch { end(); }
+          // Asked again now, as it is sent: who is signed in may have changed since.
+          const sending = this.#beforeSend ? this.#beforeSend(url, filters) : filters;
+          if (!sending) { end(); return; }
+          try { ws.send(JSON.stringify(['REQ', sub, ...sending])); } catch { end(); }
         };
         ws.onerror = end;
         ws.onclose = end;

@@ -5,9 +5,10 @@ import { readRelays } from '../lib/comments.svelte.ts';
 import { NostrHome } from '../lib/nostr-home.svelte.ts';
 import { SocketReader } from '../lib/nostr/comments.ts';
 import { comments } from './comments.ts';
+import { ownKeyGuard } from './key-guard.ts';
 
 export const nostrHome = new NostrHome({
-  reader: new SocketReader(),
+  reader: new SocketReader(undefined, ownKeyGuard),
   readRelays: () => readRelays(app.config.nostrRelays),
   accountRelays: () => (app.relaysKnown ? [...app.config.nostrRelays] : []),
   pubkey: () => app.nostrPubkey,
