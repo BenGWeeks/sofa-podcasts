@@ -84,14 +84,25 @@ export function idbKV(name = 'sofa-podcasts', store = 'kv'): KV {
       });
     },
     swap: async (key, expected, value) => {
-      let saved = false;
-      await run('readwrite', (s) => {
+      const tx = (await db()).transaction(store, 'readwrite');
+      const s = tx.objectStore(store);
+      return new Promise<boolean>((resolve, reject) => {
+        let queued = false;
+        // Said only once the transaction has committed, with the write in it (or with nothing to write).
+        tx.oncomplete = () => resolve(queued);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error ?? new Error('Not saved'));
         const now = s.get(key);
-        // Still in the same transaction: the check and the write can't be split by another.
-        now.addEventListener('success', () => { if (expected(now.result)) { saved = true; s.put(value, key); } });
-        return now;
+        now.onsuccess = () => {
+          try {
+            // The check and the write in one transaction: nothing can come between them. The
+            // write is queued here, before anything ends the transaction.
+            if (expected(now.result)) { s.put(value, key); queued = true; }
+          } catch (e) { tx.abort(); reject(e); return; }
+          // Every request is queued now: commit (see run, for a page that is closing).
+          tx.commit?.();
+        };
       });
-      return saved;
     },
   };
 }

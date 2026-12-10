@@ -1,5 +1,6 @@
 // The boost and add-wallet dialogs, mounted with payments unlocked (as the test build has them).
 // The server is faked: no wallet, relay or Lightning address is contacted.
+import 'fake-indexeddb/auto';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Episode, Show } from '../src/lib/types.ts';
@@ -658,7 +659,7 @@ describe('boost by QR code', () => {
       release();
       await settle();
       expect(qr()).toBeNull();
-      expect(byKey('boost-notice')!.textContent).toContain('so that code isn’t shown');
+      expect(byKey('boost-code-notice')!.textContent).toContain('so that code isn’t shown');
       expect(byKey('boost-feed')!.textContent).toBe('This show’s feed has changed to example.com, “Show”. Use the new feed for tips?');
       noWayToPay();
     });
@@ -672,7 +673,7 @@ describe('boost by QR code', () => {
       await app.tipFeeds.confirm(FEED_URL, { finalUrl: B }, await app.tipFeeds.get(FEED_URL));
       await settle(1300); // the next tick
       expect(qr()).toBeNull();
-      expect(byKey('boost-notice')!.textContent).toBe('Code hidden: the feed confirmed for this show’s tips changed. If you scanned it, check your phone before paying.');
+      expect(byKey('boost-code-notice')!.textContent).toBe('Code hidden: the feed confirmed for this show’s tips changed. If you scanned it, check your phone before paying.');
       expect(byKey('boost-feed')).not.toBeNull(); // asked again
       noWayToPay();
     });
@@ -711,6 +712,78 @@ describe('boost by QR code', () => {
       await settle();
       expect(byKey('boost-no-tips')!.textContent).toBe('This show doesn’t take tips.');
       expect(byKey('boost-notice')!.textContent).toBe(MAY);
+    });
+
+    it('the wallet’s “may have gone through” keeps its own line: a later code taken away never replaces it', async () => {
+      wallet();
+      replies['POST /api/boost/prepare'] = () => PREPARED;
+      replies['POST /api/boost/confirm'] = () => ({ error: 'That did not work' });
+      statuses['POST /api/boost/confirm'] = 502;
+      replies['POST /api/qr/invoice'] = () => INVOICE;
+      await open('boost');
+      byKey('boost-wallet')!.click();
+      await settle();
+      sendButton()!.click();
+      await settle(); // the fresh read finds the same, tippable feed
+      byKey('boost-qr')!.click();
+      await settle();
+      expect(qr()).not.toBeNull();
+      await app.tipFeeds.confirm(FEED_URL, { finalUrl: B }, await app.tipFeeds.get(FEED_URL));
+      await settle(1300);
+      expect(qr()).toBeNull();
+      expect(byKey('boost-notice')!.textContent).toBe('This may have gone through: check your wallet before trying again.');
+      expect(byKey('boost-code-notice')!.textContent).toContain('Code hidden');
+    });
+
+    it('the saved tip feed can’t be read while a code is shown: the code goes, and it says it couldn’t check (not that the feed changed)', async () => {
+      replies['POST /api/qr/invoice'] = () => INVOICE;
+      await open('boost');
+      byKey('boost-qr')!.click();
+      await settle();
+      expect(qr()).not.toBeNull();
+      const reads = asked.filter((k) => k === 'GET /api/payment-details').length;
+      vi.spyOn(app.tipFeeds, 'get').mockRejectedValue(new Error('storage'));
+      await settle(1300);
+      expect(qr()).toBeNull();
+      expect(byKey('boost-code-notice')!.textContent).toBe('Couldn’t check the saved tip feed, try again.');
+      expect(text()).not.toMatch(/changed/);
+      expect(asked.filter((k) => k === 'GET /api/payment-details').length).toBe(reads); // no re-read: nothing is known to have changed
+      expect(byKey('boost-qr')).not.toBeNull(); // try again from here
+    });
+
+    it('the saved tip feed can’t be read before a payment action: nothing asked for, “try again”, no claim of a change', async () => {
+      wallet();
+      await open('boost');
+      vi.spyOn(app.tipFeeds, 'get').mockRejectedValue(new Error('storage'));
+      for (const key of ['boost-qr', 'boost-wallet']) {
+        byKey(key)!.click();
+        await settle();
+        expect(text()).toContain('Couldn’t check the saved tip feed, try again.');
+        expect(text()).not.toMatch(/changed/);
+      }
+      expect(payCalls()).toEqual([]);
+    });
+
+    it('on the real storage adapter (IndexedDB): first use, confirm, then a code is asked for; and the wallet’s review', async () => {
+      const { idbKV } = await vi.importActual<typeof import('../src/lib/kv.ts')>('../src/lib/kv.ts');
+      for (const mode of ['qr', 'wallet'] as const) {
+        if (mode === 'wallet') wallet();
+        replies['POST /api/qr/invoice'] = () => INVOICE;
+        replies['POST /api/boost/prepare'] = () => PREPARED;
+        app.tipFeeds = new TipFeeds(idbKV(`dialog-${mode}`));
+        await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
+        expect(byKey('boost-feed')!.textContent).toBe('Feed: example.com, “Show”');
+        byKey('boost-confirm-feed')!.click();
+        await settle(50);
+        expect(await app.tipFeeds.get(FEED_URL)).toMatchObject({ finalUrl: FEED_URL });
+        byKey(mode === 'qr' ? 'boost-qr' : 'boost-wallet')!.click();
+        await settle(50);
+        if (mode === 'qr') { expect(asked).toContain('POST /api/qr/invoice'); expect(qr()).not.toBeNull(); }
+        else { expect(asked).toContain('POST /api/boost/prepare'); expect(sendButton()).toBeDefined(); }
+        expect(byKey('boost-feed')).toBeNull(); // not asked again
+        await fresh();
+        asked.length = 0;
+      }
     });
 
     it('a send error goes back to a fresh read, never to the old choices: a feed changed meanwhile is asked about first', async () => {

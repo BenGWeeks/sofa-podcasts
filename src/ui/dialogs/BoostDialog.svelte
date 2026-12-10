@@ -80,11 +80,15 @@
   let result = $state<PaymentResult | null>(null);
   let error = $state('');
   /**
-   * What the owner must see whatever the feed check now says: a payment that may have gone, or a
-   * code taken away. Kept through a fresh read and after it, until the dialog closes.
+   * A wallet payment that may have gone: said on its own line whatever the feed check now says,
+   * kept through a fresh read and after it, until the dialog closes. Nothing else replaces it.
    */
-  let notice = $state('');
+  let walletNotice = $state('');
+  /** Why a code was taken away (or not shown): its own line, apart from the wallet's. */
+  let codeNotice = $state('');
   const MAY_HAVE_GONE = 'This may have gone through: check your wallet before trying again.';
+  /** The saved tip feed couldn't be read: nothing is known to have changed, but nothing is shown or paid on a guess. */
+  const CANT_CHECK = 'Couldn’t check the saved tip feed, try again.';
   const CODE_HIDDEN = 'Code hidden: the feed confirmed for this show’s tips changed. If you scanned it, check your phone before paying.';
   const CODE_NOT_SHOWN = 'The feed confirmed for this show’s tips changed, so that code isn’t shown. If you scanned one, check your phone before paying.';
   let noteStatus = $state('');
@@ -136,8 +140,10 @@
       const using = read;
       const got = await payApi.qrInvoice({ sats: amount, message, value });
       // The feed confirmed for tips changed while it was asked for: this code isn't shown.
-      if (!gone && (read !== using || !(await confirmedIs(using)))) {
-        notice = CODE_NOT_SHOWN;
+      const tipFeed = gone ? 'same' : read !== using ? 'changed' : await confirmedIs(using);
+      if (!gone && tipFeed !== 'same') {
+        if (tipFeed === 'unknown') { codeNotice = CANT_CHECK; return; }
+        codeNotice = CODE_NOT_SHOWN;
         void checkDetails();
         return;
       }
@@ -153,6 +159,7 @@
       if (Math.min(showUntil - at, leftOnWall) <= 1000 || clocksDisagree()) { error = 'That code had too little time left. Make a new one.'; return; }
       now = at;
       invoice = got;
+      codeNotice = ''; // a code that can be vouched for is on screen now
       step = 'qr';
     } catch (e) {
       error = (e as Error).message;
@@ -245,17 +252,20 @@
    */
   async function stillConfirmed(): Promise<boolean> {
     const using = read;
-    const ok = await confirmedIs(using);
+    const tipFeed = await confirmedIs(using);
     if (gone) return false;
-    if (ok && using && read === using && check === 'done') return true;
+    if (tipFeed === 'unknown' && read === using) { error = CANT_CHECK; return false; } // nothing paid; the owner can try again
+    if (tipFeed === 'same' && using && read === using && check === 'done') return true;
     void checkDetails();
     return false;
   }
 
-  /** Is `using` (a read) exactly the feed saved as confirmed for this show now? */
-  async function confirmedIs(using: FeedRead | null): Promise<boolean> {
-    if (!using) return false;
-    try { return sameFeed(await app.tipFeeds.get(episode.showKey), using); } catch { return false; }
+  /** Is `using` (a read) exactly the feed saved as confirmed for this show now? `unknown`: the saved one couldn't be read. */
+  async function confirmedIs(using: FeedRead | null): Promise<'same' | 'changed' | 'unknown'> {
+    if (!using) return 'changed';
+    let confirmed;
+    try { confirmed = await app.tipFeeds.get(episode.showKey); } catch { return 'unknown'; }
+    return sameFeed(confirmed, using) ? 'same' : 'changed';
   }
 
   async function review() {
@@ -316,7 +326,7 @@
       // part-way): it can't be known whether money moved.
       const refused = e instanceof ApiError && e.status === 400 ? e.message : '';
       // Anything but a refusal: it may have gone. Said until the dialog closes, whatever the read says next.
-      if (!refused) notice = MAY_HAVE_GONE;
+      if (!refused) walletNotice = MAY_HAVE_GONE;
       prepared = null;
       note = null;
       step = 'choose';
@@ -378,10 +388,12 @@
       if (!checkingFeed) {
         checkingFeed = true;
         const shown = invoice.id, using = read;
-        void confirmedIs(using).then((ok) => {
-          if (ok || gone || invoice?.id !== shown) return;
+        void confirmedIs(using).then((tipFeed) => {
+          if (tipFeed === 'same' || gone || invoice?.id !== shown) return;
           hideCode();
-          notice = CODE_HIDDEN;
+          // Couldn't read it: the code goes (it can't be vouched for), but nothing is said to have changed.
+          if (tipFeed === 'unknown') { codeNotice = CANT_CHECK; return; }
+          codeNotice = CODE_HIDDEN;
           void checkDetails();
         }).finally(() => { checkingFeed = false; });
       }
@@ -403,7 +415,8 @@
 </script>
 
 <Frame title="Boost “{episode.title}”" wide>
-  {#if notice}<p class="warn" data-key="boost-notice" role="status">{notice}</p>{/if}
+  {#if walletNotice}<p class="warn" data-key="boost-notice" role="status">{walletNotice}</p>{/if}
+  {#if codeNotice}<p class="warn" data-key="boost-code-notice" role="status">{codeNotice}</p>{/if}
   {#if step === 'unresolved' && unresolved.length}
     <p>Not sure {unresolved.length === 1 ? 'this payment' : 'these payments'} from your wallet went through. {unresolved.length === 1 ? 'It counts' : 'They count'} against the daily budget until you check your wallet.</p>
     <ul class="splits unresolved">
