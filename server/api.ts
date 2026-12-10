@@ -9,7 +9,6 @@
  * The one exception is POST /api/dictate, which asks Sofa to listen (server/dictate.ts).
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { CHARTS, CLIENT_HEADER, type ServerConfig } from '../shared/api.ts';
 import { PAYMENTS } from '../shared/features.ts';
@@ -18,6 +17,7 @@ import { dictate, dictationAvailable, dictationFailure, DICTATE_TIMEOUT_MS } fro
 import { Discovery } from './discovery.ts';
 import type { Env } from './env.ts';
 import { log } from './log.ts';
+import { listOpmlFiles, OpmlFileError, readOpmlFile } from './opml-files.ts';
 import { FetchRefused, safeFetchText } from './safe-fetch.ts';
 
 export interface ApiDeps {
@@ -47,8 +47,6 @@ export function isOwnRequest(req: Pick<IncomingMessage, 'headers' | 'method'>, a
   if (origin && !allowedHosts.some((h) => origin === `http://${h}`)) return false;
   return req.headers[CLIENT_HEADER] === '1';
 }
-
-const OPML_NAME = /^[A-Za-z0-9 _.-]{1,100}\.(opml|xml)$/;
 
 export function createApi(deps: ApiDeps) {
   const payments = deps.payments ?? PAYMENTS;
@@ -131,14 +129,8 @@ export function createApi(deps: ApiDeps) {
         }
         case '/api/opml/local': {
           const name = url.searchParams.get('name');
-          if (!name) {
-            let files: string[] = [];
-            try { files = readdirSync(importDir).filter((f) => OPML_NAME.test(f) && statSync(join(importDir, f)).isFile()); } catch { /* no folder yet */ }
-            send(res, 200, { folder: importDir, files });
-            return true;
-          }
-          if (!OPML_NAME.test(name)) { send(res, 400, { error: 'Bad file name' }); return true; }
-          send(res, 200, readFileSync(join(importDir, name), 'utf8'), 'application/xml; charset=utf-8');
+          if (!name) send(res, 200, { folder: importDir, files: listOpmlFiles(importDir) });
+          else send(res, 200, readOpmlFile(importDir, name), 'application/xml; charset=utf-8');
           return true;
         }
         default:
@@ -151,6 +143,7 @@ export function createApi(deps: ApiDeps) {
           return true;
       }
     } catch (e) {
+      if (e instanceof OpmlFileError) { send(res, e.status, { error: e.message }); return true; }
       const refused = e instanceof FetchRefused;
       if (!refused) log.warn(`${url.pathname} failed:`, e);
       send(res, refused ? 400 : 502, { error: refused ? (e as Error).message : 'Could not fetch that' });
