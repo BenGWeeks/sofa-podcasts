@@ -27,11 +27,6 @@ export interface Episode {
   id: string;
   showKey: string;
   guid: string;
-  /**
-   * How `guid` was got: the item's own guid, or (it had none) its audio address. Missing on
-   * episodes saved by an older version. Only a guid can identify an episode to pay for.
-   */
-  idKind?: 'guid' | 'enclosure';
   title: string;
   /** Plain text, no HTML. */
   description: string;

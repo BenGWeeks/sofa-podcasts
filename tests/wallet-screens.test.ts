@@ -35,7 +35,7 @@ const lnaddress: ValueBlock = { type: 'lightning', method: 'lnaddress', recipien
   { name: 'Bob', type: 'lnaddress', address: 'bob@pay.example.com', split: 30, fee: false },
 ] };
 const keysendOnly: ValueBlock = { type: 'lightning', method: 'keysend', format: VALUE_FORMAT, recipients: [{ name: 'Host', type: 'node', address: `02${'a'.repeat(64)}`, split: 100, fee: false }] };
-const episode = (value: ValueBlock | undefined) => ({ id: EPISODE_ID, showKey: 'https://example.com/feed', guid: 'e', idKind: 'guid', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value }) as Episode;
+const episode = (value: ValueBlock | undefined) => ({ id: EPISODE_ID, showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value }) as Episode;
 const NOT_ADDED = { configured: false, walletLabel: null, keptIn: null, enabled: false, dailyBudgetSats: 1000, spentSats: 0, maxPaymentSats: 500 };
 
 const settle = async (ms = 20) => { await new Promise((r) => setTimeout(r, ms)); flushSync(); };
@@ -720,28 +720,39 @@ describe('boosts from the wallet: what came before', () => {
     }
   });
 
-  it('an episode saved without how it was known (an older version), or known by its audio address: it can’t be tipped from here, and the feed isn’t asked', async () => {
+  // The reviewer's two HIGH cases: an opened episode can only pay the one item whose guid AND
+  // audio address are its own, whatever the library thinks of it now.
+  it('HIGH: an episode known by its audio address can’t borrow a replacement’s URL-shaped guid (both modes offered nothing)', async () => {
     app.wallet = ON;
-    for (const idKind of [undefined, 'enclosure'] as const) {
-      await openSaved({ ...episode(lnaddress), idKind }, undefined, feedXml(lnaddress));
+    replies['POST /api/boost/recent'] = () => ({ attempts: [] });
+    const URL_GUID = 'https://example.com/7.mp3';
+    // Opened: a guid-less episode, so its saved id is its audio address.
+    const saved = { ...episode(lnaddress), guid: URL_GUID, id: `https://example.com/feed\u0001${URL_GUID}`, enclosure: { url: URL_GUID, type: 'audio/mpeg', length: 1 } };
+    // Now: a replacement with that address as its explicit guid, another audio file, someone else to pay.
+    const now = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Show</title><item><title>Replacement</title><guid>${URL_GUID}</guid><enclosure url="https://example.com/8.mp3" type="audio/mpeg"/><podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Other" type="lnaddress" address="other@pay.example.com" split="100"/></podcast:value></item></channel></rss>`;
+    await openSaved(saved, undefined, now);
+    expect(text()).toContain('This episode can’t be tipped from here.');
+    expect(text()).not.toContain('other@pay.example.com');
+    nothingOffered();
+  });
+
+  it('HIGH: a guid the library read leniently (XHTML, GUID) can’t pick another item with that real guid', async () => {
+    app.wallet = ON;
+    replies['POST /api/boost/recent'] = () => ({ attempts: [] });
+    for (const lenient of ['<h:guid xmlns:h="http://www.w3.org/1999/xhtml">e</h:guid>', '<GUID>e</GUID>']) {
+      const xml = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Show</title>
+        <item><title>One</title>${lenient}<enclosure url="https://example.com/1.mp3" type="audio/mpeg"/></item>
+        <item><title>Other</title><guid>e</guid><enclosure url="https://example.com/2.mp3" type="audio/mpeg"/><podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Other" type="lnaddress" address="other@pay.example.com" split="100"/></podcast:value></item></channel></rss>`;
+      await openSaved(episode(lnaddress), undefined, xml);
       expect(text()).toContain('This episode can’t be tipped from here.');
+      expect(text()).not.toContain('other@pay.example.com');
       nothingOffered();
-      expect(asked).not.toContain('GET /api/payment-details');
       await unmount(component!);
       component = null;
     }
   });
 
-  it('an older saved copy, once the library has been refreshed (it knows the guid): can be tipped', async () => {
-    app.wallet = ON;
-    const refreshed = { ...episode(lnaddress), idKind: 'guid' as const };
-    const index = vi.spyOn(app.library, 'episodeIndex', 'get').mockReturnValue(new Map([[EPISODE_ID, refreshed]]));
-    await openSaved({ ...episode(lnaddress), idKind: undefined }, undefined, feedXml(lnaddress));
-    expect(byKey('boost-qr')).not.toBeNull();
-    index.mockRestore();
-  });
-
-  it('the feed isn’t a feed, or hasn’t got this episode: no way to pay', async () => {
+  it('the feed isn’t a feed (Try again), or hasn’t got this episode (can’t be tipped): no way to pay', async () => {
     app.wallet = ON;
     replies['GET /api/wallet'] = () => ON;
     await openSaved(episode(lnaddress), undefined, 'not a feed');
@@ -750,7 +761,7 @@ describe('boosts from the wallet: what came before', () => {
     await unmount(component!);
     component = null;
     await openSaved(episode(lnaddress), undefined, feedXml(lnaddress, '', 'another-episode'));
-    expect(text()).toContain('Couldn’t check this episode’s payment details. Try again.');
+    expect(text()).toContain('This episode can’t be tipped from here.');
     nothingOffered();
   });
 

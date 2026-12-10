@@ -100,21 +100,25 @@ there is no budget for this: every payment is approved on the phone.
   only that: payment details saved earlier (in the library, the queue or history, by any
   version) are never used to pay. That read has its own small reader, with none of the
   library's leniency:
-  - The feed must be UTF-8 and say nothing else (a UTF-8 byte order mark or none, an XML
-    declaration naming UTF-8 or none, a `charset` of utf-8 or none), decoded strictly. It is then
+  - The feed must be UTF-8 and say nothing else (a UTF-8 byte order mark or none; an XML
+    declaration, `<?xml` and whitespace at the very start, naming UTF-8 or no encoding; a
+    Content-Type, read structurally, with one `charset` of utf-8 or none), decoded strictly. It is then
     parsed exactly as received as XML: any error (an unescaped `&`, an undeclared prefix, even
     whitespace before the declaration) and nothing is paid. No HTML recovery, no repairs.
   - Names are exact: `podcast:value` and `podcast:valueRecipient` count only in the namespace
     `https://podcastindex.org/namespace/1.0` (whatever the prefix; case counts), and only as
     direct children: of the channel for the show, of the item for the episode. The item's `guid`
-    must be a direct child in no namespace. Anything else is ignored. An item with two guids,
-    or more than one value block (on the item, or the channel), pays nothing.
-  - The episode is found by its own guid only, whole, among all the feed's items (not only the
-    300 the library shows). Exactly one item must match. An episode the library knows only by
-    its audio address (it has no guid), or saved by an older version that didn't note how it was
-    known, says "This episode can't be tipped from here" (refreshing the library fixes the
-    second). A saved guid as long as the library keeps (1,000 characters, so possibly cut short)
-    never picks an item.
+    and `enclosure` must be direct children in no namespace. Anything else is ignored. An item
+    with two guids or two enclosures, or more than one value block on the item or on the
+    channel (both counted before either is used), pays nothing.
+  - The episode is the one item, among all the feed's items (not only the 300 the library
+    shows), whose one `guid` is the opened episode's saved guid **and** whose one `enclosure`
+    `url` is its saved audio address, exactly. Nothing the library decided about which item is
+    which is trusted: an id it made from an audio address, or a guid it read leniently, can't
+    pick a different item, since the audio must match too. If there is no such single item (or
+    its payment details are given more than once, on it or the channel), the TV says "This
+    episode can't be tipped from here." A saved guid as long as the library keeps (1,000
+    characters, so possibly cut short) never picks an item.
 
   Meanwhile it says "Checking payment details…" and offers no way to pay. If any of that fails,
   it says "Couldn't check this episode's payment details. Try again." and offers Try again.

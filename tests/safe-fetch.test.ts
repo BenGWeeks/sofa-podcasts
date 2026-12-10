@@ -197,6 +197,36 @@ describe('the payment-details fetch: https before any lookup, UTF-8 only', () =>
     expect((await fetchAs(bytes(`<?xml version="1.0" encoding="utf-8"?>${rss}`), 'application/xml')).body).toContain('Café');
   });
 
+  it('the Content-Type is read structurally: a charset inside a quoted parameter is not the charset', async () => {
+    const rss = '<rss><channel><title>Café</title></channel></rss>';
+    // The reviewer's case: a quoted profile naming another charset, then charset=utf-8: accepted.
+    expect((await fetchAs(bytes(rss), 'application/rss+xml; profile="x; charset=us-ascii"; charset=utf-8')).body).toBe(rss);
+    // And the reverse: utf-8 only inside the quotes, windows-1252 the real one: refused.
+    await expect(fetchAs(bytes(rss), 'application/rss+xml; profile="x; charset=utf-8"; charset=windows-1252')).rejects.toThrow(/not UTF-8/);
+    expect((await fetchAs(bytes(rss), 'application/rss+xml; CHARSET="UTF-8"')).body).toBe(rss);
+  });
+
+  it('a Content-Type that won’t parse, or names its charset twice, is refused', async () => {
+    const rss = bytes('<rss/>');
+    await expect(fetchAs(rss, 'not a type')).rejects.toThrow(/type can’t be read/);
+    await expect(fetchAs(rss, 'application/xml; charset=utf-8; charset=windows-1252')).rejects.toThrow(/charset twice/);
+    await expect(fetchAs(rss, 'application/xml; charset=utf-8; Charset=utf-8')).rejects.toThrow(/charset twice/);
+  });
+
+  it('only `<?xml` and whitespace at the very start is a declaration: an xml-stylesheet instruction isn’t, and a long one is read to its end', async () => {
+    const rss = '<rss><channel><title>Café</title></channel></rss>';
+    // A stylesheet instruction first (no declaration): its attributes are not an encoding.
+    const styled = `<?xml-stylesheet type="text/xsl" encoding="windows-1252" href="s.xsl"?>${rss}`;
+    expect((await fetchAs(bytes(styled))).body).toBe(styled);
+    // A UTF-8 declaration that ends past byte 200 (but within 1 KB).
+    const long = `<?xml version="1.0"${' '.repeat(300)}encoding="UTF-8"?>${rss}`;
+    expect((await fetchAs(bytes(long))).body).toBe(long);
+    // One that doesn't end within 1 KB can't be read: refused.
+    await expect(fetchAs(bytes(`<?xml version="1.0"${' '.repeat(1100)}encoding="UTF-8"?>${rss}`))).rejects.toThrow(/declaration can’t be read/);
+    // After a BOM it is still the declaration.
+    await expect(fetchAs(bytes([0xef, 0xbb, 0xbf], '<?xml version="1.0" encoding="windows-1252"?>', rss))).rejects.toThrow(/not UTF-8/);
+  });
+
   it('bytes that aren’t UTF-8, or UTF-16, are refused', async () => {
     await expect(fetchAs(bytes('<rss>', [0xff], '</rss>'))).rejects.toThrow(/not UTF-8/);
     await expect(fetchAs(Buffer.from('﻿<rss/>', 'utf16le'))).rejects.toThrow(/not UTF-8/);

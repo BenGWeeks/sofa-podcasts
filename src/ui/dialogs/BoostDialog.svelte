@@ -144,9 +144,6 @@
    * hasn't got exactly one such episode, there is nothing to pay.
    */
   async function checkDetails() {
-    // Only an episode known by its own guid can be found again for sure (the library's copy, if
-    // it has been refreshed since this one was saved, says how it was known).
-    if ((app.library.episodeIndex.get(episode.id)?.idKind ?? episode.idKind) !== 'guid') { check = 'untippable'; return; }
     const mine = ++checks;
     check = 'checking';
     value = undefined;
@@ -154,8 +151,9 @@
     try {
       const xml = await payApi.paymentFeed(episode.showKey);
       if (gone || mine !== checks) return;
-      const found = paymentDetails(xml, episode.guid);
-      if (!found.found) { check = 'failed'; return; }
+      // The episode as it was opened: its saved guid and audio address must both match one item.
+      const found = paymentDetails(xml, { guid: episode.guid, audioUrl: episode.enclosure.url });
+      if (!found.found) { check = found.reason === 'not-xml' || found.reason === 'not-a-feed' ? 'failed' : 'untippable'; return; }
       value = found.value;
       check = 'done';
     } catch {
@@ -292,7 +290,7 @@
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if check === 'untippable'}
     <p>This episode can’t be tipped from here.</p>
-    <p class="muted small">It can’t be told apart for sure in its feed (it has no guid of its own, or it was saved by an older version: refreshing the library may fix that).</p>
+    <p class="muted small">Its feed has no single item with both its id and its audio address, or that item’s payment details are given more than once.</p>
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if check === 'failed'}
     <p>Couldn’t check this episode’s payment details. Try again.</p>
