@@ -300,13 +300,20 @@ pressed the button (its bar shows). Don't run this on a PC whose other users you
 
 ### Nostr pairing (optional)
 
-1. Settings → Nostr → **Pair signer**. A `nostrconnect://` QR code appears.
+1. **Sign in** at the top right (or Settings → Nostr → **Pair signer**). A `nostrconnect://`
+   QR code appears. Signing in posts nothing, and the TV never holds your private key.
 2. Scan it with your signer app (for example Amber) and approve. Or choose **Use bunker://**
    and paste a `bunker://` string from your signer.
 3. Choose **Allow posting**: Nostr posts are public and permanent, so nothing is posted until
    you allow it (the first Share asks too).
 
 Relays come from `NOSTR_RELAYS` in `.env` (wss:// only).
+
+Once signed in, the top right shows your picture and name from your Nostr profile (kind 0:
+display name, else name, else a short npub). It is read from those relays only, once a session
+per account, and kept on the TV for the last four accounts. The picture is shown only from a
+public https address. Pressing it opens a menu with **Nostr settings** and **Sign out**, which
+asks first, then forgets the pairing, the same as Unpair.
 
 ## Run it on the TV, inside Sofa
 

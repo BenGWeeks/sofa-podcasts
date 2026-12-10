@@ -1,0 +1,246 @@
+// The header's account control, in the whole app, driven with the remote's keys. A pretend
+// signer and a pretend relay reader: nothing here reaches a signer or a relay.
+import { flushSync, mount, unmount } from 'svelte';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import type { RelayReader, SavedSession, Signer } from '../src/lib/nostr/index.ts';
+
+vi.mock('../src/lib/kv.ts', async (original) => {
+  const kv = await original<{ memoryKV: () => unknown }>();
+  return { ...kv, idbKV: () => kv.memoryKV() };
+});
+// Pairing shows a QR code and waits: the phone never answers here.
+const pairings: { cancel: ReturnType<typeof vi.fn> }[] = [];
+vi.mock('../src/lib/nostr/signer.ts', async (original) => ({
+  ...(await original<object>()),
+  startPairing: () => { const p = { uri: 'nostrconnect://' + 'a'.repeat(64) + '?relay=wss%3A%2F%2Fr.invalid&secret=x', session: new Promise<never>(() => {}), cancel: vi.fn() }; pairings.push(p); return p; },
+}));
+
+vi.stubGlobal('fetch', (path: string) => {
+  const url = new URL(path, 'http://app');
+  if (url.pathname === '/api/config') return Promise.resolve(new Response(JSON.stringify({ discovery: 'itunes', sources: { apple: true, lightning: true }, nostrRelays: ['wss://relay.example'], dictation: false, version: 't' })));
+  return Promise.resolve(new Response('{}', { status: 404 }));
+});
+vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+const rect = { left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10 };
+Element.prototype.getClientRects = () => [rect] as unknown as DOMRectList;
+Element.prototype.scrollTo = Element.prototype.scrollBy = () => undefined;
+HTMLMediaElement.prototype.play = async () => undefined;
+HTMLMediaElement.prototype.pause = HTMLMediaElement.prototype.load = () => undefined;
+
+const { app } = await import('../src/lib/app.svelte.ts');
+const { NOSTR_KEY } = await import('../src/lib/nostr/index.ts');
+const App = (await import('../src/ui/App.svelte')).default;
+let component: Record<string, unknown>;
+
+const settle = async (ms = 80) => { await new Promise((r) => setTimeout(r, ms)); flushSync(); };
+const focused = () => (document.activeElement as HTMLElement | null)?.dataset.key ?? document.activeElement?.tagName;
+const byKey = (key: string) => document.querySelector<HTMLElement>(`[data-key="${key}"]`);
+const account = () => byKey('account')!;
+/** What the account button says (its name, or Sign in), without the picture's initial. */
+const says = () => (account().querySelector('.name')?.textContent ?? account().textContent!).trim();
+/** A layout for the open menu: its items one under another (jsdom has none of its own). */
+function layOut() {
+  document.querySelectorAll<HTMLElement>('[role="dialog"] [data-focusable]').forEach((el, i) => {
+    el.getBoundingClientRect = () => ({ left: 1400, right: 1800, top: 200 + i * 60, bottom: 250 + i * 60, width: 400, height: 50, x: 1400, y: 200 + i * 60, toJSON() {} }) as DOMRect;
+  });
+}
+function keydown(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
+  const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+  (document.activeElement ?? document.body).dispatchEvent(e);
+  return e;
+}
+const press = async (key: string) => { keydown(key); await settle(); };
+async function ok() { if (!keydown('Enter').defaultPrevented) (document.activeElement as HTMLElement).click(); await settle(); }
+/** The remote's Back: Alt+Left, which the browser does (nothing may cancel it). */
+async function back() {
+  expect(keydown('ArrowLeft', { altKey: true }).defaultPrevented).toBe(false);
+  history.back();
+  await settle();
+}
+
+/** Who signs in, their profile on the relays, and what the reader was asked. */
+const sk = generateSecretKey(), ME = getPublicKey(sk);
+let relayProfile: Record<string, unknown> | null = { display_name: 'Ben W', name: 'ben', picture: 'https://pics.example/ben.jpg' };
+let answering = true;
+const asked: string[][] = [];
+const reader: RelayReader = {
+  query: async (_relays, filters) => {
+    asked.push(filters[0]!.authors!);
+    if (!answering) throw new Error('No relay answered');
+    const who = filters[0]!.authors![0]!;
+    return { events: relayProfile && who === ME ? [finalizeEvent({ kind: 0, created_at: Math.floor(Date.now() / 1000) - 10, tags: [], content: JSON.stringify(relayProfile) }, sk)] : [], complete: true };
+  },
+};
+const session = (userPubkey = ME): SavedSession => ({ clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://signer.example'], secret: null }, userPubkey });
+const signer = (): Signer & { close: ReturnType<typeof vi.fn> } => ({ getPublicKey: async () => ME, signEvent: vi.fn(), close: vi.fn(async () => {}) }) as never;
+async function signIn(user = ME) { app.nostr.adopt(signer(), session(user)); app.nostrChanged(); await settle(); }
+
+beforeAll(async () => {
+  app.accountReader = reader;
+  component = mount(App, { target: document.body });
+  await settle(300);
+});
+afterAll(() => unmount(component));
+beforeEach(async () => {
+  while (app.router.dialogs.length) { history.back(); await settle(); }
+  if (app.router.current.screen.name !== 'home' || app.router.stack.length > 1) { app.router.openTab({ name: 'home' }); await settle(); }
+  if (app.nostrPaired) { app.unpairNostr(); await settle(); }
+  app.toasts = [];
+});
+
+describe('the header', () => {
+  it('has no clock', () => {
+    const header = document.querySelector('header')!;
+    expect(header.querySelector('.clock')).toBeNull();
+    expect(header.textContent).not.toMatch(/\d{1,2}[:.]\d{2}/);
+  });
+
+  it('signed out, says Sign in at the top right, which opens pairing; Back closes it, back on the button', async () => {
+    const header = document.querySelector('header')!;
+    expect(header.lastElementChild!.contains(account())).toBe(true); // the last thing in it: top right
+    expect(says()).toBe('Sign in');
+    account().focus();
+    await ok();
+    expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['pair']);
+    expect(document.querySelector('[role="dialog"] svg, [role="dialog"] canvas, [role="dialog"] img')).not.toBeNull(); // the QR
+    await back();
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(pairings.at(-1)!.cancel).toHaveBeenCalled();
+    expect(focused()).toBe('account');
+  });
+
+  it('signed in, shows their picture and display name, asked for once a session', async () => {
+    asked.length = 0;
+    await signIn();
+    expect(says()).toBe('Ben W');
+    expect(account().querySelector('img')!.getAttribute('src')).toBe('https://pics.example/ben.jpg');
+    expect(asked).toEqual([[ME]]);
+    app.unpairNostr(); await settle();
+    expect(says()).toBe('Sign in');
+    await signIn();
+    expect(says()).toBe('Ben W');
+    expect(asked).toEqual([[ME]]); // known this session (and kept on the TV): not asked again
+  });
+
+  it('with no profile, goes by a short npub and its initial', async () => {
+    const other = getPublicKey(generateSecretKey());
+    await signIn(other);
+    expect(says()).toMatch(/^npub1[0-9a-z]{5}…[0-9a-z]{6}$/);
+    expect(account().querySelector('.avatar')!.textContent).toBe('n'); // its initial (shown in capitals)
+    expect(account().querySelector('img')).toBeNull();
+  });
+
+  it('a picture that won’t load shows the initial instead', async () => {
+    await signIn();
+    account().querySelector('img')!.dispatchEvent(new Event('error'));
+    await settle();
+    expect(account().querySelector('img')).toBeNull();
+    expect(account().querySelector('.avatar')!.textContent).toBe('B');
+  });
+
+  it('keeps the name it showed when no relay answers', async () => {
+    const someone = generateSecretKey(), them = getPublicKey(someone);
+    localStorage.setItem('sofa-podcasts:accounts', JSON.stringify({ ...JSON.parse(localStorage.getItem('sofa-podcasts:accounts') ?? '{}'), [them]: { name: 'Kept', picture: '', at: 1, seen: Date.now() } }));
+    answering = false;
+    await signIn(them);
+    await settle(200);
+    expect(says()).toBe('Kept');
+    answering = true;
+  });
+});
+
+describe('the account menu', () => {
+  it('opens from the button, is moved through with Up and Down, and Back closes it, back on the button', async () => {
+    await signIn();
+    account().focus();
+    await ok();
+    expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['account']);
+    const menu = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Your account"]')!;
+    expect(menu.textContent).toContain('Ben W');
+    expect(menu.textContent).toMatch(/npub1[0-9a-z]{5}…/);
+    expect(menu.querySelector('img')!.getAttribute('src')).toBe('https://pics.example/ben.jpg');
+    // Who it is: shown, not something to land on.
+    expect([...menu.querySelectorAll('[data-focusable]')].map((e) => (e as HTMLElement).dataset.key)).toEqual(['account-settings', 'account-sign-out']);
+    expect(focused()).toBe('account-settings');
+    layOut();
+    await press('ArrowDown');
+    expect(focused()).toBe('account-sign-out');
+    await press('ArrowUp');
+    expect(focused()).toBe('account-settings');
+    await press('ArrowDown'); await press('ArrowDown'); // nothing below: stays in the menu
+    expect(focused()).toBe('account-sign-out');
+    await back();
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(focused()).toBe('account');
+    // Escape (a keyboard's Back) does the same.
+    await ok();
+    await press('Escape');
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(focused()).toBe('account');
+  });
+
+  it('Nostr settings goes to Settings, on its Nostr part', async () => {
+    await signIn();
+    account().focus();
+    await ok();
+    await ok(); // Nostr settings
+    await settle(200);
+    expect(app.router.current.screen.name).toBe('settings');
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(focused()).toBe('n-unpair');
+  });
+
+  it('Sign out asks first: Cancel keeps you signed in; Sign out forgets the pairing, as Unpair does', async () => {
+    await signIn();
+    account().focus();
+    await ok();
+    layOut();
+    await press('ArrowDown');
+    await ok(); // Sign out
+    await settle();
+    expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['confirm']);
+    expect(document.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe('Sign out?');
+    expect(document.activeElement!.textContent).toBe('Cancel'); // OK alone never signs out
+    await ok();
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(app.nostrPaired).toBe(true);
+    expect(focused()).toBe('account');
+    await ok();
+    layOut();
+    await press('ArrowDown');
+    await ok();
+    await settle();
+    const [cancel, confirm] = document.querySelectorAll<HTMLElement>('[role="dialog"] [data-focusable]');
+    cancel!.getBoundingClientRect = () => ({ left: 700, right: 900, top: 500, bottom: 560, width: 200, height: 60 }) as DOMRect;
+    confirm!.getBoundingClientRect = () => ({ left: 950, right: 1150, top: 500, bottom: 560, width: 200, height: 60 }) as DOMRect;
+    await press('ArrowRight');
+    expect(document.activeElement!.textContent).toBe('Sign out');
+    await ok();
+    await settle();
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(app.nostrPaired).toBe(false);
+    expect(app.nostr.session).toBeNull();
+    expect(JSON.parse(localStorage.getItem(NOSTR_KEY)!).session).toBeNull();
+    expect(says()).toBe('Sign in');
+    expect(focused()).toBe('account');
+    expect(app.toasts.map((t) => t.text)).toContain('Signed out');
+  });
+});
+
+describe('another window', () => {
+  it('pairing or unpairing there shows here at once', async () => {
+    const saved = JSON.stringify({ session: session(), settings: { approvedAt: null, shareStatus: false } });
+    localStorage.setItem(NOSTR_KEY, saved);
+    dispatchEvent(new StorageEvent('storage', { key: NOSTR_KEY, newValue: saved }));
+    await settle();
+    expect(app.nostrPaired).toBe(true);
+    expect(says()).toBe('Ben W');
+    const gone = JSON.stringify({ session: null, settings: { approvedAt: null, shareStatus: false } });
+    localStorage.setItem(NOSTR_KEY, gone);
+    dispatchEvent(new StorageEvent('storage', { key: NOSTR_KEY, newValue: gone }));
+    await settle();
+    expect(app.nostrPaired).toBe(false);
+    expect(says()).toBe('Sign in');
+  });
+});

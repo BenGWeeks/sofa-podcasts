@@ -16,6 +16,8 @@ export type Dialog =
   | { kind: 'boost'; episode: Episode; show?: Show }
   | { kind: 'share'; episode: Episode; show?: Show }
   | { kind: 'pair' }
+  /** The header's account menu (signed in): who, Nostr settings, Sign out. */
+  | { kind: 'account' }
   | { kind: 'add-wallet' }
   /** Sofa is listening for a search: Back (or Cancel) stops it. */
   | { kind: 'listen'; onText: (text: string) => void }
