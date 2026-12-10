@@ -23,6 +23,8 @@ export type Dialog =
 interface OpenDialog {
   dialog: Dialog;
   returnFocus: HTMLElement | null;
+  /** See whenLeaving. */
+  onLeaving?: () => void;
 }
 
 export type Tab = 'home' | 'search' | 'library' | 'settings';
@@ -61,7 +63,6 @@ export class Router {
   #baseTitle = 'Sofa Podcasts';
   #titleTimer: ReturnType<typeof setTimeout> | null = null;
   #skipPops = 0;
-  #onLeaving: (() => void) | null = null;
   #afterClose: (() => void) | null = null;
 
   start(win: Window = window): void {
@@ -108,16 +109,17 @@ export class Router {
 
   /**
    * For a dialog that waits for something (a signature, speech): `stop` is called as soon as Back
-   * is asked for, before the browser has gone back. Returns a function that takes it off again.
+   * is asked for, before the browser has gone back. It belongs to the dialog that is on top now:
+   * Back from another one above it leaves it alone.
    */
-  whenLeaving(stop: () => void): () => void {
-    this.#onLeaving = stop;
-    return () => { if (this.#onLeaving === stop) this.#onLeaving = null; };
+  whenLeaving(stop: () => void): void {
+    const top = this.dialogs.at(-1);
+    if (top) top.onLeaving = stop;
   }
 
   /** Back has been asked for. */
   leaving(): void {
-    this.#onLeaving?.();
+    this.dialogs.at(-1)?.onLeaving?.();
   }
 
   /** Go to a top-level tab, clearing anything stacked above. */

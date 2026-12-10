@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { api } from '../../lib/api.ts';
   import { app } from '../../lib/app.svelte.ts';
   import { charts } from '../../lib/charts.svelte.ts';
@@ -10,7 +10,9 @@
   import Shelf from '../parts/Shelf.svelte';
   import Tile from '../parts/Tile.svelte';
   const lib = app.library;
-  let more = $state(3);
+  // Back from an episode further down: the list is as long as it was.
+  const entry = untrack(() => app.router.current);
+  let more = $state((untrack(() => entry.kept) as number | undefined) ?? 3);
   let list: HTMLElement | undefined = $state();
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
@@ -54,7 +56,7 @@
           {#each lib.newEpisodes.slice(0, more) as episode (episode.id)}<EpisodeRow {episode} showTitle />{/each}
         </div>
         {#if lib.newEpisodes.length > more}
-          <button class="btn more" data-focusable data-key="home-more" onclick={() => { const from = more; more += 10; void focusAdded(list!, from); }}>Show more</button>
+          <button class="btn more" data-focusable data-key="home-more" onclick={() => { const from = more; entry.kept = more += 10; void focusAdded(list!, from); }}>Show more</button>
         {/if}
       {:else}
         <p class="muted">You’re all caught up: nothing new in the last 30 days.</p>

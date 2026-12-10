@@ -12,8 +12,8 @@
   // Back while waiting for the signer gives up, the moment it is pressed: nothing is posted, even
   // if the phone signs later. Once it is on its way to the relays it can't be called back.
   const closed = new AbortController();
-  const settled = app.router.whenLeaving(() => closed.abort());
-  onDestroy(() => { closed.abort(); settled(); });
+  app.router.whenLeaving(() => closed.abort());
+  onDestroy(() => closed.abort());
   /** Everything in the post that the text above it does not show. */
   const ids = template.tags.filter(([name]) => name === 'i').map(([, id]) => id!.replace(/^podcast:item:guid:/, 'episode ').replace(/^podcast:guid:/, 'show '));
 

@@ -16,8 +16,22 @@ const MAX_GUID = 1000;
 /** Episodes looked at, at each end of a very large feed, to see which end has the newest. */
 const SAMPLE = 5;
 
-/** Where `pattern` (with the g flag) matches. Positions in the text itself: a lower-cased copy can be longer ("İ"). */
-const positions = (xml: string, pattern: RegExp): number[] => Array.from(xml.matchAll(pattern), (m) => m.index);
+/**
+ * Where episodes start and end. Show notes are skipped (CDATA, and comments): they may talk about
+ * "<item>" too. Positions are in the text itself: a lower-cased copy can be longer ("İ").
+ */
+function itemTags(xml: string): { starts: number[]; ends: number[] } {
+  const starts: number[] = [], ends: number[] = [];
+  const tag = /<!\[CDATA\[|<!--|<item[\s>]|<\/item>/gi;
+  for (let m = tag.exec(xml); m; m = tag.exec(xml)) {
+    if (m[0].startsWith('<!')) {
+      const close = m[0] === '<!--' ? '-->' : ']]>', end = xml.indexOf(close, tag.lastIndex);
+      if (end < 0) break; // never closed: the rest is not XML
+      tag.lastIndex = end + close.length;
+    } else (m[0].startsWith('</') ? ends : starts).push(m.index);
+  }
+  return { starts, ends };
+}
 
 /**
  * A feed cut down to MAX_FEED_CHARS, at whole episodes. Shows with thousands of episodes have
@@ -26,8 +40,8 @@ const positions = (xml: string, pattern: RegExp): number[] => Array.from(xml.mat
  */
 export function trimFeed(xml: string, max = MAX_FEED_CHARS): string {
   if (xml.length <= max) return xml;
-  const starts = positions(xml, /<item[\s>]/gi);
-  const first = starts[0] ?? -1, close = positions(xml, /<\/item>/gi).at(-1) ?? -1, end = close + '</item>'.length;
+  const { starts, ends } = itemTags(xml);
+  const first = starts[0] ?? -1, close = ends.at(-1) ?? -1, end = close + '</item>'.length;
   if (first < 0 || first > max || close < first) throw new FeedError('That feed is too big');
   const dateAt = (from: number) => Date.parse(/<pubDate[^>]*>\s*(?:<!\[CDATA\[)?([^<\]]+)/i.exec(xml.slice(from, from + 100_000))?.[1]?.trim() ?? '') || 0;
   // The newest of a few at each end: one old trailer pinned to the top says nothing about the rest.

@@ -182,6 +182,56 @@ describe('Share and Back', () => {
   });
 });
 
+describe('Pairing and Back', () => {
+  const saved = { clientSecret: '1'.repeat(64), bunker: { pubkey: '2'.repeat(64), relays: ['wss://relay.example.com'], secret: null }, userPubkey: '3'.repeat(64) };
+  it('once Back is pressed, a phone that answers late pairs nothing and closes nothing; before, it does', async () => {
+    const { BunkerSigner } = await import('nostr-tools/nip46');
+    const answers: (() => void)[] = [], close = vi.fn(async () => {});
+    const fake = () => ({ bp: { ...saved.bunker }, close, connect: async () => undefined, getPublicKey: () => new Promise<string>((r) => { answers.push(() => r(saved.userPubkey)); }) }) as never;
+    const spies = [vi.spyOn(BunkerSigner, 'fromURI').mockImplementation(async () => fake()), vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(fake)];
+    app.router.openTab({ name: 'settings' });
+    await settle();
+    const pair = async () => { app.router.openDialog({ kind: 'pair' }); await settle(); };
+    const useBunker = async () => {
+      Array.from(document.querySelectorAll<HTMLElement>('[role=dialog] button')).find((b) => b.textContent!.includes('bunker'))!.click();
+      await settle();
+      const { dialog } = app.router.dialogs.at(-1)!;
+      if (dialog.kind === 'keyboard') void dialog.onSubmit(`bunker://${saved.bunker.pubkey}?relay=wss%3A%2F%2Frelay.example.com`);
+      await settle();
+    };
+    // The QR code, then Back, then something else is open when the phone answers.
+    await pair();
+    keydown('ArrowLeft', { altKey: true });
+    expect(app.router.dialogs).toHaveLength(1); // the browser has not gone back yet
+    answers.at(-1)!();
+    history.back();
+    await settle();
+    app.router.openDialog({ kind: 'confirm', title: 'Sure?', body: '', confirmLabel: 'Yes', onConfirm: () => undefined });
+    await settle();
+    expect(app.nostrPaired).toBe(false);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(where()).toEqual(['settings', 1]);
+    await back();
+    // A typed address: Back leaves the keyboard and gives up that attempt, not the QR code under it.
+    await pair();
+    await useBunker();
+    expect(where()).toEqual(['settings', 2]);
+    await back();
+    expect(close).toHaveBeenCalledTimes(2);
+    answers.at(-1)!();
+    await settle();
+    expect(app.nostrPaired).toBe(false);
+    expect(where()).toEqual(['settings', 1]);
+    expect(app.toasts).toHaveLength(0);
+    answers.at(-2)!(); // the QR code's
+    await settle();
+    expect(app.nostrPaired).toBe(true);
+    expect(where()).toEqual(['settings', 0]);
+    app.unpairNostr();
+    for (const spy of spies) spy.mockRestore();
+  });
+});
+
 describe('the focus is never lost', () => {
   it('Back from a search result: the same words, results and result, without searching again', async () => {
     app.router.openTab({ name: 'search' });
@@ -199,6 +249,25 @@ describe('the focus is never lost', () => {
     expect(focused()).toBe('res-https://example.com/r2');
     expect(document.querySelector('.field')!.textContent).toContain('rome');
     expect(searches).toHaveLength(before);
+  });
+
+  it('when Share settles, Done has the focus', async () => {
+    const saved = { clientSecret: '1'.repeat(64), bunker: { pubkey: '2'.repeat(64), relays: ['wss://relay.example.com'], secret: null }, userPubkey: '3'.repeat(64) };
+    let refuse = (_e: Error) => {};
+    app.nostr.adopt({ getPublicKey: async () => saved.userPubkey, signEvent: () => new Promise((_r, reject) => { refuse = reject; }) }, saved);
+    app.nostr.approve();
+    app.nostrChanged();
+    await openShow();
+    app.router.openDialog({ kind: 'share', episode: app.library.episodes[FEED]![0]!, show: app.library.show(FEED) });
+    await settle();
+    document.querySelector<HTMLElement>('[role=dialog] .primary')!.focus();
+    await ok();
+    refuse(new Error('Refused'));
+    await settle();
+    expect(document.activeElement!.textContent).toBe('Done');
+    await ok();
+    expect(where()).toEqual(['show', 0]);
+    app.unpairNostr();
   });
 
   it('Subscribe keeps the focus while it saves', async () => {
@@ -221,10 +290,18 @@ describe('the focus is never lost', () => {
       expect(focused()).toBe(id(first));
     }
     expect(byKey('show-more')).toBeNull();
+    // Play one of those, and Back: still there, with the focus.
+    await ok();
+    expect(where()).toEqual(['player', 0]);
+    await back();
+    await vi.waitFor(() => expect(focused()).toBe(id(41))); // a long list takes a moment
     await back();
     byKey('home-more').focus();
     await ok();
     expect(focused()).toBe(id(4));
+    await ok();
+    await back();
+    await vi.waitFor(() => expect(focused()).toBe(id(4)));
   });
 
   it('Back to something that has gone starts on the page, not on the Home tab', async () => {

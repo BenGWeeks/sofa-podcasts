@@ -138,6 +138,11 @@ describe('the pinned connection', () => {
     for (const path of ['101', 'bare', 'bye', 'silent']) await expect(safeFetchText(`http://a.example/${path}`, options), path).rejects.toThrow();
   });
 
+  it('a part that was not asked for is refused', async () => {
+    const reply = (status: number, headers: Record<string, string>): PinnedRequest => async () => ({ status, headers, body: Readable.from([Buffer.from('<rss>')]) });
+    for (const request of [reply(206, {}), reply(206, { 'content-range': 'bytes 0-4/99' }), reply(200, { 'content-range': 'bytes 0-4/99' })]) await expect(safeFetchText('http://a.example/', { resolve: toPublic, request })).rejects.toThrow(/part/);
+  });
+
   it('stops at the size limit, the time limit, a broken body and a dead host', async () => {
     const request = await serve((req, res) => {
       if (req.url === '/big') res.end('x'.repeat(5000));

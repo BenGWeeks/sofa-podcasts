@@ -121,6 +121,8 @@ export async function safeFetchText(raw: string, options: SafeFetchOptions = {})
         try { current = new URL(next, target.url).href; } catch { throw new FetchRefused('A redirect to a bad address'); }
         continue;
       }
+      // A part of it, which was never asked for, must not pass for the whole.
+      if (res.status === 206 || res.headers['content-range']) throw new FetchRefused('That server sent only a part');
       if (Number(res.headers['content-length'] ?? 0) > maxBytes) throw new FetchRefused('That is too large');
       const chunks: Buffer[] = [];
       let size = 0;

@@ -10,6 +10,8 @@ const CACHE_MS = 10 * 60_000;
 /** While Home stays open, its charts are looked at again this often. */
 export const CHART_STALE_MS = 60 * 60_000;
 export const CHART_RETRY_MS = 10_000;
+/** Missing charts are asked for after 10 seconds, then 20, 40 and so on, up to this. */
+export const CHART_RETRY_MAX_MS = 5 * 60_000;
 
 export interface ChartRow {
   id: ChartId;
@@ -44,10 +46,17 @@ export class Charts {
     }));
   }
 
-  /** While Home is open: load, try again every few seconds while a row is missing, and look again now and then. */
+  /** While Home is open: load, try again (less and less often) while a row is missing, and look again now and then. */
   watch(): () => void {
     void this.refresh();
-    const timer = setInterval(() => { if (this.rows.some((r) => !r.results.length || Date.now() - (this.#at.get(r.id) ?? 0) > CHART_STALE_MS)) void this.refresh(); }, CHART_RETRY_MS);
+    let wait = CHART_RETRY_MS, due = Date.now() + wait;
+    const timer = setInterval(() => {
+      const now = Date.now(), missing = this.rows.some((r) => !r.results.length);
+      if (missing ? now < due : !this.rows.some((r) => now - (this.#at.get(r.id) ?? 0) > CHART_STALE_MS)) return;
+      wait = missing ? Math.min(wait * 2, CHART_RETRY_MAX_MS) : CHART_RETRY_MS;
+      due = now + wait;
+      void this.refresh(now);
+    }, CHART_RETRY_MS);
     return () => clearInterval(timer);
   }
 }

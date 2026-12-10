@@ -1,10 +1,19 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { onMount, type Snippet } from 'svelte';
+  import { focusInitial, topScope } from '../../lib/nav/focus.ts';
   let { title, children, wide = false }: { title: string; children: Snippet; wide?: boolean } = $props();
+  let dialog: HTMLElement;
+  // The button that had the focus went away (Share's while it signs and sends): focus what comes
+  // instead (Done), so OK always does something.
+  onMount(() => {
+    const observer = new MutationObserver(() => { if (document.activeElement === document.body && topScope() === dialog) focusInitial(dialog); });
+    observer.observe(dialog, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  });
 </script>
 
 <div class="scrim">
-  <div class="dialog" class:wide data-focus-scope role="dialog" aria-modal="true" aria-label={title}>
+  <div bind:this={dialog} class="dialog" class:wide data-focus-scope role="dialog" aria-modal="true" aria-label={title}>
     <h2>{title}</h2>
     {@render children()}
   </div>

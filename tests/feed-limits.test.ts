@@ -43,6 +43,20 @@ describe('very large feeds', () => {
     expect(declareMissingPrefixes('<rss xmlns:a="u"><a:x/><itunes:y/></rss>')).toBe('<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:a="u"><a:x/><itunes:y/></rss>');
   });
 
+  it('notes and comments that mention <item> are not episodes', () => {
+    const notes = '<description><![CDATA[About <item> and </item> tags]]></description><!-- <item> --></item>';
+    const trimmed = trimFeed(feed([...numbers].reverse().map((n) => item(n).replace('</item>', notes))), 1_000_000);
+    expect(new DOMParser().parseFromString(trimmed, 'application/xml').querySelector('parsererror')).toBeNull();
+    const { episodes } = parseFeed(trimmed, 'https://example.com/feed');
+    expect(episodes[0]!.title).toBe('Episode 1000');
+    expect(episodes.at(-1)!.title).toMatch(/^Episode \d+$/);
+    // Every place it could cut, not just the one this limit lands on.
+    for (let max = 900_000; max < 904_000; max += 250) expect(new DOMParser().parseFromString(trimFeed(feed([...numbers].reverse().map((n) => item(n).replace('</item>', notes))), max), 'application/xml').querySelector('parsererror'), String(max)).toBeNull();
+    const started = Date.now();
+    expect(() => trimFeed('<![CDATA['.repeat(700_000))).toThrow(); // never closed: not searched over and over
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
   it('refuses what cannot be cut to whole episodes', () => {
     expect(() => trimFeed('x'.repeat(2000), 1000)).toThrow(/too big/);
     expect(() => trimFeed(feed([item(1, 5000)]), 1000)).toThrow(/too big/);

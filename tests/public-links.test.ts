@@ -37,6 +37,18 @@ describe('what may be posted about a paid feed’s episode', () => {
     }
   });
 
+  it('no page whose address could be the listener’s own, whatever the feed’s addresses look like', () => {
+    const site = { ...show, key: 'https://free.example/feed', feedUrl: 'https://free.example/feed', link: 'https://free.example/show' } as Show;
+    const free = ep({ showKey: site.key, enclosure: { url: 'https://cdn.example/1.mp3', type: 'audio/mpeg', length: 1 } });
+    for (const link of ['https://paid.example/listen?token=abc', 'https://paid.example/listen?e=1', 'https://paid.example/listen?', 'https://paid.example/listen#a1', 'https://me@paid.example/listen', 'http://paid.example/listen',
+      'https://paid.example/listen/a81f3c9e77d04b52', 'https://paid.example/u-a81f3c9e77d04b52/1', 'https://paid.example/917393e3-1b1e-5cef-ace4-edaa54e1f810/1']) {
+      expect(publicLink({ ...free, link }, site), link).toBe('https://free.example/show');
+      expect(publicLink({ ...free, link }, { ...site, link }), link).toBeUndefined();
+      expect(publicGuid({ ...free, guid: link }, site), link).toBeUndefined();
+    }
+    for (const link of ['https://free.example/episodes/277-x402-and-the-long-road-home-2026', 'https://free.example/2026/12/10/episode-12.html', 'https://www.podpage.com/podcasting-20/x402-bitch/']) expect(publicLink({ ...free, link }, site)).toBe(link);
+  });
+
   it('ordinary words the addresses share do not count as a token', () => {
     const { show: s, episodes: [e] } = parseFeed('<rss version="2.0"><channel><title>Free</title><item><title>One</title><guid>x</guid><enclosure url="https://free.example/audio/the-first-episode.mp3?source=feed" type="audio/mpeg" length="1"/></item></channel></rss>', 'https://free.example/my-very-long-show-2/?feed=podcast');
     expect(publicLink({ ...e!, link: 'https://free.example/my-very-long-show-2/podcast/feed-1' }, s)).toBe('https://free.example/my-very-long-show-2/podcast/feed-1');

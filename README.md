@@ -174,7 +174,9 @@ How it fits with Sofa, using standard web APIs only:
   previous, and the episode's title, show and artwork), which the browser publishes over
   MPRIS. Sofa's "pause when going Home" uses the same.
 - **Your data**: subscriptions, progress, queue, settings and the Nostr pairing live in the
-  browser profile Sofa keeps for this app. Progress of an episode that is in none of your lists
+  browser profile Sofa keeps for this app. The latest 30 part-heard episodes stay under Continue
+  listening even after their feed drops them. An episode is known by its feed's id for it: if a
+  feed changes the id, it counts as a new episode, and the old one keeps its place. Progress of an episode that is in none of your lists
   is dropped at the first start after 180 days. The app is made for one window at a time (Sofa
   opens one): two at once can overwrite each other's changes.
   OPML files to import go in `~/.config/sofa-podcasts/import/`. The server keeps one file of its
@@ -298,7 +300,9 @@ music player.
 - **Share**: a kind 1 note, "Listening to “Episode” from Show (at 12:34)", with the episode link
   and NIP-73 `i`/`k` tags (`podcast:item:guid`, `podcast:guid`). It shows you the note first.
 - **Never a private address**: paid feeds carry a personal token in their feed and audio
-  addresses, so those are never posted as a link or an id (`src/lib/public-links.ts`).
+  addresses, so those are never posted as a link or an id. A web page is linked only if its
+  address is plain: https, nothing after a `?` or `#`, and no long random code in it. Otherwise
+  the show's page is linked, or nothing (`src/lib/public-links.ts`).
 - **Boosts to Nostr**: on the boost screen, "Also post on Nostr" (after posting is allowed).
 - Tests use a mock publisher and fake signers: they never reach a relay.
 

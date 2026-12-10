@@ -73,6 +73,7 @@ class App {
     this.nostr = new NostrClient(localNostrStorage(localStorage), new RelayPublisher(), () => this.config.nostrRelays);
     this.status = new StatusController({
       enabled: () => this.nostr.statusAllowed,
+      account: () => this.nostr.session,
       publish: async (event, signal) => { await this.nostr.publish(event, { signal }); },
       onError: () => { /* a missed status is not worth a toast */ },
     });

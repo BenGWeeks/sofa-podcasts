@@ -30,9 +30,32 @@ export function withoutSecret(pointer: BunkerPointer): BunkerPointer {
   return { pubkey: pointer.pubkey, relays: [...pointer.relays], secret: null };
 }
 
-/** Connected: the live signer has no more use for the secret either. */
-function forgetSecret(signer: BunkerSigner): void {
-  signer.bp = withoutSecret(signer.bp);
+/** Given up before it was done: the phone may still answer, but nobody is listening. */
+export class PairingCancelled extends Error {}
+
+/**
+ * The rest of pairing, once there is a connection to the phone. Aborted at any point before the
+ * end, it fails straight away, and the signer is closed: a late answer pairs nothing.
+ */
+async function finishPairing(signer: BunkerSigner, clientSecret: Uint8Array, signal: AbortSignal, connect?: () => Promise<unknown>): Promise<{ signer: Signer; saved: SavedSession }> {
+  const given = new Promise<never>((_resolve, reject) => {
+    const stop = () => reject(new PairingCancelled('Pairing was cancelled'));
+    if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true });
+  });
+  const work = (async () => {
+    await connect?.();
+    // Connected: the live signer has no more use for the secret.
+    signer.bp = withoutSecret(signer.bp);
+    return signer.getPublicKey();
+  })();
+  work.catch(() => undefined); // if given up, how it ends no longer matters
+  try {
+    const userPubkey = await Promise.race([given, work]);
+    return { signer: signer as Signer, saved: { clientSecret: bytesToHex(clientSecret), bunker: withoutSecret(signer.bp), userPubkey } };
+  } catch (e) {
+    try { await signer.close(); } catch { /* already closed */ }
+    throw e;
+  }
 }
 
 /** What this app asks the signer for: notes and statuses, nothing else. */
@@ -79,26 +102,21 @@ export function startPairing(options: PairingOptions): Pairing {
   const uri = pairingUri(clientSecret, secret, options);
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), options.timeoutMs ?? 5 * 60_000);
-  const session = BunkerSigner.fromURI(clientSecret, uri, {}, abort.signal).then(async (signer) => {
-    clearTimeout(timer);
-    forgetSecret(signer);
-    const userPubkey = await signer.getPublicKey();
-    return { signer: signer as Signer, saved: { clientSecret: bytesToHex(clientSecret), bunker: withoutSecret(signer.bp), userPubkey } };
-  });
+  const session = BunkerSigner.fromURI(clientSecret, uri, {}, abort.signal)
+    .then((signer) => finishPairing(signer, clientSecret, abort.signal))
+    .finally(() => clearTimeout(timer));
   return { uri, session, cancel: () => { clearTimeout(timer); abort.abort(); } };
 }
 
-export async function connectBunker(input: string): Promise<{ signer: Signer; saved: SavedSession }> {
+export async function connectBunker(input: string, signal: AbortSignal = new AbortController().signal): Promise<{ signer: Signer; saved: SavedSession }> {
   if (looksLikePrivateKey(input)) throw new SignerInputError('That is a private key. Never paste it anywhere: use a bunker:// string from your signer app instead.');
   if (!input.trim().toLowerCase().startsWith('bunker://')) throw new SignerInputError('That is not a bunker:// string');
   const pointer = await parseBunkerInput(input.trim());
   if (!pointer) throw new SignerInputError('That bunker:// string could not be read');
+  if (signal.aborted) throw new PairingCancelled('Pairing was cancelled');
   const clientSecret = generateSecretKey();
   const signer = BunkerSigner.fromBunker(clientSecret, pointer);
-  await signer.connect();
-  forgetSecret(signer);
-  const userPubkey = await signer.getPublicKey();
-  return { signer: signer as Signer, saved: { clientSecret: bytesToHex(clientSecret), bunker: withoutSecret(pointer), userPubkey } };
+  return finishPairing(signer, clientSecret, signal, () => signer.connect());
 }
 
 export function resumeSession(saved: SavedSession): Signer {

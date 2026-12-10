@@ -172,7 +172,28 @@ describe('the rows on Home', () => {
     expect(charts.top.phase).toBe('ready');
   });
 
-  it('while Home stays open: missing rows are asked for every ten seconds, the rest again after an hour', async () => {
+  it('during an outage asks less and less often, and starts over when Home is opened again', async () => {
+    vi.useFakeTimers();
+    const load = vi.fn().mockRejectedValue(new Error('down'));
+    const charts = new Charts(load), each = charts.rows.length;
+    const asked = () => load.mock.calls.length / each;
+    let stop = charts.watch();
+    const at: number[] = [];
+    for (let s = 1; s <= 1800; s++) { const before = asked(); await vi.advanceTimersByTimeAsync(1000); if (asked() > before) at.push(s); }
+    expect(at.slice(0, 5)).toEqual([10, 30, 70, 150, 310]);
+    expect(at.length).toBeLessThan(12); // it was 180
+    stop();
+    stop = charts.watch();
+    const before = asked();
+    load.mockResolvedValue(fromItunesRss(RSS));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(asked()).toBe(before + 1);
+    expect(charts.top.phase).toBe('ready');
+    stop();
+    vi.useRealTimers();
+  });
+
+  it('while Home stays open, looks again after an hour', async () => {
     vi.useFakeTimers();
     const load = vi.fn().mockResolvedValue(fromItunesRss(RSS));
     const charts = new Charts(load);

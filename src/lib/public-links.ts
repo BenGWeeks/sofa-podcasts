@@ -1,7 +1,7 @@
 /**
  * What may be said in public about an episode. Nostr posts and statuses are public, and paid
- * feeds carry a personal token in their feed and audio addresses: those must never be posted,
- * and neither may anything else that carries the same token.
+ * feeds carry a personal token in their feed and audio addresses, and sometimes in their links.
+ * So an address is only posted if it is plain, and nothing is that carries one of those tokens.
  */
 import type { Episode, Show } from './types.ts';
 
@@ -36,6 +36,17 @@ function secretsOf(episode: Episode, show?: Show): string[] {
   return [...found];
 }
 
+/**
+ * Plain: https, with no login, nothing after a "?" or "#", and no piece of the path that is a long
+ * random-looking code. Anything else could be the listener's own, whatever the feed calls it. A
+ * few public pages are like that too (some hosts' episode ids): a post then has the show's page.
+ */
+function isPlain(address: string): boolean {
+  const url = parse(address);
+  if (!url || url.protocol !== 'https:' || url.username || url.password || /[?#]/.test(address)) return false;
+  return url.pathname.split('/').every((part) => !UUID.test(part) && decoded(part).split(/[^a-z0-9]+/i).every((word) => word.length < 16 || !/\d/.test(word)));
+}
+
 function isPrivate(text: string, episode: Episode, show?: Show): boolean {
   if ([episode.enclosure.url, episode.showKey, show?.key, show?.feedUrl].includes(text)) return true;
   const url = parse(text);
@@ -44,16 +55,16 @@ function isPrivate(text: string, episode: Episode, show?: Show): boolean {
   return secretsOf(episode, show).some((secret) => text.includes(secret) || plain.includes(secret));
 }
 
-/** The episode's web page, else the show's; never the audio or the feed. */
+/** The episode's web page, else the show's, if it is plain; never the audio or the feed. */
 export function publicLink(episode: Episode, show?: Show): string | undefined {
-  return [episode.link, show?.link].find((link) => !!link && !isPrivate(link, episode, show)) || undefined;
+  return [episode.link, show?.link].find((link) => !!link && isPlain(link) && !isPrivate(link, episode, show)) || undefined;
 }
 
-/** The episode's id, unless it is an address that could hold a token (a missing guid falls back to the audio's). */
+/** The episode's id, unless it is an address that isn't plain (a missing guid falls back to the audio's). */
 export function publicGuid(episode: Episode, show?: Show): string | undefined {
   const { guid } = episode;
   if (!guid || guid.length > MAX_ID || /\p{Cc}/u.test(guid) || isPrivate(guid, episode, show)) return undefined;
-  return /^[a-z][a-z0-9+.-]*:\/\/.*[?#@]/i.test(guid) ? undefined : guid;
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(guid) && !isPlain(guid) ? undefined : guid;
 }
 
 /** The show's id. The Podcasting 2.0 one is always a UUID; a feed that puts anything else there isn't quoted. */

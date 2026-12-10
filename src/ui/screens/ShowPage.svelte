@@ -20,7 +20,9 @@
   });
   let parsed = $state<ParsedFeed | null>(cached);
   let error = $state('');
-  let shown = $state(20);
+  // Back from an episode further down: the list is as long as it was.
+  const entry = untrack(() => app.router.current);
+  let shown = $state((untrack(() => entry.kept) as number | undefined) ?? 20);
   let busy = $state(false);
   let list: HTMLElement | undefined = $state();
 
@@ -113,7 +115,7 @@
         {#each episodes.slice(0, shown) as episode (episode.id)}<EpisodeRow {episode} {show} />{/each}
       </div>
       {#if episodes.length > shown}
-        <button class="btn more" data-focusable data-key="show-more" onclick={() => { const from = shown; shown += 20; void focusAdded(list!, from); }}>Show more ({episodes.length - shown} left)</button>
+        <button class="btn more" data-focusable data-key="show-more" onclick={() => { const from = shown; entry.kept = shown += 20; void focusAdded(list!, from); }}>Show more ({episodes.length - shown} left)</button>
       {/if}
     </div>
   {/if}

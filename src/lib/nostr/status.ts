@@ -61,6 +61,8 @@ export interface StatusControllerDeps {
   publish: (event: EventTemplate, signal?: AbortSignal) => Promise<void>;
   /** Sharing switched on (and the first post approved). Checked again when its turn comes. */
   enabled: () => boolean;
+  /** Who is paired now. What was queued for one account is never posted by the next. */
+  account?: () => unknown;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -93,7 +95,9 @@ export class StatusController {
 
   /** One post at a time, in order. `signal`: for one that names an episode; a clear has none. */
   #send(event: EventTemplate, signal?: AbortSignal): Promise<void> {
+    const account = this.#deps.account?.();
     this.#busy = this.#busy.then(async () => {
+      if (account !== this.#deps.account?.()) return;
       if (signal && (signal.aborted || !this.#deps.enabled())) return;
       await this.#deps.publish(event, signal);
     }).catch((e) => { if (!signal?.aborted) this.#deps.onError?.(e); });

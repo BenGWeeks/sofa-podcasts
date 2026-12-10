@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { app } from '../../lib/app.svelte.ts';
-  import { connectBunker, startPairing, type Pairing } from '../../lib/nostr/signer.ts';
+  import { connectBunker, startPairing, type Pairing, type SavedSession, type Signer } from '../../lib/nostr/signer.ts';
   import QrCode from '../parts/QrCode.svelte';
   import Frame from './Frame.svelte';
 
@@ -9,22 +9,35 @@
   let status = $state('Scan this with your signer app (for example Amber), then approve the connection on your phone.');
   let failed = $state(false);
 
+  /** The bunker:// string being connected to. */
+  let typed: AbortController | null = null;
+
+  /** Once, for whichever answers first: the other attempt is given up. */
+  function paired({ signer, saved }: { signer: Signer; saved: SavedSession }) {
+    cancel();
+    app.nostr.adopt(signer, saved);
+    app.nostrChanged();
+    app.toast('Signer paired', 'ok');
+    if (app.router.dialogs.length > 1) app.router.openTab({ name: 'settings' }); else app.router.closeDialog();
+  }
+  // Back (or leaving in any other way) gives up at once: the phone may answer later, for nothing.
+  function cancel() { typed?.abort(); pairing?.cancel(); }
+
   function begin() {
     failed = false;
-    pairing = startPairing({ relays: app.config.nostrRelays, appName: 'Sofa Podcasts' });
-    pairing.session.then(({ signer, saved }) => {
-      app.nostr.adopt(signer, saved);
-      app.nostrChanged();
-      app.toast('Signer paired', 'ok');
-      app.router.closeDialog();
-    }).catch(() => {
+    const mine = pairing = startPairing({ relays: app.config.nostrRelays, appName: 'Sofa Podcasts' });
+    mine.session.then(paired, () => {
+      if (gone || pairing !== mine) return;
       failed = true;
       status = 'No answer from a signer. Try again, or use a bunker:// string.';
     });
   }
+  let gone = false;
   onMount(() => {
     begin();
-    return () => pairing?.cancel();
+    const leave = () => { gone = true; cancel(); };
+    app.router.whenLeaving(leave);
+    return leave;
   });
 
   function useBunker() {
@@ -32,15 +45,13 @@
       kind: 'keyboard', title: 'Paste a bunker:// string', submitLabel: 'Connect', secret: true,
       hint: 'From your signer app: “bunker://…”. Never paste your nsec (private key) anywhere.',
       onSubmit: async (value) => {
+        typed?.abort(); // pressed twice: the last one counts
+        const mine = typed = new AbortController();
+        app.router.whenLeaving(() => mine.abort());
         try {
-          const { signer, saved } = await connectBunker(value);
-          pairing?.cancel();
-          app.nostr.adopt(signer, saved);
-          app.nostrChanged();
-          app.toast('Signer paired', 'ok');
-          app.router.openTab({ name: 'settings' });
+          paired(await connectBunker(value, mine.signal));
         } catch (e) {
-          app.toast((e as Error).message, 'error');
+          if (!mine.signal.aborted) app.toast((e as Error).message, 'error');
         }
       },
     });

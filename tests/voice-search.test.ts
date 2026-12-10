@@ -68,6 +68,7 @@ describe('the microphone button', () => {
 
 describe('listening', () => {
   function listen() {
+    app.router.dialogs = [{ dialog: { kind: 'listen', onText }, returnFocus: null }];
     mounted.push(mount(ListenDialog, { target: document.body, props: { dialog: { kind: 'listen', onText } } }));
     flushSync();
   }

@@ -17,7 +17,7 @@
     // From Back, Cancel or an answer on, nothing more is listened to.
     let open = true;
     const leave = () => { open = false; stop.abort(); };
-    const settled = app.router.whenLeaving(leave);
+    app.router.whenLeaving(leave);
     api.dictate(stop.signal).then(
       (reply) => {
         if (!open) return;
@@ -33,7 +33,7 @@
         app.toast('Voice search isn’t answering. Use the keyboard instead.', 'error');
       },
     );
-    return () => { leave(); settled(); };
+    return leave;
   });
 
   /** The OK that opened this is perhaps still held down: its repeats must not press Cancel. */

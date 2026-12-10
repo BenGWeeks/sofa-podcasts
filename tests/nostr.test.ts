@@ -252,6 +252,54 @@ describe('NostrClient posting rules', () => {
     }
   });
 
+  it('a clear that is still waiting when another account is paired is not posted by that one', async () => {
+    const pub = new MockPublisher();
+    let deliver = () => {};
+    const client = new NostrClient(memoryStorage(), { publish: async (e, r) => { if (!pub.sent.length) await new Promise<void>((resolve) => { deliver = resolve; }); return pub.publish(e, r); } }, () => ['wss://r.example']);
+    const status = new StatusController({ enabled: () => client.statusAllowed, account: () => client.session, publish: async (e, signal) => { await client.publish(e, { signal }); } });
+    client.adopt(fakeSigner(), { ...saved });
+    client.approve();
+    client.setShareStatus(true);
+    void status.playing(item); // a slow relay
+    await flush();
+    client.setShareStatus(false);
+    void status.stopped(); // waits behind it
+    void client.unpair(status.drop());
+    const next = fakeSigner(), sign = vi.spyOn(next, 'signEvent');
+    client.adopt(next, { ...saved });
+    client.approve();
+    deliver();
+    await flush();
+    expect(sign).not.toHaveBeenCalled();
+    expect(pub.sent.map((s) => s.event.content)).not.toContain('');
+  });
+
+  it('pairing given up: a late answer pairs nothing, and its signer is closed', async () => {
+    const pointer = { pubkey: '2'.repeat(64), relays: ['wss://relay.example.com'], secret: 'hush' };
+    const close = vi.fn(async () => {});
+    let answer = (_key: string) => {}, connected = () => {};
+    const fake = () => ({ bp: { ...pointer }, close, connect: () => new Promise<void>((r) => { connected = r; }), getPublicKey: () => new Promise<string>((r) => { answer = r; }) }) as unknown as BunkerSigner;
+    const fromBunker = vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(fake), fromURI = vi.spyOn(BunkerSigner, 'fromURI').mockImplementation(async () => fake());
+    const scanned = startPairing({ relays: pointer.relays, appName: 'x' });
+    await flush();
+    scanned.cancel();
+    await expect(scanned.session).rejects.toThrow(/cancelled/);
+    expect(close).toHaveBeenCalledTimes(1);
+    answer(userPubkey);
+    for (const [at, how] of [() => undefined, () => connected()].entries()) {
+      const stop = new AbortController();
+      const typed = connectBunker(`bunker://${pointer.pubkey}?relay=wss%3A%2F%2Frelay.example.com&secret=hush`, stop.signal);
+      await flush();
+      how();
+      await flush();
+      stop.abort();
+      await expect(typed).rejects.toThrow(/cancelled/);
+      expect(close).toHaveBeenCalledTimes(at + 2);
+    }
+    fromBunker.mockRestore();
+    fromURI.mockRestore();
+  });
+
   it('unpairing is immediate; the status is cleared afterwards with the old signer, and nothing else is posted', async () => {
     const pub = new MockPublisher(), slow = slowSigner(), storage = memoryStorage();
     const client = new NostrClient(storage, pub, () => ['wss://r.example']);
