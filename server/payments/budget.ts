@@ -19,8 +19,11 @@ export const BUDGET_WINDOW_MS = 24 * 60 * 60_000;
 
 export class BudgetError extends Error {}
 
-/** A split that may have gone, for the owner to settle. `id` is "<attempt id>/<split index>". */
-export interface UnresolvedSplit { id: string; name: string; address: string; account: string | null; sats: number; title: string }
+/**
+ * A split that may have gone, for the owner to settle. `id` is "<attempt id>/<split index>";
+ * `ref` is its payment hash, to find it in the wallet's history; `minutesAgo` when the boost began.
+ */
+export interface UnresolvedSplit { id: string; name: string; address: string; account: string | null; sats: number; title: string; ref: string; minutesAgo: number }
 
 /** A boost of one episode, still under way or in the last 24 hours. */
 export interface RecentAttempt { active: boolean; minutesAgo: number; totalSats: number; paidSats: number; unknownSats: number; unpaidSats: number }
@@ -65,10 +68,28 @@ export class Budget {
    * now (`active`): a save that failed, or a server that stopped, left them so.
    */
   unresolved(active: ReadonlySet<string>): UnresolvedSplit[] {
+    const now = this.#now();
     return this.#state.get().attempts.flatMap((t) => t.splits.flatMap((x, i) => (
       x.status === 'unknown' || (x.status === 'sending' && !active.has(t.id))
-        ? [{ id: `${t.id}/${i}`, name: x.name, address: x.address, account: x.account, sats: x.sats, title: t.title }] : []
+        ? [{ id: `${t.id}/${i}`, name: x.name, address: x.address, account: x.account, sats: x.sats, title: t.title, ref: x.ref, minutesAgo: Math.max(0, Math.floor((now - t.startedAt) / 60_000)) }] : []
     )));
+  }
+
+  /** The newest boost of this episode (its id), or null: a review is for the episode as it was then. */
+  latest(episodeKey: string): string | null {
+    const mine = this.#state.get().attempts.filter((t) => t.episodeKey === episodeKey);
+    return mine.length ? mine[mine.length - 1]!.id : null;
+  }
+
+  /**
+   * Boosts the server is done with but couldn't write down as finished (a save failed): finish
+   * them now if the disk takes it. Never-sent splits go back; ones being sent stay for the owner.
+   */
+  finishLeftOver(active: ReadonlySet<string>): void {
+    for (const t of this.#state.get().attempts) {
+      if (t.doneAt !== null || active.has(t.id)) continue;
+      try { this.end(t.id); } catch { return; /* still can't save: try again later */ }
+    }
   }
 
   /** Boosts of this episode under way or in the last 24 hours. */
@@ -161,5 +182,3 @@ export function recoverAttempts(s: PaymentState, now: number): boolean {
   }
   return changed;
 }
-
-export const newSplitRef = () => randomUUID();

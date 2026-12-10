@@ -96,28 +96,30 @@ describe('boosts need an explicit confirm', () => {
     expect(wallet.calls.map((c) => [c.pubkey, c.amountMsats])).toEqual([[HOST, 450_000], [PRODUCER, 50_000]]);
     const tlv = wallet.calls[0]!.tlvRecords!;
     const record = JSON.parse(Buffer.from(tlv.find((t) => t.type === BOOSTAGRAM_TLV)!.value, 'hex').toString('utf8'));
-    expect(record).toMatchObject({ action: 'boost', message: 'Great show', value_msat: 450_000, value_msat_total: 500_000, podcast: 'A Show', episode: 'Episode 1', ts: 125, app_name: 'Sofa Podcasts' });
+    expect(record).toEqual({ action: 'boost', message: 'Great show', value_msat: 450_000, value_msat_total: 500_000, podcast: 'A Show', episode: 'Episode 1', app_name: 'Sofa Podcasts' });
     expect(tlv.find((t) => t.type === 696969)!.value).toBe(hexUtf8('hostwallet'));
   });
 
-  it('the boostagram never carries the feed’s address or a token-bearing identifier', async () => {
+  it('the boostagram has only the app, the amounts, the message and the titles: no address, guid or id (a token can hide in any)', async () => {
     const { service, wallet } = setup();
-    const TOKEN = 's3cr3t-subscriber-token';
-    const priv = { ...meta, feedUrl: `https://premium.example.com/feed.xml?token=${TOKEN}`, podcastGuid: '917393e3-1b1e-5cef-ace4-edaa54e1f810', episodeGuid: `https://premium.example.com/ep/1?token=${TOKEN}` };
-    await service.confirm((await service.prepareBoost(boost(500, { meta: priv }))).confirmId);
+    const TOKEN = 'sub7f3k9q2token';
+    // A plain-looking guid that is really the subscriber's token, a UUID-shaped podcast guid, and a private feed address.
+    const priv = { ...meta, feedUrl: `https://premium.example.com/feed.xml?token=${TOKEN}`, podcastGuid: '917393e3-1b1e-5cef-ace4-edaa54e1f810', episodeGuid: `ep-1-${TOKEN}` };
+    await service.confirm((await service.prepareBoost(boost(500, { meta: priv, senderName: 'Ben' }))).confirmId);
     const all = wallet.calls.flatMap((c) => c.tlvRecords!.map((t) => Buffer.from(t.value, 'hex').toString('utf8'))).join('\n');
     expect(all).not.toContain(TOKEN);
+    expect(all).not.toContain('917393e3');
     expect(all).not.toContain('premium.example.com');
     const record = JSON.parse(Buffer.from(wallet.calls[0]!.tlvRecords!.find((t) => t.type === BOOSTAGRAM_TLV)!.value, 'hex').toString('utf8'));
-    expect(record.url).toBeUndefined();
-    expect(record.episode_guid).toBeUndefined(); // a URL-shaped guid is left out
-    expect(record.guid).toBe('917393e3-1b1e-5cef-ace4-edaa54e1f810'); // the public podcast GUID is kept
-    // A plain episode guid is kept; a podcast "guid" that isn't one is not.
-    const again = setup();
-    await again.service.confirm((await again.service.prepareBoost(boost(500, { meta: { ...meta, podcastGuid: `x?token=${TOKEN}`, episodeGuid: 'ep-1' } }))).confirmId);
-    const plain = JSON.parse(Buffer.from(again.wallet.calls[0]!.tlvRecords!.find((t) => t.type === BOOSTAGRAM_TLV)!.value, 'hex').toString('utf8'));
-    expect(plain).toMatchObject({ episode_guid: 'ep-1' });
-    expect(plain.guid).toBeUndefined();
+    expect(Object.keys(record).sort()).toEqual(['action', 'app_name', 'episode', 'message', 'podcast', 'value_msat', 'value_msat_total']);
+  });
+
+  it('a keysend payment’s reference is its payment hash, from a preimage chosen here and sent with it; other proof is not proof', async () => {
+    const { service, wallet } = setup();
+    await service.confirm((await service.prepareBoost(boost(500))).confirmId);
+    const [call] = wallet.calls;
+    expect(call!.preimage).toMatch(/^[0-9a-f]{64}$/);
+    expect(new Set(wallet.calls.map((c) => c.preimage)).size).toBe(2); // one per split
   });
 
   it('a keysend recipient saved by an older version (no format) is not paid until the feed is read again', async () => {
@@ -340,6 +342,18 @@ describe('daily budget', () => {
     expect((await service.prepareBoost(boost(100, { meta: { ...meta, episodeGuid: 'other' } }))).recent).toBeUndefined();
   });
 
+  it('a review made before another boost of the same episode began needs reviewing again', async () => {
+    const { service, wallet } = setup();
+    const first = await service.prepareBoost(boost(100));
+    const second = await service.prepareBoost(boost(100)); // another screen, or the first one's reply lost
+    await service.confirm(first.confirmId);
+    await expect(service.confirm(second.confirmId)).rejects.toThrow(/boosted since that review/);
+    expect(wallet.calls).toHaveLength(2); // only the first boost's two splits
+    const third = await service.prepareBoost(boost(100));
+    expect(third.recent).toHaveLength(1); // the new review shows it
+    await expect(service.confirm(third.confirmId)).resolves.toMatchObject({ paidSats: 100 });
+  });
+
   it('refuses a boost bigger than what is left today', async () => {
     const { service } = setup({ paymentsEnabled: true }, { budget: 300 });
     await expect(service.prepareBoost(boost(500))).rejects.toThrow(/budget/);
@@ -348,7 +362,7 @@ describe('daily budget', () => {
   it('is enforced again at confirm time (two boosts prepared together)', async () => {
     const { service, wallet } = setup({ paymentsEnabled: true }, { budget: 1000 });
     const a = await service.prepareBoost(boost(700));
-    const b = await service.prepareBoost(boost(700));
+    const b = await service.prepareBoost(boost(700, { meta: { ...meta, episodeGuid: 'ep-2' } }));
     await service.confirm(a.confirmId);
     await expect(service.confirm(b.confirmId)).rejects.toThrow(/budget/);
     expect(wallet.calls.reduce((s, c) => s + c.amountMsats, 0)).toBe(700_000);

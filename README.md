@@ -133,7 +133,9 @@ there is no budget for this: every payment is approved on the phone.
    paste the `nostr+walletconnect://…` string and press Add. The TV closes the page as soon as
    the wallet is added, or when you leave the screen. If the page closes early (the TV's screen
    stalled for a few seconds, say), or the TV hears nothing from the server for longer than it
-   keeps the page (it restarted, say), the TV hides the code and offers a new one at once. Each code is its own
+   keeps the page (it restarted, say), the TV hides the code and offers a new one at once. Before
+   saying what happened it asks the server: added, nothing added, or (if it can't ask) "Couldn't
+   confirm whether the wallet was added." Each code is its own
    session: a screen keeps open and closes only the one it shows.
 3. Switch **Payments from the wallet** on (it asks first), and set the **daily budget**
    (`DAILY_BUDGET_SATS` in `.env` is the default, 1,000 sats) and the **largest payment**. Both
@@ -165,7 +167,7 @@ account can read it, 0600), encrypted with AES-256-GCM. The key is kept apart fr
 - in the **desktop keyring** when there is one (GNOME Keyring or KWallet, through the Secret
   Service on the session D-Bus, using `secret-tool` from `libsecret-tools`). The TV has one:
   the `sofa-podcasts` user service reaches it over `/run/user/<uid>/bus`. The keyring item is
-  scoped to the data folder, so a second copy (a dev server with its own folder) never shares,
+  scoped to the data folder (its real path, as the lock's name is), so a second copy (a dev server with its own folder) never shares,
   replaces or deletes this one's key.
 - otherwise in `~/.config/sofa-podcasts/wallet.key` (0600). Settings says which.
 
@@ -360,8 +362,10 @@ screens:
 - **Not known stays counted until you say.** A split that may have gone is saved as unresolved
   and counts against the budget, past the 24 hours, until you decide. That includes a boost cut
   off by the server stopping (only its splits that were being sent: paid ones stay paid, unsent
-  ones go back) and one whose last save failed (a full disk, say). The next time Boost opens
-  they are listed first, by recipient, with the account and the episode: **It went through**
+  ones go back) and one whose last save failed (a full disk, say; once the disk takes writes
+  again the boost is finished: unsent splits go back, the one being sent stays to settle). The next time Boost opens
+  they are listed first, by recipient, with the account, the episode, when it began and its
+  payment hash: **It went through**
   (it counts for 24 hours from then), **I checked my wallet: it didn't go through** (given
   back), or **Decide later** (where focus lands; it stays counted).
 - **One writer at a time, held by the kernel.** The server that opens the payment folder first
@@ -375,10 +379,16 @@ screens:
   episode is being sent, another of the same episode is refused. Boost shows any boost of the
   episode in the last 24 hours (sent, not sure, not paid), on the first screen and again on the
   review above Send, so a reply lost with the screen doesn't lead to a second tip by mistake.
+  Each review remembers the episode's newest boost: if another began after it (another screen,
+  say), Send asks for a new review.
 - **Payment details read by an older version are read again.** Value blocks are saved with the
   version that read them. A keysend recipient saved before routing records were kept exactly
   (from the queue, history or library) is not paid as it is: the feed is read again first, and
-  the server refuses an unversioned keysend block.
+  the server refuses an unversioned keysend block. Only the same episode in the refreshed feed
+  will do, and an episode's own block is never replaced by the show's: otherwise the TV says
+  "This episode's payment details can't be checked now" and nothing is prepared. The QR choice
+  is named from the same block the QR request sends, and a code that comes back for anyone else
+  is not shown.
 - **A file it doesn't recognise stops payments.** `wallet.json` is read strictly: anything
   missing, extra or malformed blocks adding, removing and paying (Settings says the settings
   could not be read) and the file is left as it was, rather than being emptied. No earlier
@@ -407,10 +417,14 @@ screens:
   record, a bad one, or one on a Lightning address is dropped rather than paid to the node
   alone; the review shows the account it goes to. The page sends the episode's value
   block with each request and the server checks it again.
-- **The boostagram** (the note every keysend recipient, and any node on the way, can read) never
-  has the feed's address, which for a private feed can hold a subscriber token. It has the
-  podcast's public GUID (only if it is one) and the episode's guid only when that is a plain
-  identifier (not an address, nothing token-like).
+- **The boostagram** (the note every keysend recipient, and any node on the way, can read) has
+  only the app's name, the amounts, your message and the show's and episode's titles. No feed
+  address, no guid of any kind and no ids: a private feed's subscriber token can hide in any of
+  those, however plain they look.
+- **Every split has a reference you can find in your wallet**: its payment hash. For a Lightning
+  address it is the invoice's; for keysend the TV chooses the preimage, the wallet sends it with
+  the payment, and the hash is sha256 of it (a wallet's proof is believed only if it is that
+  preimage).
 - **Lightning addresses** (wallet payments and QR codes): https only, the whole way, through
   the server's guarded fetch; the amount must be one the recipient takes; the invoice is decoded
   in full and must be signed, for exactly that amount, for that address's metadata (description
@@ -422,7 +436,8 @@ screens:
   again when it moves to the next relay), so a payment stopped while it was connecting is never
   sent. Nothing is sent on a relay before its socket opens. A relay's events are checked for
   shape (field types and sizes) before anything in them is read; a "not paid" error counts only
-  with its code and message both text; anything malformed after the request went out is unknown.
+  with its code and message both text, in an answer with exactly one `e` tag, this request's;
+  anything malformed after the request went out is unknown.
 - **The connection string** is kept only by the server, encrypted (see
   [Boosts and a wallet](#boosts-and-a-wallet-not-in-this-version)), and decrypted only to pay.
   It is never sent to the page, logged (the server redacts wallet strings, keys and secrets in

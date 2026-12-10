@@ -9,6 +9,7 @@
   import { onMount } from 'svelte';
   import { payApi } from '../../lib/api.ts';
   import { app } from '../../lib/app.svelte.ts';
+  import type { WalletStatus } from '../../../shared/payments.ts';
   import QrCode from '../parts/QrCode.svelte';
   import Frame from './Frame.svelte';
 
@@ -21,6 +22,9 @@
   let renewedAt = 0;
   /** The server closes the page this long after the last renewal: no renewal for that long, and the code is hidden. */
   const LEASE_MS = 5000;
+  /** After the code has gone: what the server says happened (asked, not assumed). */
+  let outcome = $state<'checking' | 'none' | 'unknown'>('checking');
+  let concluding = false;
   let expiresAt = $state(0);
   let now = $state(Date.now());
   let problem = $state('');
@@ -34,6 +38,8 @@
     problem = '';
     url = '';
     ended = false;
+    outcome = 'checking';
+    concluding = false;
     try {
       const reply = await payApi.openPairing();
       if (gone) { if (reply.ok) void payApi.closePairing(reply.session).catch(() => undefined); return; }
@@ -52,6 +58,26 @@
     if (session) void payApi.closePairing(session).catch(() => undefined);
   }
 
+  /** The wallet added just in time is a success, not "nothing was added". */
+  function added(status: WalletStatus) {
+    app.wallet = status;
+    stop();
+    app.toast(`Wallet added (${status.walletLabel})`, 'ok');
+    app.router.closeDialog();
+  }
+
+  /** The code has gone (its time, or the page's lease): ask the server what happened before saying. */
+  async function conclude() {
+    if (concluding) return;
+    concluding = true;
+    outcome = 'checking';
+    try {
+      const status = await payApi.wallet();
+      if (gone) return;
+      if (status.configured) added(status); else outcome = 'none';
+    } catch { if (!gone) outcome = 'unknown'; }
+  }
+
   onMount(() => {
     void begin();
     app.router.whenLeaving(stop);
@@ -60,20 +86,18 @@
     document.addEventListener('visibilitychange', hidden);
     const timer = setInterval(async () => {
       now = Date.now();
-      if (!url || expired) return;
+      if (!url) return;
+      if (expired) { void conclude(); return; }
       // No word from the server for as long as it keeps the page (it restarted, say): the page has
       // gone, so the code goes too, and a new one is offered.
-      if (performance.now() - renewedAt > LEASE_MS) { ended = true; return; }
+      if (performance.now() - renewedAt > LEASE_MS) { ended = true; void conclude(); return; }
       try {
         const asked = session;
         const status = await payApi.renewPairing(asked);
         if (gone || asked !== session) return;
         // The page has gone without a wallet (its lease ran out after a stall, say): offer a new code now.
-        if (!status.configured) { if (status.pairing) renewedAt = performance.now(); else ended = true; return; }
-        app.wallet = status;
-        stop();
-        app.toast(`Wallet added (${status.walletLabel})`, 'ok');
-        app.router.closeDialog();
+        if (!status.configured) { if (status.pairing) renewedAt = performance.now(); else { ended = true; void conclude(); } return; }
+        added(status);
       } catch { /* ask again */ }
     }, 1000);
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', hidden); stop(); };
@@ -89,7 +113,8 @@
       {:else if problem}
         <p class="err">{problem}</p>
       {:else if expired}
-        <p>That code has {ended && left > 0 ? 'stopped working' : 'expired'}. Nothing was added.</p>
+        <p>That code has {ended && left > 0 ? 'stopped working' : 'expired'}.
+          {outcome === 'checking' ? 'Checking whether the wallet was added…' : outcome === 'none' ? 'Nothing was added.' : 'Couldn’t confirm whether the wallet was added.'}</p>
       {:else}
         <p>Scan this with your phone’s camera. On the page it opens, paste a <b>Nostr Wallet Connect</b> string from your wallet app.</p>
         <p class="muted small">Give that connection its own small budget in the wallet. The page works on your home Wi-Fi only, for {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} more, and closes when you leave this screen.</p>

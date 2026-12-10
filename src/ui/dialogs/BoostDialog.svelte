@@ -25,11 +25,10 @@
   // A dialog is made for one episode and never re-targeted.
   const { episode, show } = untrack(() => dialog);
   // Read again from the feed before a wallet pays it, if it was saved by an older version.
-  const saved = effectiveValue(show?.value, episode.value);
-  let value = $state(saved);
-  // Each way to pay only when it is unlocked in the build. (A QR code pays a Lightning address,
-  // which reading the feed again doesn't change.)
-  const recipient = QR_BOOSTS ? qrRecipient(saved) : null;
+  let value = $state(effectiveValue(show?.value, episode.value));
+  // Each way to pay only when it is unlocked in the build. The QR choice is named from the same
+  // value block the QR request sends (it can change when the feed is read again).
+  const recipient = $derived(QR_BOOSTS ? qrRecipient(value) : null);
   const AMOUNTS = [100, 500, 1000, 2100, 5000, 10000];
 
   let amount = $state(1000);
@@ -70,6 +69,12 @@
   const wallet = $derived(WALLET && app.wallet.configured && app.wallet.enabled);
   const unresolved = $derived(WALLET ? app.wallet.unresolved ?? [] : []);
   /** A node key shortened (start and end); a Lightning address in full. */
+  /** When a boost began, as the owner would look for it in the wallet's history. */
+  const when = (minutesAgo: number) => {
+    const at = new Date(Date.now() - minutesAgo * 60_000);
+    const time = at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    return minutesAgo < 24 * 60 ? `started ${time} (${minutesAgo < 1 ? 'just now' : minutesAgo < 60 ? `${minutesAgo} min ago` : `${Math.floor(minutesAgo / 60)} h ago`})` : `started ${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${time}`;
+  };
   const short = (address: string) => (/^0[23][0-9a-f]{64}$/i.test(address) ? `${address.slice(0, 10)}…${address.slice(-6)}` : address);
 
   /** The owner checked their wallet: it went through (it stays counted), or it didn't (released). */
@@ -91,13 +96,15 @@
   async function showCode() {
     error = '';
     busy = true;
-    const asked = { amount, message };
+    const asked = { amount, message, address: recipient?.address };
     // Timed from when it was asked for, not when the answer came: time on the way only shortens it.
     const askedAt = performance.now(), askedAtWall = Date.now();
     try {
       const got = await payApi.qrInvoice({ sats: amount, message, value });
       const at = performance.now();
       if (gone || asked.amount !== amount || asked.message !== message || got.sats !== amount) return;
+      // The code pays exactly who the button named, or it isn't shown.
+      if (got.address !== asked.address || got.address !== recipient?.address) { error = 'That code was for someone other than the one shown. Try again.'; return; }
       askedMono = askedAt;
       askedWall = askedAtWall;
       showUntil = askedAt + Math.min(got.showForMs, got.expiresInMs, DISPLAY_CAP_MS);
@@ -121,12 +128,20 @@
     if (step === 'qr') step = next;
   }
 
-  /** A value block saved by an older version (its keysend routing may be lost): the feed, read again. */
+  /**
+   * A value block saved by an older version (its keysend routing may be lost): the feed, read
+   * again. Only this exact episode will do, and an episode's own block is never swapped for the
+   * show's: if either can't be found, the payment details can't be checked, and nothing is paid.
+   */
   async function freshValue() {
-    const feed = await loadFeedViaServer(show?.feedUrl ?? episode.showKey);
-    const fresh = effectiveValue(feed.show.value, feed.episodes.find((e) => e.id === episode.id)?.value);
-    if (!fresh || needsFreshParse(fresh)) throw new Error('This show’s payment details could not be read again. Try later.');
-    return fresh;
+    const unchecked = new Error('This episode’s payment details can’t be checked now');
+    let feed;
+    try { feed = await loadFeedViaServer(show?.feedUrl ?? episode.showKey); } catch { throw unchecked; }
+    const fresh = feed.episodes.find((e) => e.id === episode.id);
+    if (!fresh) throw unchecked;
+    const block = episode.value ? fresh.value : effectiveValue(feed.show.value, fresh.value);
+    if (!block || needsFreshParse(block)) throw unchecked;
+    return block;
   }
 
   async function review() {
@@ -136,6 +151,7 @@
     try {
       if (needsFreshParse(value)) value = await freshValue();
       if (!value) return;
+      if (gone) return;
       const got = await app.prepareBoost({ sats: amount, message, value: value!, meta: app.meta(episode, show) });
       if (gone || asked.amount !== amount || asked.message !== message || got.totalSats > amount) { void payApi.cancelBoost(got.confirmId).catch(() => undefined); return; }
       prepared = got;
@@ -240,7 +256,9 @@
     <ul class="splits unresolved">
       {#each unresolved as u (u.id)}
         <li>
-          <span>{u.name}{#if u.address}{' '}<span class="muted small address">{short(u.address)}{#if u.account}{' · '}account {u.account}{/if}</span>{/if}: {sats(u.sats)}{#if u.title}<br /><span class="muted small">{u.title}</span>{/if}</span>
+          <span>{u.name}{#if u.address}{' '}<span class="muted small address">{short(u.address)}{#if u.account}{' · '}account {u.account}{/if}</span>{/if}: {sats(u.sats)}
+            <br /><span class="muted small">{u.title} · {when(u.minutesAgo)}</span>
+            <br /><span class="muted small address">Payment hash {u.ref}</span></span>
           <span class="row">
             <button class="btn" data-focusable data-key="ur-went-{u.id}" onclick={() => settle(u.id, true)}>It went through</button>
             <button class="btn" data-focusable data-key="ur-not-{u.id}" onclick={() => settle(u.id, false)}>I checked my wallet: it didn’t go through</button>

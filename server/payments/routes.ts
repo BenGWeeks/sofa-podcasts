@@ -8,6 +8,7 @@
  * and the 24-hour budget before paying.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { WalletStatus } from '../../shared/payments.ts';
 import type { Env } from '../env.ts';
@@ -106,6 +107,8 @@ export function paymentRoutes(opts: PaymentRoutesOptions) {
 
 /** The wallet's routes: only made when WALLET is unlocked. The file is opened (locked, then read) before any is answered. */
 function walletRoutes(opts: PaymentRoutesOptions) {
+  // The folder made first, so the keyring's scope is its real path, as the lock's name is.
+  mkdirSync(opts.env.dataDir, { recursive: true, mode: 0o700 });
   const ready = WalletFile.open(join(opts.env.dataDir, 'wallet.json'), {
     // Scoped to this data folder: another copy (a dev server with its own folder) has its own key.
     keyring: opts.keyring ?? keyringKeys(opts.env.dataDir),

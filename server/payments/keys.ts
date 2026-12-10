@@ -6,7 +6,7 @@
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 
 export interface KeyStore {
   readonly kind: 'keyring' | 'file';
@@ -18,8 +18,11 @@ export interface KeyStore {
   forget(): Promise<void>;
 }
 
-/** The keyring item's attributes: scoped to one data folder, so two copies never share (or delete) a key. */
-const attributes = (scope: string) => ['application', 'sofa-podcasts', 'purpose', 'wallet-key', 'instance', createHash('sha256').update(scope).digest('hex').slice(0, 32)];
+/**
+ * The keyring item's attributes: scoped to one data folder (by its real path, as the wallet
+ * file's lock is), so two copies never share (or delete) a key.
+ */
+const attributes = (dataDir: string) => ['application', 'sofa-podcasts', 'purpose', 'wallet-key', 'instance', createHash('sha256').update(realpathSync(dataDir)).digest('hex').slice(0, 32)];
 const KEY = /^[A-Za-z0-9+/]{43}=$/;
 
 export interface ToolResult {
@@ -53,9 +56,9 @@ async function lookup(tool: ToolRunner, ATTRIBUTES: string[]): Promise<Buffer | 
   throw new Error('The keyring did not answer');
 }
 
-/** The desktop keyring, as the account running the server reaches it, for the data folder `scope`. `tool`: tests only. */
-export function keyringKeys(scope: string, tool: ToolRunner = runSecretTool): KeyStore {
-  const ATTRIBUTES = attributes(scope);
+/** The desktop keyring, as the account running the server reaches it, for the data folder `dataDir` (which must exist). `tool`: tests only. */
+export function keyringKeys(dataDir: string, tool: ToolRunner = runSecretTool): KeyStore {
+  const ATTRIBUTES = attributes(dataDir);
   return {
     kind: 'keyring',
     async get() {

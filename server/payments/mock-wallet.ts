@@ -10,6 +10,7 @@ export interface MockCall {
   pubkey?: string;
   invoice?: string;
   tlvRecords?: KeysendRequest['tlvRecords'];
+  preimage?: string;
 }
 
 export class MockWallet implements Wallet {
@@ -29,11 +30,11 @@ export class MockWallet implements Wallet {
     await this.slow?.();
     if (this.failFor.has(destination)) throw new PaymentError('Mock wallet refused', 'refused', 'INSUFFICIENT_BALANCE');
     if (this.timeoutFor.has(destination)) throw new PaymentError('Mock wallet timed out', 'unknown');
-    return { preimage: '00'.repeat(32) };
+    return { preimage: call.preimage ?? '00'.repeat(32) };
   }
 
   payKeysend(req: KeysendRequest, opts: PayOptions): Promise<{ preimage: string }> {
-    return this.#answer({ method: 'pay_keysend', amountMsats: req.amountMsats, pubkey: req.pubkey, tlvRecords: req.tlvRecords }, req.pubkey, opts);
+    return this.#answer({ method: 'pay_keysend', amountMsats: req.amountMsats, pubkey: req.pubkey, tlvRecords: req.tlvRecords, preimage: req.preimage }, req.pubkey, opts);
   }
 
   payInvoice(invoice: string, amountMsats: number, _paymentHash: string, opts: PayOptions): Promise<{ preimage: string }> {

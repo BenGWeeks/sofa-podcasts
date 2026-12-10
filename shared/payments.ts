@@ -25,7 +25,7 @@ export interface WalletStatus {
    * checks their wallet and says (shown when Boost opens).
    */
   /** Splits that may have gone, by recipient, until the owner says. */
-  unresolved?: { id: string; name: string; address: string; account: string | null; sats: number; title: string }[];
+  unresolved?: { id: string; name: string; address: string; account: string | null; sats: number; title: string; ref: string; minutesAgo: number }[];
 }
 
 export interface WalletSettingsUpdate {

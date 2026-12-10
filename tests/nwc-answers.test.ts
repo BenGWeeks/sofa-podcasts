@@ -20,13 +20,13 @@ const conn = parseNwcUri(`nostr+walletconnect://${getPublicKey(WALLET_KEY)}?rela
 const PREIMAGE = randomBytes(32).toString('hex');
 const HASH = createHash('sha256').update(Buffer.from(PREIMAGE, 'hex')).digest('hex');
 
-type Reply = Record<string, unknown> | { relayRefuses: true } | { drop: true } | { failBeforeOpen: true } | { raw: (requestId: string) => unknown };
+type Reply = Record<string, unknown> | { tags: (id: string) => string[][]; body: Record<string, unknown> } | { relayRefuses: true } | { drop: true } | { failBeforeOpen: true } | { raw: (requestId: string) => unknown };
 
-interface Relay { urls: string[]; published: number; sent: string[] }
+interface Relay { urls: string[]; published: number; sent: string[]; requests: { method: string; params: Record<string, unknown> }[] }
 
 /** A relay and wallet in one: each relay answers the request as told (the last reply repeats). */
 function fakeRelay(replies: Reply[], hooks: { beforeEose?: () => void; neverOpen?: boolean } = {}) {
-  const relay: Relay = { urls: [], published: 0, sent: [] };
+  const relay: Relay = { urls: [], published: 0, sent: [], requests: [] };
   const factory = (url: string): SocketLike => {
     relay.urls.push(url);
     const reply = replies[Math.min(relay.urls.length - 1, replies.length - 1)]!;
@@ -42,12 +42,16 @@ function fakeRelay(replies: Reply[], hooks: { beforeEose?: () => void; neverOpen
         if (msg[0] === 'REQ' && msg[1] === 'info') { hooks.beforeEose?.(); push(['EOSE', 'info']); }
         if (msg[0] !== 'EVENT') return;
         relay.published++;
-        const request = msg[1] as { id: string };
+        const request = msg[1] as { id: string; content: string };
+        relay.requests.push(JSON.parse(nip04.decrypt(WALLET_KEY, getPublicKey(hexBytes(CLIENT_SECRET)), request.content)));
         if ('relayRefuses' in reply) return push(['OK', request.id, false, 'blocked']);
         if ('drop' in reply) return queueMicrotask(() => s.onclose?.({}));
         if ('raw' in reply) return push(['EVENT', 'answer', (reply.raw as (id: string) => unknown)(request.id)]);
-        const content = nip04.encrypt(WALLET_KEY, getPublicKey(hexBytes(CLIENT_SECRET)), JSON.stringify(reply));
-        push(['EVENT', 'answer', finalizeEvent({ kind: 23195, created_at: 1, tags: [['e', request.id]], content }, WALLET_KEY)]);
+        const tagged = 'tags' in reply && typeof reply.tags === 'function';
+        const body = tagged ? (reply as { body: unknown }).body : reply;
+        const tags = tagged ? (reply as { tags: (id: string) => string[][] }).tags(request.id) : [['e', request.id]];
+        const content = nip04.encrypt(WALLET_KEY, getPublicKey(hexBytes(CLIENT_SECRET)), JSON.stringify(body));
+        push(['EVENT', 'answer', finalizeEvent({ kind: 23195, created_at: 1, tags, content }, WALLET_KEY)]);
       },
     };
     if ('failBeforeOpen' in reply) queueMicrotask(() => s.onerror?.({}));
@@ -139,6 +143,29 @@ describe('wallet answers', () => {
       { ...good, created_at: 1.5 }, { ...good, content: {} }, { ...good, id: 'zz' }, { ...good, pubkey: undefined }, { ...good, sig: 'c' },
       { ...good, tags: Array.from({ length: 101 }, () => ['p']) }, { ...good, content: 'x'.repeat(70_000) },
     ]) expect(isEventShape(bad), JSON.stringify(bad)?.slice(0, 60)).toBe(false);
+  });
+
+  it('"not paid" only from an answer with exactly one e tag, this request’s: otherwise unknown', async () => {
+    const refusal = { result_type: 'pay_invoice', error: { code: 'INSUFFICIENT_BALANCE', message: 'no' } };
+    expect((await pay([{ tags: (id) => [['e', id]], body: refusal }])).result).toMatchObject({ stage: 'refused', definite: true });
+    for (const tags of [(id: string) => [['e', id], ['e', 'f'.repeat(64)]], (id: string) => [['e', 'f'.repeat(64)], ['e', id]], (id: string) => [['e', id], ['e', id]]]) {
+      const { result } = await pay([{ tags, body: refusal }]);
+      expect(result, String(tags)).toMatchObject({ stage: 'unknown', definite: false });
+    }
+    // Proof of payment is proof whatever else is tagged.
+    expect((await pay([{ tags: (id) => [['e', id], ['e', 'f'.repeat(64)]], body: { result_type: 'pay_invoice', result: { preimage: PREIMAGE } } }])).result).toEqual({ preimage: PREIMAGE });
+  });
+
+  it('keysend: the preimage chosen here is sent, and only that preimage back is proof', async () => {
+    const mine = randomBytes(32).toString('hex');
+    for (const [back, ok] of [[mine, true], [randomBytes(32).toString('hex'), false]] as const) {
+      const { relay, factory } = fakeRelay([{ result_type: 'pay_keysend', result: { preimage: back } }]);
+      const wallet = new NwcWallet(conn, { socket: factory, timeoutMs: 2000 });
+      const result = await wallet.payKeysend({ amountMsats: 1000, pubkey: `02${'a'.repeat(64)}`, tlvRecords: [], preimage: mine }, { stillAllowed: () => true }).catch((e: unknown) => e);
+      if (ok) expect(result).toEqual({ preimage: mine }); else expect(result).toMatchObject({ stage: 'unknown' });
+      expect(relay.published).toBe(1);
+      expect(relay.requests[0]).toMatchObject({ method: 'pay_keysend', params: { preimage: mine } }); // the wallet sends it with the payment
+    }
   });
 
   it('a relay that refuses the request, or drops after it was sent, is unknown', async () => {

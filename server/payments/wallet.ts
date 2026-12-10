@@ -10,6 +10,12 @@ export interface KeysendRequest {
   amountMsats: number;
   pubkey: string;
   tlvRecords: TlvRecord[];
+  /**
+   * The payment's preimage, chosen here (NIP-47 pay_keysend's `preimage`): the wallet sends it in
+   * the keysend record, so the payment's hash, sha256 of it, is known before it goes and is the
+   * reference shown if it needs checking in the wallet.
+   */
+  preimage: string;
 }
 
 export interface PayOptions {

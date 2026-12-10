@@ -405,7 +405,8 @@ describe('add wallet', () => {
     expect(closed).toEqual(['/api/wallet/pairing?session=s1']);
   });
 
-  it('the server gone silent (renewals failing) for longer than its lease: the code is hidden, a new one offered', async () => {
+  /** The lease runs out with renewals failing; then the server answers the status check with `status` (or not at all). */
+  async function leaseRunsOut(status: (() => unknown) | null, code = 200) {
     replies['POST /api/wallet/pairing'] = opened;
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
     try {
@@ -417,26 +418,47 @@ describe('add wallet', () => {
       await vi.advanceTimersByTimeAsync(4000);
       flushSync();
       expect(qr()).not.toBeNull(); // within the lease
+      if (status) replies['GET /api/wallet'] = status; else delete replies['GET /api/wallet'];
+      if (code !== 200) statuses['GET /api/wallet'] = code;
       await vi.advanceTimersByTimeAsync(2500);
       flushSync();
       expect(qr()).toBeNull();
-      expect(text()).toContain('That code has stopped working');
-      expect(byKey('aw-again')).not.toBeNull();
     } finally { vi.useRealTimers(); }
+  }
+
+  it('the lease runs out: the server is asked what happened; nothing added says so, and offers a new code', async () => {
+    await leaseRunsOut(() => NOT_ADDED);
+    expect(text()).toMatch(/That code has stopped working\.\s+Nothing was added\./);
+    expect(byKey('aw-again')).not.toBeNull();
+    expect(asked).toContain('GET /api/wallet');
   });
 
-  it('says when the code has expired, and offers a new one', async () => {
+  it('the lease runs out but the wallet was added just in time: it says so', async () => {
+    const close = vi.spyOn(app.router, 'closeDialog').mockImplementation(() => undefined);
+    await leaseRunsOut(() => ({ ...NOT_ADDED, configured: true, walletLabel: 'abcd…', keptIn: 'keyring' }));
+    expect(app.toasts.map((t) => t.text)).toContain('Wallet added (abcd…)');
+    expect(close).toHaveBeenCalled();
+    expect(text()).not.toContain('Nothing was added');
+  });
+
+  it('the lease runs out and the server can’t be asked: it doesn’t guess', async () => {
+    await leaseRunsOut(() => ({ error: 'down' }), 502);
+    expect(text()).toContain('Couldn’t confirm whether the wallet was added.');
+    expect(text()).not.toContain('Nothing was added');
+  });
+
+  it('says when the code has expired (after asking the server), and offers a new one', async () => {
     replies['POST /api/wallet/pairing'] = () => ({ ...opened(), expiresAt: Date.now() + 500 });
     open('add-wallet');
     await settle(1300);
     expect(qr()).toBeNull();
-    expect(text()).toContain('That code has expired');
+    expect(text()).toMatch(/That code has expired\.\s+Nothing was added\./);
     expect(byKey('aw-again')).not.toBeNull();
   });
 });
 
 describe('payments that may or may not have gone', () => {
-  const ITEM = { id: 'u1', name: 'Alice', address: 'alice@pay.example.com', account: null, sats: 700, title: 'A Show: One' };
+  const ITEM = { id: 'u1', name: 'Alice', address: 'alice@pay.example.com', account: null, sats: 700, title: 'A Show: One', ref: 'ab'.repeat(32), minutesAgo: 5 };
 
   it('are shown first when Boost opens, and only the owner’s choice settles them', async () => {
     app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…', spentSats: 700, unresolved: [ITEM] };
@@ -515,13 +537,76 @@ describe('boosts from the wallet: what came before', () => {
     expect(text()).toContain('account acct');
   });
 
+  const FEED = (items: string, show = '') => ({ raw: `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Show</title>${show}${items}</channel></rss>` });
+  const ITEM = (guid: string, value = '') => `<item><title>One</title><guid>${guid}</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/>${value}</item>`;
+  const NODE = `02${'a'.repeat(64)}`;
+  const oldKeysend: ValueBlock = { type: 'lightning', method: 'keysend', recipients: [{ name: 'Host', type: 'node', address: NODE, split: 100, fee: false }] };
+  function openOld(value: ValueBlock, ownBlock = true) {
+    const ep = { ...episode(value), id: 'https://example.com/feed\u0001e', value: ownBlock ? value : undefined };
+    const dialog = { kind: 'boost', episode: ep, show: ownBlock ? undefined : { key: 'https://example.com/feed', feedUrl: 'https://example.com/feed', title: 'Show', value } };
+    app.router.openDialog(dialog as never);
+    component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
+    flushSync();
+  }
+
+  it('the refreshed feed hasn’t got this episode: the wallet review stops, nothing is prepared', async () => {
+    app.wallet = ON;
+    replies['GET /api/wallet'] = () => ON;
+    replies['GET /api/fetch'] = () => FEED(ITEM('another-episode', `<podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Host" type="node" address="${NODE}" split="100"/></podcast:value>`));
+    openOld(oldKeysend);
+    byKey('boost-wallet')!.click();
+    await settle(50);
+    expect(text()).toContain('This episode’s payment details can’t be checked now');
+    expect(asked).not.toContain('POST /api/boost/prepare');
+  });
+
+  it('an episode’s own block is never swapped for the show’s (the episode is there, but without its block)', async () => {
+    app.wallet = ON;
+    replies['GET /api/wallet'] = () => ON;
+    replies['GET /api/fetch'] = () => FEED(ITEM('e'), `<podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Show host" type="node" address="02${'b'.repeat(64)}" split="100"/></podcast:value>`);
+    openOld(oldKeysend);
+    byKey('boost-wallet')!.click();
+    await settle(50);
+    expect(text()).toContain('This episode’s payment details can’t be checked now');
+    expect(asked).not.toContain('POST /api/boost/prepare');
+  });
+
+  it('after a refresh the QR choice names the recipient the QR request now uses, and a code for anyone else is not shown', async () => {
+    app.wallet = ON;
+    replies['GET /api/wallet'] = () => ON;
+    // Saved: Alice by Lightning address, and a keysend node from an older version.
+    const old: ValueBlock = { type: 'lightning', method: 'lnaddress', recipients: [
+      { name: 'Alice', type: 'lnaddress', address: 'alice@pay.example.com', split: 60, fee: false },
+      { name: 'Host', type: 'node', address: NODE, split: 40, fee: false },
+    ] };
+    // The feed now: Bob instead of Alice.
+    replies['GET /api/fetch'] = () => FEED(ITEM('e', `<podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Bob" type="lnaddress" address="bob@pay.example.com" split="60"/><podcast:valueRecipient name="Host" type="node" address="${NODE}" split="40"/></podcast:value>`));
+    replies['POST /api/boost/prepare'] = () => ({ confirmId: 'c1', totalSats: 1000, splits: [], budgetLeftSats: 1000 });
+    replies['POST /api/boost/cancel'] = () => ({ ok: true });
+    openOld(old);
+    expect(text()).toContain('Boost to Alice');
+    byKey('boost-wallet')!.click();
+    await settle(50);
+    [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Back')!.click();
+    flushSync();
+    expect(text()).toContain('Boost to Bob (bob@pay.example.com)');
+    // A code that comes back for someone else than the one named is not shown.
+    replies['POST /api/qr/invoice'] = () => ({ id: 'q1', invoice: 'lnbc1u1pfake', recipient: 'Alice', address: 'alice@pay.example.com', sats: 1000, expiresAt: Date.now() + 600_000, expiresInMs: 600_000, showForMs: 600_000, verifiable: false });
+    byKey('boost-qr')!.click();
+    await settle();
+    expect(qr()).toBeNull();
+    expect(text()).toContain('That code was for someone other than the one shown');
+  });
+
   it('unresolved splits are listed by recipient, with the account and the episode', async () => {
-    app.wallet = { ...ON, unresolved: [{ id: 'a/1', name: 'Host', address: `02${'a'.repeat(64)}`, account: 'acct', sats: 300, title: 'A Show: One' }] };
+    app.wallet = { ...ON, unresolved: [{ id: 'a/1', name: 'Host', address: `02${'a'.repeat(64)}`, account: 'acct', sats: 300, title: 'A Show: One', ref: 'cd'.repeat(32), minutesAgo: 90 }] };
     replies['GET /api/wallet'] = () => app.wallet;
     open('boost');
     await settle();
     expect(text()).toContain('Host');
     expect(text()).toContain('account acct');
     expect(text()).toContain('A Show: One');
+    expect(text()).toMatch(/started \d\d:\d\d \(1 h ago\)/); // when, to find it in the wallet's history
+    expect(text()).toContain(`Payment hash ${'cd'.repeat(32)}`); // and the hash the wallet lists it under
   });
 });

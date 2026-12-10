@@ -20,48 +20,25 @@ export interface BoostagramInput {
   sats: number;
   totalSats: number;
   message?: string;
-  senderName?: string;
-  /** Shared by every split of one boost, so the podcaster can group them. */
-  boostId: string;
-  appVersion: string;
-  now: number;
 }
-
-/** A podcast:guid (a UUID, public by design). */
-const PODCAST_GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/**
- * An episode guid that is a plain identifier, not an address: a URL (which can carry a private
- * feed's token) or anything with a query is left out.
- */
-const PLAIN_ID = /^[A-Za-z0-9._:@-]{1,200}$/;
-const publicEpisodeGuid = (guid: string | undefined) => (guid && PLAIN_ID.test(guid) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(guid) && !/token|key|auth|secret/i.test(guid) ? guid : undefined);
 
 /**
  * The boostagram every keysend recipient (and any node operator on the way to them) can read.
- * Never the feed's address or anything else that can carry a private feed's token: only the
- * podcast's public GUID and a plain episode guid.
+ * Only what the listener chose to say and what the show itself publishes: the app's name, the
+ * amounts, the message, the show's and the episode's titles (and that it is a boost). No feed
+ * address, no guid of any kind, no ids: a private feed's subscriber token can hide in any of
+ * those, however plain they look.
  */
 export function boostagram(input: BoostagramInput): Record<string, unknown> {
-  const { meta } = input;
   const record: Record<string, unknown> = {
     action: input.action,
     app_name: APP_NAME,
-    app_version: input.appVersion,
     value_msat: input.sats * 1000,
     value_msat_total: input.totalSats * 1000,
-    podcast: meta.podcast,
-    episode: meta.episode,
-    name: input.recipient.name,
-    ts: Math.max(0, Math.floor(meta.timestampSeconds ?? 0)),
-    boost_uuid: input.boostId,
-    time: new Date(input.now).toISOString(),
+    podcast: input.meta.podcast,
+    episode: input.meta.episode,
   };
-  if (meta.podcastGuid && PODCAST_GUID.test(meta.podcastGuid)) record.guid = meta.podcastGuid;
-  const episodeGuid = publicEpisodeGuid(meta.episodeGuid);
-  if (episodeGuid) record.episode_guid = episodeGuid;
-  if (meta.speed) record.speed = String(meta.speed);
   if (input.message) record.message = input.message;
-  if (input.senderName) record.sender_name = input.senderName;
   return record;
 }
 

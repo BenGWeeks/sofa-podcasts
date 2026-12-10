@@ -6,7 +6,7 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -211,14 +211,14 @@ describe('the wallet, kept by the server', () => {
 
   it('the keyring’s key counts as deleted only when secret-tool positively says it is gone', async () => {
     const answers = (lookup: ToolResult) => async (args: string[]): Promise<ToolResult> => (args[0] === 'lookup' ? lookup : { exitCode: 0, stdout: '', stderr: '' });
-    await expect(keyringKeys('/data', answers({ exitCode: 1, stdout: '', stderr: '' })).forget()).resolves.toBeUndefined(); // ran, found nothing
+    await expect(keyringKeys(dir, answers({ exitCode: 1, stdout: '', stderr: '' })).forget()).resolves.toBeUndefined(); // ran, found nothing
     for (const unknown of [
       { exitCode: null, stdout: '', stderr: '' }, // secret-tool missing, or timed out
       { exitCode: 1, stdout: '', stderr: 'Cannot autolaunch D-Bus without X11' }, // couldn't ask
       { exitCode: 2, stdout: '', stderr: '' },
       { exitCode: 0, stdout: Buffer.alloc(32).toString('base64'), stderr: '' }, // still there
       { exitCode: 0, stdout: 'something else', stderr: '' },
-    ]) await expect(keyringKeys('/data', answers(unknown)).forget(), JSON.stringify(unknown)).rejects.toThrow();
+    ]) await expect(keyringKeys(dir, answers(unknown)).forget(), JSON.stringify(unknown)).rejects.toThrow();
   });
 
   it('one wallet at a time, and a wallet file it cannot read stops payments rather than starting afresh', async () => {
@@ -323,11 +323,16 @@ describe('the wallet, kept by the server', () => {
   it('the keyring key is scoped to the data folder: two copies never share or delete each other’s key', async () => {
     const asked: string[][] = [];
     const tool = async (args: string[]): Promise<ToolResult> => { asked.push(args); return { exitCode: 1, stdout: '', stderr: '' }; };
-    await keyringKeys('/home/tv/.local/share/sofa-podcasts', tool).get();
-    await keyringKeys('/home/dev/sofa-podcasts-dev', tool).get();
+    const a = join(dir, 'service'), b = join(dir, 'dev'), link = join(dir, 'service-link');
+    mkdirSync(a); mkdirSync(b); symlinkSync(a, link);
+    await keyringKeys(a, tool).get();
+    await keyringKeys(b, tool).get();
+    await keyringKeys(link, tool).get(); // the same folder by another path: the same key (its real path, as the lock uses)
     const scope = (args: string[]) => args[args.indexOf('instance') + 1];
     expect(scope(asked[0]!)).toMatch(/^[0-9a-f]{32}$/);
     expect(scope(asked[0]!)).not.toBe(scope(asked[1]!));
+    expect(scope(asked[2]!)).toBe(scope(asked[0]!));
+    expect(walletLockName(link)).toBe(walletLockName(a));
   });
 
   it('a second writer in the same process is refused, until the first lets go', async () => {
@@ -466,7 +471,7 @@ describe('the daily budget (the last 24 hours, kept by the server)', () => {
     clock.pass(30 * 60_000);
     const restarted = (await service(clock));
     const status = restarted.svc.status();
-    expect(status.unresolved).toEqual([{ id: expect.any(String), name: 'Hanging', address: `02${'2'.repeat(64)}`, account: 'acct', sats: 300, title: 'A Show: One' }]);
+    expect(status.unresolved).toEqual([{ id: expect.any(String), name: 'Hanging', address: `02${'2'.repeat(64)}`, account: 'acct', sats: 300, title: 'A Show: One', ref: expect.stringMatching(/^[0-9a-f]{64}$/), minutesAgo: 30 }]);
     expect(status.spentSats).toBe(800); // 500 paid + 300 unresolved; the 200 never sent went back
     clock.pass(5 * 24 * 3600_000); // days later: the paid one has aged out, the unresolved one has not
     expect(restarted.svc.status().spentSats).toBe(300);
@@ -491,6 +496,29 @@ describe('the daily budget (the last 24 hours, kept by the server)', () => {
     expect(result.paidSats).toBe(300); // the wallet said paid
     expect(s.svc.status()).toMatchObject({ spentSats: 300, unresolved: [{ name: 'Host', sats: 300 }] });
     expect(JSON.parse(walletJson()).payments.attempts[0].splits[0].status).toBe('sending');
+  });
+
+  it('once the disk takes writes again, a boost left unfinished is finished: unsent splits go back, the one being sent stays to settle', async () => {
+    const clock = fakeClock();
+    const s = (await service(clock));
+    await s.file.add(NWC);
+    s.svc.updateSettings({ enabled: true, maxPaymentSats: 1000 });
+    const two: ValueBlock = { type: 'lightning', method: 'keysend', format: VALUE_FORMAT, recipients: [
+      { name: 'First', type: 'node', address: `02${'1'.repeat(64)}`, split: 60, fee: false },
+      { name: 'Second', type: 'node', address: `02${'2'.repeat(64)}`, split: 40, fee: false },
+    ] };
+    const disk = (fd: number, bytes: Buffer, off: number) => writeSync(fd, bytes, off, bytes.length - off);
+    // The disk fills once the first split has gone: nothing more can be written down.
+    s.wallet.slow = async () => { s.file.writer = () => 0; };
+    await s.svc.confirm((await s.svc.prepareBoost({ sats: 1000, value: two, meta })).confirmId);
+    expect(s.wallet.calls).toHaveLength(1); // the second couldn't be written down first, so it wasn't sent
+    expect(s.svc.status()).toMatchObject({ spentSats: 1000, unresolved: [{ name: 'First', sats: 600 }] });
+    s.file.writer = disk; // space again
+    const status = s.svc.status();
+    expect(status).toMatchObject({ spentSats: 600, unresolved: [{ name: 'First', sats: 600 }] });
+    const saved = JSON.parse(walletJson()).payments.attempts[0];
+    expect(saved.doneAt).not.toBeNull();
+    expect(saved.splits.map((x: { status: string }) => x.status)).toEqual(['sending', 'unpaid']);
   });
 
   it('a short write is finished, not saved half (a disk that writes a little at a time)', async () => {

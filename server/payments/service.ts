@@ -16,12 +16,12 @@
  * (certain) or unknown (it may have gone); only unpaid goes back into the budget. Messages are
  * this app's own, never a wallet's.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { WALLET } from '../../shared/features.ts';
 import type { BoostRequest, OutcomeStatus, PaymentMeta, PaymentOutcome, PaymentResult, PreparedPayment, WalletSettingsUpdate, WalletStatus } from '../../shared/payments.ts';
 import { cleanValueBlock, computeSplits, VALUE_FORMAT, type ValueBlock, type ValueRecipient } from '../../src/lib/value.ts';
 import type { StateStore } from './state.ts';
-import { Budget, BudgetError, newSplitRef, type RecentAttempt } from './budget.ts';
+import { Budget, BudgetError, type RecentAttempt } from './budget.ts';
 import { tlvRecords } from './boostagram.ts';
 import { LnurlError, MIN_INVOICE_LIFE_MS, requestInvoice, type JsonFetch } from './lnurl.ts';
 import { PaymentError, STOPPED, type Wallet } from './wallet.ts';
@@ -81,8 +81,10 @@ export interface PaymentServiceDeps {
 interface Planned {
   recipient: ValueRecipient;
   sats: number;
-  /** Written down before it is sent: the invoice's payment hash, or this keysend split's own id. */
+  /** Written down before it is sent: the payment hash (an invoice's, or sha256 of a keysend's preimage). */
   ref: string;
+  /** Keysend: the preimage chosen here (the wallet sends it with the payment). */
+  preimage?: string;
   /** Lightning addresses: the checked invoice that Send pays. */
   invoice?: { bolt11: string; paymentHash: string; expiresAt: number };
 }
@@ -94,9 +96,10 @@ interface Pending extends Grant {
   splits: Planned[];
   totalSats: number;
   message?: string;
-  senderName?: string;
   meta: PaymentMeta;
   episodeKey: string;
+  /** The episode's newest boost when this was reviewed: if another starts after, review again. */
+  latestAttempt: string | null;
   expiresAt: number;
 }
 
@@ -152,6 +155,7 @@ export class PaymentService {
   }
 
   status(): WalletStatus {
+    this.#tidy();
     const s = this.#deps.state.get();
     const w = this.#deps.wallet();
     return {
@@ -215,6 +219,11 @@ export class PaymentService {
     if (blocked) throw new PaymentRefused(blocked);
   }
 
+  /** Boosts left unfinished by a failed save: finished now, if saving works again. */
+  #tidy(): void {
+    if (this.#unlocked && !this.#deps.blocked?.()) this.#budget.finishLeftOver(this.#active);
+  }
+
   /** Still allowed to send, under the grant it started with? */
   #authorised(grant: Grant): boolean {
     if (!this.#unlocked || this.#deps.blocked?.() || !this.#deps.state.get().paymentsEnabled || grant.authGen !== this.#authGen) return false;
@@ -230,7 +239,10 @@ export class PaymentService {
     if (value.format !== VALUE_FORMAT && value.recipients.some((r) => r.type === 'node')) throw new PaymentRefused('This show’s payment details need refreshing: open the show again and retry');
     const splits = computeSplits(totalSats, value.recipients);
     if (!splits.length) throw new PaymentRefused('That amount is too small to split between the recipients');
-    return splits.map(({ recipient, sats }) => ({ recipient, sats, ref: newSplitRef() }));
+    return splits.map(({ recipient, sats }) => {
+      const preimage = randomBytes(32).toString('hex');
+      return { recipient, sats, preimage, ref: createHash('sha256').update(Buffer.from(preimage, 'hex')).digest('hex') };
+    });
   }
 
   /** Step 1 of a boost: work out who gets what, and fetch the invoices. Pays nothing. */
@@ -251,6 +263,7 @@ export class PaymentService {
         const got = await requestInvoice(split.recipient.address, split.sats * 1000, message, this.#deps.getJson, this.#wallNow);
         split.invoice = { bolt11: got.invoice, paymentHash: got.decoded.paymentHash, expiresAt: got.expiresAt };
         split.ref = got.decoded.paymentHash;
+        delete split.preimage;
       } catch (e) {
         throw new PaymentRefused(`${split.recipient.name || split.recipient.address}: ${e instanceof LnurlError ? e.message : 'the Lightning address did not answer'}`);
       }
@@ -263,7 +276,7 @@ export class PaymentService {
     // One boost of an episode at a time: never a second while the first is still being sent.
     if (recent.some((r) => r.active)) throw new PaymentRefused('A boost of this episode is still being sent. Wait for it to finish.');
     const confirmId = this.#newId();
-    this.#pending.set(confirmId, { ...grant, splits, totalSats, message, senderName: text(req.senderName, 60), meta, episodeKey: key, expiresAt: this.#now() + CONFIRM_TTL_MS });
+    this.#pending.set(confirmId, { ...grant, splits, totalSats, message, meta, episodeKey: key, latestAttempt: this.#budget.latest(key), expiresAt: this.#now() + CONFIRM_TTL_MS });
     return {
       // Shown on the review, before Send: boosts of this episode in the last 24 hours.
       ...(recent.length ? { recent } : {}),
@@ -300,7 +313,11 @@ export class PaymentService {
 
   async #pay(info: WalletInfo, p: Pending): Promise<PaymentResult> {
     this.#checkLock();
+    this.#tidy();
     if (this.#budget.recent(p.episodeKey, this.#active).some((r) => r.active)) throw new PaymentRefused('A boost of this episode is still being sent. Wait for it to finish.');
+    // Reviewed before another boost of this episode began (another screen, a lost reply): the
+    // review didn't show it, so review again.
+    if (this.#budget.latest(p.episodeKey) !== p.latestAttempt) throw new PaymentRefused('This episode was boosted since that review: please review the boost again');
     let attemptId: string;
     try {
       attemptId = this.#budget.begin(p.episodeKey, `${p.meta.podcast}: ${p.meta.episode}`.slice(0, 300), p.splits.map((x) => ({
@@ -315,7 +332,6 @@ export class PaymentService {
       try { wallet = await info.open(); } catch (e) {
         throw new PaymentRefused(e instanceof WalletUnavailable ? e.message : 'The wallet could not be opened');
       }
-      const boostId = this.#newId();
       const outcomes: PaymentOutcome[] = [];
       // A save that fails leaves the split as it was written down (planned or sending): counted,
       // and shown as unresolved once this attempt is over, never forgotten.
@@ -340,7 +356,8 @@ export class PaymentService {
             await wallet.payKeysend({
               amountMsats: sats * 1000,
               pubkey: recipient.address,
-              tlvRecords: tlvRecords({ action: 'boost', meta: p.meta, recipient, sats, totalSats: p.totalSats, message: p.message, senderName: p.senderName, boostId, appVersion: this.#deps.appVersion, now: this.#wallNow() }),
+              tlvRecords: tlvRecords({ action: 'boost', meta: p.meta, recipient, sats, totalSats: p.totalSats, message: p.message }),
+              preimage: split.preimage!,
             }, allowed);
           }
           end(i, 'paid');

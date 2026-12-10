@@ -128,8 +128,9 @@ export class NwcWallet implements Wallet {
   }
 
   async payKeysend(req: KeysendRequest, opts: PayOptions): Promise<{ preimage: string }> {
-    const result = await this.request('pay_keysend', { amount: req.amountMsats, pubkey: req.pubkey, tlv_records: req.tlvRecords }, opts.stillAllowed);
-    return { preimage: paidPreimage(result, null) };
+    const result = await this.request('pay_keysend', { amount: req.amountMsats, pubkey: req.pubkey, preimage: req.preimage, tlv_records: req.tlvRecords }, opts.stillAllowed);
+    // Proof is the preimage we chose (its hash is the payment's): anything else is not proof of this payment.
+    return { preimage: paidPreimage(result, createHash('sha256').update(Buffer.from(req.preimage, 'hex')).digest('hex')) };
   }
 
   async payInvoice(invoice: string, amountMsats: number, paymentHash: string, opts: PayOptions): Promise<{ preimage: string }> {
@@ -215,6 +216,10 @@ export class NwcWallet implements Wallet {
           let answer: unknown;
           try { answer = JSON.parse(decrypt(conn, e.content)); } catch { return done(new PaymentError('The wallet sent an answer that could not be read', 'unknown')); }
           const [error, result] = readAnswer(answer, method);
+          // "Not paid" is believed only from an answer tied to this request alone: exactly one
+          // `e` tag, this request's. Anything else may be about another request: unknown.
+          const eTags = e.tags.filter((t) => t[0] === 'e');
+          if (error?.definite && !(eTags.length === 1 && eTags[0]![1] === requestId)) return done(new PaymentError('The wallet’s answer was not clearly about this payment', 'unknown'));
           done(error, result);
         }
       };
