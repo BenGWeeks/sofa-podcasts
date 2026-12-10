@@ -1,6 +1,8 @@
 # Sofa Podcasts
 
-A podcast app for the living-room TV, driven by a TV remote: arrows, OK, Back and the media
+<img src="assets/brand/logo-512.png" alt="" width="96" align="right">
+
+A [KnowAll AI](https://knowall.ai) app. A podcast app for the living-room TV, driven by a TV remote: arrows, OK, Back and the media
 keys. It runs as a small local web app that Sofa Launcher
 opens full screen, next to Netflix, YouTube and the rest.
 
@@ -12,8 +14,9 @@ It is its own app with its own design, and is not affiliated with any other podc
 
 ## What it does
 
-- **10-foot interface.** Everything works with arrows, OK and Back. A bright amber focus ring
-  shows where you are, and text is readable from the sofa (sized for 4K, nothing smaller than
+- **10-foot interface.** Everything works with arrows, OK and Back. A bright lime focus ring
+  shows where you are (the tab you are on is a raised panel with a lime bar, so it never looks
+  like the focus), each new screen puts the focus on its first useful item, and text is readable from the sofa (sized for 4K, nothing smaller than
   24 px at 1080p). No hover-only controls. The only typing is search, with an on-screen keyboard
   (a plugged-in keyboard and paste work too).
 - **Media keys.** Play/pause, next/previous and seek work through the browser's Media Session,
@@ -38,7 +41,8 @@ It is its own app with its own design, and is not affiliated with any other podc
 
 ## Quick start (a development PC)
 
-Needs Node.js 23.6 or newer (the small server is TypeScript run directly by Node).
+Needs Node.js 22.18 or newer (the small server is TypeScript that Node runs directly, with no
+flags: Node strips the types itself, by default since 22.18).
 
 ```bash
 npm install
@@ -126,9 +130,10 @@ by its small server, and Sofa opens that address.
    url = "http://127.0.0.1:5177/"
    searchUrl = "http://127.0.0.1:5177/?q="
    remoteNavigation = false
+   art = "/home/tvuser/GitHub/sofa-podcasts/assets/brand/tile.png"
    ```
    `remoteNavigation = false`: the app moves focus itself; Sofa's navigation helper isn't
-   needed. `searchUrl` lets Sofa (and a voice assistant) open a search: `/?q=<words>`.
+   needed. `art` is the tile picture (1280×800, 16:10): use the full path to your clone. `searchUrl` lets Sofa (and a voice assistant) open a search: `/?q=<words>`.
    `/?feed=<feed address>` opens a show.
 4. Restart Sofa (`sofa-launcher --restart`) and the tile appears. To update later:
    `git pull && npm ci && npm run build && systemctl --user restart sofa-podcasts`.
@@ -157,6 +162,30 @@ How it fits with Sofa, using standard web APIs only:
 | Play/pause, Stop | As labelled |
 | Next / Previous | Next/previous chapter; with no chapters, Next plays the next in Up next |
 | Fast-forward / Rewind | Forward 30 s / back 15 s |
+
+## Look and brand
+
+Sofa Podcasts is a KnowAll AI app and uses KnowAll's brand: lime `#9dfe0a` for focus and the
+main action (with ink `#0d1013` text on it), charcoal `#0f1216` and the panel greys
+`#1a2027` / `#232b34` / `#2d3641`, text `#f1f5f8` and mist `#b6c1cc`, all set in `src/app.css`.
+The font is Mulish, bundled from `@fontsource-variable/mulish` and served by the app itself:
+the TV never calls a font host.
+
+The app's own mark is a sofa sending out sound waves, in lime on charcoal:
+
+| File | What |
+|---|---|
+| `assets/brand/logo.svg` | The mark (also `public/icon.svg`, the favicon, and drawn in the header) |
+| `assets/brand/logo-512.png` | The mark, 512×512 |
+| `assets/brand/tile.png` | Sofa's launcher tile, 1280×800: the mark and "Sofa Podcasts" with a lime glow |
+| `assets/brand/build.py` | Rebuilds the PNGs and `tile.svg` (the wordmark as outlines, from the bundled Mulish) |
+| `public/brand/knowall*.png` | KnowAll AI's own logo, tinted, for the "by KnowAll AI" credit (header, Settings → About) |
+
+To rebuild after changing `logo.svg` (needs `rsvg-convert` and `uv`):
+
+```bash
+uv run --with fonttools --with brotli --with uharfbuzz python assets/brand/build.py
+```
 
 ## Payment safety
 
@@ -246,6 +275,8 @@ src/lib/nostr/     NIP-46 signer, NIP-38 status, kind 1 notes, posting rules (re
 src/lib/nav/       remote focus (spatial) and history-backed screens and dialogs
 src/lib/player/    playback, Media Session, chapters and transcript state
 src/ui/            Svelte screens, dialogs and parts
+public/            favicon and the KnowAll AI credit images
+assets/brand/      the app's logo, launcher tile and the script that renders them
 tests/             Vitest
 deploy/            systemd user unit for the TV
 ```
@@ -259,7 +290,7 @@ discovery, and remote focus.
 Not yet:
 
 - Not yet tried on the TV with a real remote, a real wallet or a real signer. The UI has been
-  type-checked and built, not driven on screen.
+  driven with arrow keys in a headless browser at 1920×1080, not yet on the TV.
 - Voice search (Sofa's voice assistant can already open `/?q=`).
 - `podcast:valueTimeSplit` (value splits that change during an episode, such as for music in
   a show), `podcast:liveItem`, `podcast:alternateEnclosure`, `podcast:remoteItem` and
@@ -276,4 +307,5 @@ Not yet:
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The KnowAll AI name and robot logo (`public/brand/knowall*.png`)
+belong to KnowAll AI and are not covered by the MIT licence.
