@@ -20,6 +20,8 @@ It is its own app with its own design, and is not affiliated with any other podc
   sofa (sized for 4K, nothing smaller than 24 px at 1080p). No hover-only controls. The only
   typing is search, with an on-screen keyboard (a plugged-in keyboard, paste and Sofa's own
   keyboard work too: typed text followed by Enter searches).
+- **Voice search.** A microphone button beside the search box, when Sofa offers it: press OK, say
+  what you want, and the first result is focused (see [Voice search](#voice-search)).
 - **Home, Search, Library**, and a gear for Settings. Home always has something to play: what
   you were listening to, new episodes and your shows, then the charts (Trending, News, Comedy,
   True crime, History, Science). Library has Up next and your shows.
@@ -97,6 +99,17 @@ This is how it will work once payments are unlocked. Until then `NWC_URL`, `NWC_
 To try the screens without real money, set `NWC_MOCK=true`: a pretend wallet answers
 "paid" to everything and moves nothing. Settings shows "Pretend wallet".
 
+### Voice search
+
+Nothing to set up: the microphone button appears when Sofa's control socket is there
+(`$XDG_RUNTIME_DIR/sofa-launcher/control.sock`) and belongs to the same user. Sofa needs to be a
+version that can listen for an app, and this app's tile there must have the id `sofa-podcasts`.
+
+This app never touches a microphone. Sofa does the listening, shows its listening bar, and sends
+back the words. The page asks its own server, and the server sends Sofa one fixed request with
+nothing from the page in it, one at a time. Back, or closing the dialog, stops Sofa listening.
+One press of OK is one request: a held OK is ignored, and nothing is tried again by itself.
+
 ### Nostr pairing (optional)
 
 1. Settings → Nostr → **Pair signer**. A `nostrconnect://` QR code appears.
@@ -156,8 +169,9 @@ How it fits with Sofa, using standard web APIs only:
 - **Media keys and now playing**: the Media Session API (play, pause, stop, seek, next,
   previous, and the episode's title, show and artwork), which the browser publishes over
   MPRIS. Sofa's "pause when going Home" uses the same.
-- **Your data**: subscriptions, progress, queue, settings, the Nostr pairing and a wallet
-  string entered on screen live in the browser profile Sofa keeps for this app.
+- **Your data**: subscriptions, progress, queue, settings and the Nostr pairing live in the
+  browser profile Sofa keeps for this app. Progress of an episode that is in none of your lists
+  is dropped after 180 days.
   OPML files to import go in `~/.config/sofa-podcasts/import/`. The server keeps one file of its
   own, `~/.config/sofa-podcasts/charts.json` (the last good charts).
 
@@ -205,6 +219,7 @@ uv run --with fonttools --with brotli --with uharfbuzz python assets/brand/build
 nothing in `.env`, in the browser's saved settings or in a link can turn it on. While it is off,
 the server has no wallet endpoint and never reads `NWC_URL`, no wallet is ever handed out, the
 payment service refuses every call, and the screens show no wallet, boost or streaming controls.
+A wallet connection saved on screen by an earlier version is deleted when the app starts.
 `tests/payments-lock.test.ts` starts the whole app with old "payments on" settings to prove it.
 
 Before it is switched on: the wallet secret must stay in the server rather than reach the page,
@@ -252,11 +267,14 @@ music player.
 
 - **Signing: NIP-46 remote signer only.** Pair by showing a `nostrconnect://` QR code
   (`startPairing`) or by pasting a `bunker://` string (`connectBunker`). The app keeps only its
-  own throwaway client key and the bunker's address. Anything that looks like a private key
+  own throwaway client key and the bunker's address; the one-time secret in the code is
+  dropped once connected. Anything that looks like a private key
   (`nsec1…`, 64-hex) is refused with a warning. It asks the signer only for
   `get_public_key`, `sign_event:1` and `sign_event:30315`.
 - **Nothing is posted until you allow it** (`NostrClient.publish` checks this every time), and
-  unpairing forgets that approval. It also checks that the signer signed as the paired account.
+  unpairing forgets that approval. It also checks that the signer signed as the paired
+  account, and signed exactly the post it was sent. Closing Share while the signer is awaited
+  posts nothing, even if it signs later. Unpairing is immediate, with or without the signer.
 - **Now listening (NIP-38)**: kind 30315 with `d` = `"music"`, an `r` tag linking to the
   episode, and a NIP-40 `expiration`. Why `music` and not `general`: NIP-38 defines `general` as
   the status a person sets by hand ("Working", "Hiking"), so writing to it would overwrite
@@ -284,13 +302,16 @@ API for the page, on 127.0.0.1 only:
   most podcast hosts don't allow a web page to fetch directly (no CORS). It refuses anything that
   is not a public address (loopback, private, link-local and the like, however it is written,
   including IPv4 hidden inside IPv6, and `.local` names), connects only to the addresses it
-  checked, checks every redirect the same way, and has size and time limits. Text is
+  checked, checks every redirect the same way, and has size and time limits. Feeds in other
+  character sets are converted to UTF-8. Text is
   passed back as text, never as HTML.
-- `/api/opml/local`: OPML files in `~/.config/sofa-podcasts/import/`.
+- `/api/opml/local`: OPML files in `~/.config/sofa-podcasts/import/`, up to 5 MB each. Links,
+  folders and anything outside it are refused.
+- `/api/dictate` (POST): asks Sofa to listen for a search ([Voice search](#voice-search)).
 
 Every API call must name this server in its Host header, come from its own origin, and carry
 an `x-sofa-podcasts` header, so other websites open in a browser can't use it. Only GET is
-accepted. Pages get a strict Content-Security-Policy.
+accepted, apart from that one POST, whose contents are ignored. Pages get a strict Content-Security-Policy.
 
 ## Project layout
 
@@ -321,7 +342,7 @@ Not yet:
 - Not yet tried on the TV with a real remote, a real wallet or a real signer. The UI has been
   driven with arrow keys in a headless browser at 1920×1080.
 - Payments ([locked off](#payments-are-locked-off)).
-- Voice search with a microphone button (Sofa's voice assistant can already open `/?q=`).
+- Voice search has been tried only with a pretend Sofa, not with a microphone.
 - `podcast:valueTimeSplit` (value splits that change during an episode, such as for music in
   a show), `podcast:liveItem`, `podcast:alternateEnclosure`, `podcast:remoteItem` and
   Podcasting 2.0 "funding" links.
