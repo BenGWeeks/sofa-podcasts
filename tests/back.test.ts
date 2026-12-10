@@ -92,6 +92,32 @@ describe('Back (Alt+Left) goes back one step, from everywhere', () => {
     expect(where()).toEqual(['home', 0]);
   });
 
+  it('fast presses: a show, Home, a show again at once, then Back goes to Home (history keeps up)', async () => {
+    /** OK on a button with no pause after it: the next press comes before the browser has caught up. */
+    const press = (el: HTMLElement) => { el.focus(); if (!keydown('Enter').defaultPrevented) el.click(); flushSync(); };
+    for (let round = 0; round < 3; round++) {
+      await openShow();
+      expect(where()).toEqual(['show', 0]);
+      press(byKey('tab-home'));
+      expect(where()).toEqual(['home', 0]);
+      app.router.push({ name: 'show', feedUrl: FEED }); // a show's card, pressed at once
+      flushSync();
+      await back();
+      await settle(150);
+      expect(where(), `round ${round}`).toEqual(['home', 0]);
+      expect(app.router.stack.length).toBe(1);
+    }
+    // And history still matches: Back from a show opened now goes Home, and then Sofa is asked.
+    await openShow();
+    await back();
+    expect(where()).toEqual(['home', 0]);
+    // The entries the tab changes left below are below the root: Back asks Sofa, and stays Home.
+    expect(document.title).not.toContain('[sofa:home]');
+    await back();
+    expect(document.title).toContain('[sofa:home]');
+    expect(where()).toEqual(['home', 0]);
+  });
+
   it('through transcript, chapters, Now playing (also on the progress bar) and the show, without skipping or pausing', async () => {
     await openShow();
     await openPlayer();
