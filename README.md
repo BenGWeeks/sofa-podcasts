@@ -110,6 +110,10 @@ back the words. The page asks its own server, and the server sends Sofa one fixe
 nothing from the page in it, one at a time. Back, or closing the dialog, stops Sofa listening.
 One press of OK is one request: a held OK is ignored, and nothing is tried again by itself.
 
+Websites open in a browser on this PC can't make that request. Other **accounts on the same PC**
+can: the server answers on loopback, which they share, and Sofa then listens as if you had
+pressed the button (its bar shows). Don't run this on a PC whose other users you don't trust.
+
 ### Nostr pairing (optional)
 
 1. Settings → Nostr → **Pair signer**. A `nostrconnect://` QR code appears.
@@ -171,7 +175,8 @@ How it fits with Sofa, using standard web APIs only:
   MPRIS. Sofa's "pause when going Home" uses the same.
 - **Your data**: subscriptions, progress, queue, settings and the Nostr pairing live in the
   browser profile Sofa keeps for this app. Progress of an episode that is in none of your lists
-  is dropped after 180 days.
+  is dropped at the first start after 180 days. The app is made for one window at a time (Sofa
+  opens one): two at once can overwrite each other's changes.
   OPML files to import go in `~/.config/sofa-podcasts/import/`. The server keeps one file of its
   own, `~/.config/sofa-podcasts/charts.json` (the last good charts).
 
@@ -273,8 +278,14 @@ music player.
   `get_public_key`, `sign_event:1` and `sign_event:30315`.
 - **Nothing is posted until you allow it** (`NostrClient.publish` checks this every time), and
   unpairing forgets that approval. It also checks that the signer signed as the paired
-  account, and signed exactly the post it was sent. Closing Share while the signer is awaited
-  posts nothing, even if it signs later. Unpairing is immediate, with or without the signer.
+  account, and signed exactly the post it was sent. Pressing Back while the signer is awaited
+  posts nothing, even if it signs later; once it is on its way to the relays, Share says so.
+  Unpairing is immediate, with or without the signer.
+- **What a post says is what you see**: the text, and under it the episode's and the show's ids
+  that go with it. Nothing that carries a paid feed's personal token is posted, and a show id
+  only if it is a proper one (a UUID).
+- **Switching Now listening off**, or unpairing, also stops a status that is still waiting to be
+  signed. Only the empty one that clears it is posted after that.
 - **Now listening (NIP-38)**: kind 30315 with `d` = `"music"`, an `r` tag linking to the
   episode, and a NIP-40 `expiration`. Why `music` and not `general`: NIP-38 defines `general` as
   the status a person sets by hand ("Working", "Hiking"), so writing to it would overwrite
@@ -347,8 +358,6 @@ Not yet:
   a show), `podcast:liveItem`, `podcast:alternateEnclosure`, `podcast:remoteItem` and
   Podcasting 2.0 "funding" links.
 - Downloads for offline listening; a sleep timer; per-show speed; skip-silence.
-- Progress for shows you aren't subscribed to is kept, but their episodes aren't, so they drop
-  out of "Continue listening" after a restart.
 - OPML export (the code exists, `toOpml`, but no button yet).
 - Nostr: showing other people's boosts and comments; zaps (NIP-57) instead of keysend.
 - A balance display for the wallet (`get_balance` is allowed but not shown).
