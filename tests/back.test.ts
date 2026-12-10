@@ -99,6 +99,8 @@ describe('Back (Alt+Left) goes back one step, from everywhere', () => {
   it('fast presses: a show, Home, a show again at once, then Back goes to Home (history keeps up)', async () => {
     /** OK on a button with no pause after it: the next press comes before the browser has caught up. */
     const press = (el: HTMLElement) => { el.focus(); if (!keydown('Enter').defaultPrevented) el.click(); flushSync(); };
+    // Counted from here, not read from the title (an earlier test's may still be showing).
+    const askedSofa = vi.spyOn(app.router, 'askSofaForHome');
     for (let round = 0; round < 3; round++) {
       await openShow();
       expect(where()).toEqual(['show', 0]);
@@ -116,10 +118,11 @@ describe('Back (Alt+Left) goes back one step, from everywhere', () => {
     await back();
     expect(where()).toEqual(['home', 0]);
     // The entries the tab changes left below are below the root: Back asks Sofa, and stays Home.
-    expect(document.title).not.toContain('[sofa:home]');
+    expect(askedSofa).not.toHaveBeenCalled();
     await back();
-    expect(document.title).toContain('[sofa:home]');
+    expect(askedSofa).toHaveBeenCalledTimes(1);
     expect(where()).toEqual(['home', 0]);
+    askedSofa.mockRestore();
   });
 
   it('through transcript, chapters, Now playing (also on the progress bar) and the show, without skipping or pausing', async () => {
