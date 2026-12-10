@@ -21,7 +21,8 @@ export interface DiscoveryConfig {
   country: string;
 }
 
-type GetJson = (url: string, headers?: Record<string, string>, timeoutMs?: number, signal?: AbortSignal) => Promise<unknown>;
+/** `maxBytes`: a longer answer is refused, unread. */
+type GetJson = (url: string, headers?: Record<string, string>, timeoutMs?: number, signal?: AbortSignal, maxBytes?: number) => Promise<unknown>;
 
 /** Each chart source gets this long; the next one is tried after it. */
 export const CHART_TIMEOUT_MS = 5_000;
@@ -41,6 +42,10 @@ const LIGHTNING_KEY = 'podcastindex:lightning';
 const BY_GUID_KEPT = 500;
 const BY_GUID_FOUND_S = 6 * 60 * 60;
 const BY_GUID_MISSING_S = 60 * 60;
+/** Podcast Index's answer about one show or episode, at most (its episode answer can carry long notes). */
+export const BY_GUID_MAX_BYTES = 256 * 1024;
+const MAX_KEPT_TEXT = 300;
+const MAX_KEPT_URL = 2048;
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 /** An episode guid asked about: any text, as feeds have them, but short and plain. */
 export const validItemGuid = (item: string): boolean => item.length > 0 && item.length <= 2048 && !/\p{Cc}/u.test(item);
@@ -226,15 +231,15 @@ export class Discovery {
    * follow-up never goes out after its source is switched off), and aborted if it is switched off
    * while under way.
    */
-  #get(source: DiscoverySource, url: string, headers?: Record<string, string>, timeoutMs?: number): Promise<unknown> {
+  #get(source: DiscoverySource, url: string, headers?: Record<string, string>, timeoutMs?: number, maxBytes?: number): Promise<unknown> {
     if (!this.#gate.allowed(source)) return Promise.reject(new SourceOff(source));
-    return this.#getJson(url, headers, timeoutMs, this.#gate.signal(source));
+    return this.#getJson(url, headers, timeoutMs, this.#gate.signal(source), maxBytes);
   }
 
   #apple(url: string, timeoutMs?: number): Promise<unknown> { return this.#get('itunes', url, undefined, timeoutMs); }
 
-  #pi(path: string, timeoutMs?: number): Promise<unknown> {
-    return this.#get('podcastindex', `${PI}${path}`, podcastIndexHeaders(this.#config.key!, this.#config.secret!, this.#now()), timeoutMs);
+  #pi(path: string, timeoutMs?: number, maxBytes?: number): Promise<unknown> {
+    return this.#get('podcastindex', `${PI}${path}`, podcastIndexHeaders(this.#config.key!, this.#config.secret!, this.#now()), timeoutMs, maxBytes);
   }
 
   /**
@@ -421,13 +426,17 @@ export class Discovery {
     const key = `${guid.toLowerCase()}\n${item}`, now = this.#now();
     const kept = this.#byGuid.get(key);
     if (kept && now - kept.at < (kept.found ? BY_GUID_FOUND_S : BY_GUID_MISSING_S)) return kept.found;
-    const feed = (await this.#pi(`/podcasts/byguid?guid=${encodeURIComponent(guid.toLowerCase())}`) as { feed?: Record<string, unknown> } | null)?.feed;
-    const show = feed && !Array.isArray(feed) ? fromPodcastIndex({ feeds: [feed] })[0] : undefined;
+    const feed = (await this.#pi(`/podcasts/byguid?guid=${encodeURIComponent(guid.toLowerCase())}`, undefined, BY_GUID_MAX_BYTES) as { feed?: Record<string, unknown> } | null)?.feed;
+    const listed = feed && !Array.isArray(feed) ? fromPodcastIndex({ feeds: [feed] })[0] : undefined;
+    // Only what Home shows is kept, each piece short: a huge answer can't fill the server's memory.
+    const show: PodcastSummary | undefined = listed && listed.feedUrl.length <= MAX_KEPT_URL && listed.image.length <= MAX_KEPT_URL
+      ? { feedUrl: listed.feedUrl, title: listed.title.slice(0, MAX_KEPT_TEXT), author: listed.author.slice(0, MAX_KEPT_TEXT), image: listed.image, source: 'podcastindex', podcastGuid: guid.toLowerCase() }
+      : undefined;
     let found: GuidEpisode | null = null;
-    if (show && typeof feed!.id === 'number') {
-      const episode = (await this.#pi(`/episodes/byguid?guid=${encodeURIComponent(item)}&feedid=${feed!.id}`) as { episode?: Record<string, unknown> } | null)?.episode;
+    if (show && typeof feed!.id === 'number' && Number.isSafeInteger(feed!.id)) {
+      const episode = (await this.#pi(`/episodes/byguid?guid=${encodeURIComponent(item)}&feedid=${feed!.id}`, undefined, BY_GUID_MAX_BYTES) as { episode?: Record<string, unknown> } | null)?.episode;
       if (episode && !Array.isArray(episode) && str(episode.guid) === item.trim()) {
-        found = { show: { ...show, podcastGuid: show.podcastGuid ?? guid.toLowerCase() }, episode: { guid: item, title: str(episode.title).slice(0, 300) || 'Untitled episode' } };
+        found = { show, episode: { guid: item, title: str(episode.title).slice(0, MAX_KEPT_TEXT) || 'Untitled episode' } };
       }
     }
     this.#byGuid.delete(key);
