@@ -23,12 +23,15 @@
     return handle.release;
   });
   const list = $derived(found.comments);
+  /** Comments to show: the full answer, or what came before the wait was over. */
+  const shown = $derived(found.status === 'ready' || found.status === 'ready-partial');
   const status = $derived.by(() => {
     switch (found.status) {
       case 'loading': return 'Looking on Nostr…';
       case 'failed': return 'Couldn’t reach Nostr just now.';
       case 'show-off': return 'Comments are off for shows added by address. Turn on in the show’s page.';
       case 'ready': return list.length ? '' : 'No comments yet';
+      case 'ready-partial': return 'Some relays didn’t answer in time: there may be more.';
       default: return '';
     }
   });
@@ -52,10 +55,10 @@
     <!-- The head is read, not pressed: it takes the focus so the remote can land on it. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="head" data-focusable data-key="comments-head" data-autofocus={focus ? '' : undefined} tabindex="0" role="group" aria-label={status ? `Comments: ${status}` : `Comments: ${list.length}`}>
-      <h3>Comments{#if found.status === 'ready' && list.length}<span class="pill count" data-key="comments-count">{list.length}{list.length >= 50 ? '+' : ''}</span>{/if}</h3>
+      <h3>Comments{#if shown && list.length}<span class="pill count" data-key="comments-count">{list.length}{list.length >= 50 ? '+' : ''}</span>{/if}</h3>
       {#if status}<p class="muted small" data-key="comments-status" data-status={found.status}>{status}</p>{/if}
     </div>
-    {#if found.status === 'ready' && list.length}
+    {#if shown && list.length}
       <ol>
         {#each list as c, i (c.id)}
           <!-- A comment is read, not pressed: it takes the focus so the remote can go through them. -->

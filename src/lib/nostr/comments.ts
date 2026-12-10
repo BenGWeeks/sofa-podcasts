@@ -89,12 +89,20 @@ export interface QueryOptions {
  * Reads events from relays. Each query owns its connections and closes them when it ends, so
  * one lookup never cuts another short. Tests use a fake; nothing in tests reaches a relay.
  */
+export interface QueryResult {
+  /** Event-shaped objects the relays sent (not yet checked). */
+  events: Event[];
+  /** At least one relay finished the question (its EOSE, or its event budget). */
+  complete: boolean;
+}
+
 export interface RelayReader {
   /**
-   * Event-shaped objects the relays sent (not yet checked). Resolves only if at least one relay
-   * finished the question (its EOSE, or its event budget); rejects otherwise, and on abort.
+   * What the relays sent. If none of them finished (CLOSED, AUTH, NOTICE, silence until the wait
+   * was over), `complete` is false: what did come may still be shown, but not as the final word.
+   * Rejects if no relay could be reached, and on abort.
    */
-  query(relays: string[], filters: Filter[], options: QueryOptions): Promise<Event[]>;
+  query(relays: string[], filters: Filter[], options: QueryOptions): Promise<QueryResult>;
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -120,8 +128,8 @@ function throwIfAborted(signal?: AbortSignal): void {
  * kept as messages arrive, whatever they hold: a relay is closed after its EOSE, after
  * MAX_EVENTS_PER_RELAY events or a few more messages of any kind, or on a binary message; all of
  * them after MAX_RECEIVED_CHARS (every message costing at least MESSAGE_COST). A message over
- * MAX_MESSAGE_CHARS is dropped unparsed. It succeeds only if some relay finished: CLOSED,
- * AUTH, NOTICE or silence until the wait is over is a failure, never "no comments".
+ * MAX_MESSAGE_CHARS is dropped unparsed. It is complete only if some relay finished: CLOSED,
+ * AUTH, NOTICE or silence until the wait is over never means "no comments".
  */
 export class SocketReader implements RelayReader {
   #WS: typeof WebSocket | undefined;
@@ -131,8 +139,8 @@ export class SocketReader implements RelayReader {
     this.#WS = WS;
   }
 
-  query(relays: string[], filters: Filter[], { maxWaitMs, signal, maxEventsPerRelay = MAX_EVENTS_PER_RELAY, maxChars = MAX_RECEIVED_CHARS }: QueryOptions): Promise<Event[]> {
-    return new Promise<Event[]>((resolve, reject) => {
+  query(relays: string[], filters: Filter[], { maxWaitMs, signal, maxEventsPerRelay = MAX_EVENTS_PER_RELAY, maxChars = MAX_RECEIVED_CHARS }: QueryOptions): Promise<QueryResult> {
+    return new Promise<QueryResult>((resolve, reject) => {
       if (signal?.aborted) { reject(abortError(signal)); return; }
       const WS = this.#WS ?? globalThis.WebSocket;
       const events: Event[] = [];
@@ -153,8 +161,8 @@ export class SocketReader implements RelayReader {
         signal?.removeEventListener('abort', onAbort);
         for (const ws of sockets) shut(ws);
         if (error) reject(error);
-        else if (!finished) reject(new Error(opened ? 'No relay finished' : 'No relay answered'));
-        else resolve(events);
+        else if (!opened) reject(new Error('No relay answered'));
+        else resolve({ events, complete: finished > 0 });
       };
       const onAbort = () => finish(abortError(signal));
       signal?.addEventListener('abort', onAbort, { once: true });
@@ -266,10 +274,11 @@ export function matchesTarget(event: Event, target: CommentTarget, nowSeconds = 
   const external = [...roots, ...parents];
   const ids = new Set(target.ids), ours = new Set(target.showIds);
   const shows = external.filter((v) => v.toLowerCase().startsWith(SHOW)).map((v) => v.toLowerCase());
-  if (shows.some((v) => !ours.has(v))) return false;
+  // With no show id (a root-only target) a show named can't be told apart: only root replies count.
+  if (ours.size && shows.some((v) => !ours.has(v))) return false;
   if (event.kind === 1111 && external.some((v) => v.startsWith(ITEM) && !ids.has(v))) return false;
   const episode = (event.kind === 1111 ? roots : parents).some((v) => ids.has(v));
-  if (episode && shows.length > 0) return true;
+  if (episode && ours.size > 0 && shows.length > 0) return true;
   return !!target.rootId && repliesTo(event, target.rootId);
 }
 
@@ -402,15 +411,23 @@ export interface FetchOptions {
 /** Let the page draw and take key presses between batches of checks. */
 const yieldToPage = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
+export interface FetchResult {
+  comments: Comment[];
+  /** Some relay finished: this is the answer. False: only what came before the wait was over. */
+  complete: boolean;
+}
+
 /**
  * The comments on a target, newest first, at most MAX_COMMENTS, with their authors' names and
- * pictures where they can be found. Rejects if no relay could be reached, or on abort.
+ * pictures where they can be found. If no relay finished, the checked comments that did come
+ * are returned as incomplete; with none, it rejects (a failure, never "no comments"). Rejects
+ * too if no relay could be reached, and on abort.
  */
-export async function fetchComments(target: CommentTarget, { relays, reader, profiles = new Map(), now = Math.floor(Date.now() / 1000), maxWaitMs = QUERY_WAIT_MS, signal }: FetchOptions): Promise<Comment[]> {
+export async function fetchComments(target: CommentTarget, { relays, reader, profiles = new Map(), now = Math.floor(Date.now() / 1000), maxWaitMs = QUERY_WAIT_MS, signal }: FetchOptions): Promise<FetchResult> {
   const filters = commentFilters(target);
-  if (!filters.length || !relays.length) return [];
+  if (!filters.length || !relays.length) return { comments: [], complete: true };
   throwIfAborted(signal);
-  const received = await reader.query(relays, filters, { maxWaitMs, signal });
+  const { events: received, complete } = await reader.query(relays, filters, { maxWaitMs, signal });
   throwIfAborted(signal);
   // Cheap checks first, on a capped set; then the newest are signature-checked a few at a time.
   // An id counts as seen only once a copy of it has passed: a bad copy first can't hide the real one.
@@ -431,8 +448,9 @@ export async function fetchComments(target: CommentTarget, { relays, reader, pro
     }
   }
   throwIfAborted(signal);
+  if (!complete && !comments.length) throw new Error('No relay finished');
   await addAuthors(comments, { relays, reader, profiles, maxWaitMs, now, signal });
-  return comments;
+  return { comments, complete };
 }
 
 /** Fill in names and pictures from kind 0 profiles, asking only for the ones not known yet. */
@@ -442,7 +460,9 @@ async function addAuthors(comments: Comment[], { relays, reader, profiles, maxWa
     throwIfAborted(signal);
     let events: Event[] = [], answered = true;
     try {
-      events = await reader.query(relays, [{ kinds: [0], authors: wanted, limit: wanted.length * 2 }], { maxWaitMs, signal, maxEventsPerRelay: wanted.length * 2, maxChars: MAX_RECEIVED_CHARS / 4 });
+      const result = await reader.query(relays, [{ kinds: [0], authors: wanted, limit: wanted.length * 2 }], { maxWaitMs, signal, maxEventsPerRelay: wanted.length * 2, maxChars: MAX_RECEIVED_CHARS / 4 });
+      events = result.events;
+      answered = result.complete;
     } catch (e) {
       if (signal?.aborted) throw e;
       answered = false; // names can wait: the comments are still worth showing
@@ -456,7 +476,7 @@ async function addAuthors(comments: Comment[], { relays, reader, profiles, maxWa
       throwIfAborted(signal);
       for (const e of candidates.slice(i, i + BATCH)) if (!newest.has(e.pubkey) && signedEvent(e)) newest.set(e.pubkey, e);
     }
-    // Not found is remembered only if the relays answered; otherwise they are asked again next time.
+    // Not found is remembered only if a relay finished; otherwise they are asked again next time.
     for (const pubkey of wanted) if (answered || newest.has(pubkey)) profiles.set(pubkey, newest.has(pubkey) ? parseProfile(newest.get(pubkey)!) : null);
   }
   for (const c of comments) {

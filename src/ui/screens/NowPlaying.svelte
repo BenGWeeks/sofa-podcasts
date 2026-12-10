@@ -99,7 +99,7 @@
         <button class="btn" data-focusable data-key="np-queue" onclick={() => router.openTab({ name: 'library' })}><Icon name="queue" />Up next ({upNext})</button>
         {#if PAYMENTS}<button class="btn" data-focusable data-key="np-boost" disabled={!value} onclick={() => router.openDialog({ kind: 'boost', episode: p.episode!, show: p.show })}><Icon name="bolt" />Boost</button>{/if}
         <button class="btn" data-focusable data-key="np-share" onclick={() => router.openDialog({ kind: 'share', episode: p.episode!, show: p.show })}><Icon name="share" />Share</button>
-        {#if said && (said.status === 'loading' || said.status === 'ready' || said.status === 'failed')}<button class="btn" data-focusable data-key="np-comments" disabled={said.status !== 'ready' || !said.comments.length} onclick={() => router.openDialog({ kind: 'episode', episode: p.episode!, show: p.show, focus: 'comments' })}><Icon name="comments" />Comments{said.status === 'ready' ? ` (${said.comments.length})` : ''}</button>{/if}
+        {#if said && (said.status === 'loading' || said.status === 'ready' || said.status === 'ready-partial' || said.status === 'failed')}<button class="btn" data-focusable data-key="np-comments" disabled={!said.comments.length} onclick={() => router.openDialog({ kind: 'episode', episode: p.episode!, show: p.show, focus: 'comments' })}><Icon name="comments" />Comments{said.comments.length ? ` (${said.comments.length})` : ''}</button>{/if}
       </div>
     </div>
   </section>

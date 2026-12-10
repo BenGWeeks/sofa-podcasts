@@ -203,6 +203,7 @@ export function parseFeed(xml: string, feedUrl: string): ParsedFeed {
   if (value) show.value = value;
   const seen = new Set<string>();
   const commentsOff = commentsDisabled(children(channel, 'podcast', 'socialInteract'));
+  if (commentsOff) show.commentsOff = true;
   const episodes = children(channel, '', 'item')
     .map((item) => parseItem(item, show, feedUrl, commentsOff))
     .filter((e): e is Episode => {

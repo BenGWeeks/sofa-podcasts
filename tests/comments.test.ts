@@ -14,7 +14,7 @@ import type { KV } from '../src/lib/kv.ts';
 import {
   MAX_COMMENTS, MAX_EVENTS_PER_RELAY, MAX_NAME, MAX_TEXT, SocketReader, abortError, commentFilters, fetchComments, isCommentOn,
   parseProfile, plainComment, plainName, rootNoteId, safePicture, statedSats, toComment,
-  type CommentTarget, type QueryOptions, type RelayReader,
+  type CommentTarget, type QueryOptions, type QueryResult, type RelayReader,
 } from '../src/lib/nostr/comments.ts';
 import type { Episode, Show } from '../src/lib/types.ts';
 
@@ -59,6 +59,8 @@ class MemoryStorage implements CommentsStorage {
 const about = [['i', ITEM], ['i', FEED]];
 const sign = (key: Uint8Array, kind: number, tags: string[][], content: string, created_at = NOW - 60): Event =>
   finalizeEvent({ kind, tags, content, created_at }, key);
+/** The comments only, from a complete answer. */
+const fetchList = async (...args: Parameters<typeof fetchComments>) => (await fetchComments(...args)).comments;
 const settle = async (times = 6) => { for (let i = 0; i < times; i++) { await new Promise((r) => setTimeout(r, 0)); await tick(); } };
 
 /** A relay that answers everything with all it has, as a careless or hostile one might. */
@@ -66,20 +68,23 @@ class FakeReader implements RelayReader {
   asked: { relays: string[]; filters: Filter[]; options: QueryOptions }[] = [];
   events: Event[];
   fail: boolean;
+  /** No relay finished: what came is all there is, for now. */
+  partial = false;
   constructor(events: Event[] = [], fail = false) { this.events = events; this.fail = fail; }
-  async query(relays: string[], filters: Filter[], options: QueryOptions): Promise<Event[]> {
+  async query(relays: string[], filters: Filter[], options: QueryOptions): Promise<QueryResult> {
     this.asked.push({ relays, filters, options });
     if (this.fail) throw new Error('No relay answered');
-    return filters.some((f) => f.kinds?.includes(0)) ? this.events.filter((e) => e.kind === 0) : this.events.filter((e) => e.kind !== 0);
+    const events = filters.some((f) => f.kinds?.includes(0)) ? this.events.filter((e) => e.kind === 0) : this.events.filter((e) => e.kind !== 0);
+    return { events, complete: !this.partial };
   }
 }
 
 /** A relay that answers only when told to; aborting rejects at once, as SocketReader does. */
 class HeldReader implements RelayReader {
-  calls: { filters: Filter[]; signal?: AbortSignal; answer: (events: Event[]) => void }[] = [];
-  query(_relays: string[], filters: Filter[], { signal }: QueryOptions): Promise<Event[]> {
+  calls: { filters: Filter[]; signal?: AbortSignal; answer: (events: Event[], complete?: boolean) => void }[] = [];
+  query(_relays: string[], filters: Filter[], { signal }: QueryOptions): Promise<QueryResult> {
     return new Promise((resolve, reject) => {
-      this.calls.push({ filters, signal, answer: resolve });
+      this.calls.push({ filters, signal, answer: (events, complete = true) => resolve({ events, complete }) });
       signal?.addEventListener('abort', () => reject(abortError(signal)), { once: true });
     });
   }
@@ -206,10 +211,24 @@ describe('building the target from an episode', () => {
     expect(commentTarget(ep('https://www.example.com/episodes/7'), SHOW)!.ids).toEqual(['podcast:item:guid:https://www.example.com/episodes/7']);
   });
 
-  it('without a show guid nothing is asked, a UUID and a socialInteract root included', () => {
+  it('without a show guid the episode id is never asked, a UUID included', () => {
     const noGuid = { ...SHOW, podcastGuid: undefined } as Show;
     expect(commentTarget(ep(GUID), noGuid)).toBeNull();
-    expect(commentTarget(ep(GUID, { nostrThread: `nostr:${nip19.noteEncode('ab'.repeat(32))}` }), noGuid)).toBeNull();
+  });
+
+  it('without a show guid, a socialInteract root is still asked about, and only it', () => {
+    const noGuid = { ...SHOW, podcastGuid: undefined } as Show;
+    const target = commentTarget(ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }), noGuid)!;
+    expect(target).toEqual({ ids: [], showIds: [], rootId: ROOT });
+    expect(commentFilters(target)).toEqual([
+      { kinds: [1], '#e': [ROOT], limit: MAX_COMMENTS },
+      { kinds: [1111], '#E': [ROOT], limit: MAX_COMMENTS },
+    ]);
+    // Replies to the root count; a note with the episode and show ids alone does not.
+    expect(isCommentOn(sign(alice, 1, [['e', ROOT, '', 'root']], 'Reply'), target, NOW)).toBe(true);
+    expect(isCommentOn(sign(alice, 1111, [['E', ROOT], ['K', '1'], ['e', ROOT], ['k', '1']], 'Reply'), target, NOW)).toBe(true);
+    expect(isCommentOn(sign(alice, 1, about, 'Not a reply'), target, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 1, [['e', ROOT, '', 'mention']], 'Mention'), target, NOW)).toBe(false);
   });
 
   it('asks nothing about a guid that may not be said in public', () => {
@@ -247,6 +266,10 @@ describe('socialInteract', () => {
     expect(all.One!.commentsOff).toBe(true);
     expect(all.Two!.commentsOff).toBeUndefined(); // the episode's own says otherwise
     expect(all.Two!.nostrThread).toBe('nostr:own');
+    // Kept on the show too: it holds for an episode the feed no longer lists.
+    const xml = (channel: string) => feed(channel, item('One'));
+    expect(parseFeed(xml('<podcast:socialInteract protocol="disabled" />'), 'https://example.com/feed.xml').show.commentsOff).toBe(true);
+    expect(parseFeed(xml(''), 'https://example.com/feed.xml').show.commentsOff).toBeUndefined();
   });
 
   it('a 500-episode feed: the show-wide setting is read once, not once an episode', () => {
@@ -340,7 +363,8 @@ describe('the relay connection (SocketReader, on a fake socket)', () => {
     a!.emit(['EVENT', 'someone-else', ev(2)]);
     a!.emit(['EOSE', a!.sub]);
     b!.emit(['EOSE', b!.sub]);
-    expect((await answer).map((e) => e.content)).toEqual(['Comment 1']);
+    expect(await answer).toMatchObject({ complete: true });
+    expect((await answer).events.map((e) => e.content)).toEqual(['Comment 1']);
     expect(a!.closed && b!.closed).toBe(true);
     expect(a!.sent.at(-1)).toEqual(['CLOSE', a!.sub]);
     expect(a!.sent.some((m) => m[0] === 'EVENT' || m[0] === 'AUTH')).toBe(false);
@@ -353,7 +377,8 @@ describe('the relay connection (SocketReader, on a fake socket)', () => {
     a!.open();
     for (let i = 0; i < 5000; i++) a!.emit(raw(a!.sub));
     expect(a!.closed).toBe(true);
-    expect(await answer).toHaveLength(MAX_EVENTS_PER_RELAY);
+    expect(await answer).toMatchObject({ complete: true });
+    expect((await answer).events).toHaveLength(MAX_EVENTS_PER_RELAY);
 
     // Over the size budget before any relay finished: all closed, and a failure, not "none".
     const big = socketReader().query(['wss://b.example', 'wss://c.example'], filters, { maxWaitMs: 1000, maxChars: 50_000 });
@@ -364,7 +389,7 @@ describe('the relay connection (SocketReader, on a fake socket)', () => {
     for (; sent < 1000 && !b!.closed; sent++) b!.emit(raw(b!.sub));
     expect(b!.closed && c!.closed).toBe(true);
     expect(sent).toBeLessThanOrEqual(Math.ceil(50_000 / raw(b!.sub).length));
-    await expect(big).rejects.toThrow('No relay finished');
+    expect((await big).complete).toBe(false);
     // One message over the limit is dropped without being parsed.
     parse.mockClear();
     const huge = socketReader().query(['wss://d.example'], filters, { maxWaitMs: 1000 });
@@ -374,7 +399,7 @@ describe('the relay connection (SocketReader, on a fake socket)', () => {
     expect(parse.mock.calls.some(([text]) => typeof text === 'string' && text.length > 64_000)).toBe(false);
     parse.mockRestore();
     d.emit(['EOSE', d.sub]);
-    expect(await huge).toEqual([]);
+    expect(await huge).toEqual({ events: [], complete: true });
   });
 
   it('binary or empty floods: closed, every message counted', async () => {
@@ -391,13 +416,13 @@ describe('the relay connection (SocketReader, on a fake socket)', () => {
     for (; junk < 100_000 && !c!.closed; junk++) c!.emit(junk % 2 ? '{not json' : JSON.stringify(['NOTICE', 'hello']));
     expect(c!.closed).toBe(true);
     expect(junk).toBeLessThanOrEqual(MAX_EVENTS_PER_RELAY + 21);
-    await expect(answer).rejects.toThrow('No relay finished');
+    expect(await answer).toEqual({ events: [], complete: false });
   });
 
   it('refusal is a failure: every relay CLOSED, or only AUTH and NOTICE until the wait is over', async () => {
     const closed = socketReader().query(['wss://a.example', 'wss://b.example'], filters, { maxWaitMs: 1000 });
     for (const s of FakeSocket.all) { s.open(); s.emit(['CLOSED', s.sub, 'auth-required: sign in']); }
-    await expect(closed).rejects.toThrow('No relay finished');
+    expect(await closed).toEqual({ events: [], complete: false });
     vi.useFakeTimers();
     try {
       const chatty = socketReader().query(['wss://c.example'], filters, { maxWaitMs: 500 });
@@ -405,9 +430,8 @@ describe('the relay connection (SocketReader, on a fake socket)', () => {
       c.open();
       c.emit(['AUTH', 'challenge']);
       c.emit(['NOTICE', 'rate limited']);
-      const result = expect(chatty).rejects.toThrow('No relay finished');
       await vi.advanceTimersByTimeAsync(501);
-      await result;
+      expect(await chatty).toEqual({ events: [], complete: false });
       expect(c.sent.map((m) => m[0])).toEqual(['REQ', 'CLOSE']); // never AUTH
     } finally {
       vi.useRealTimers();
@@ -423,7 +447,7 @@ describe('the relay connection (SocketReader, on a fake socket)', () => {
     expect(FakeSocket.all.every((s) => s.closed)).toBe(true);
   });
 
-  it('no relay answering is a failure; one that never finishes is cut off at the wait, and fails', async () => {
+  it('no relay answering is a failure; one that never finishes is cut off at the wait, incomplete', async () => {
     vi.useFakeTimers();
     try {
       const none = socketReader().query(['wss://a.example'], filters, { maxWaitMs: 500 });
@@ -433,9 +457,11 @@ describe('the relay connection (SocketReader, on a fake socket)', () => {
       const b = FakeSocket.all.at(-1)!;
       b.open();
       b.emit(['EVENT', b.sub, ev(1)]);
-      const result = expect(slow).rejects.toThrow('No relay finished');
       await vi.advanceTimersByTimeAsync(501);
-      await result;
+      // What came is kept, marked incomplete: never taken as the whole answer.
+      const result = await slow;
+      expect(result.complete).toBe(false);
+      expect(result.events.map((e) => e.content)).toEqual(['Comment 1']);
       expect(b.closed).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -451,7 +477,7 @@ describe('fetching', () => {
       sign(bob, 1, [['i', 'podcast:item:guid:another']], 'Not this one', NOW - 50),
       sign(alice, 0, [], JSON.stringify({ name: 'Alice', picture: 'https://images.example.com/alice.png' }), NOW - 1000),
     ]);
-    const list = await fetchComments(target, { relays: ['wss://relay.example.com'], reader, now: NOW });
+    const list = await fetchList(target, { relays: ['wss://relay.example.com'], reader, now: NOW });
     expect(list.map((c) => c.text)).toEqual(['Second', 'First']);
     expect(list[1]!.author).toEqual({ name: 'Alice', picture: 'https://images.example.com/alice.png' });
     expect(list[0]!.author.name).toMatch(/^npub1.{5}…/); // no profile: a short key
@@ -465,13 +491,13 @@ describe('fetching', () => {
       sign(alice, 0, [], JSON.stringify({ name: 'Real Alice' }), NOW - 1000),
       sign(alice, 0, [], JSON.stringify({ name: 'Tomorrow Alice' }), NOW + 86_400),
     ]);
-    const [c] = await fetchComments(target, { relays: ['wss://relay.example.com'], reader, now: NOW });
+    const [c] = await fetchList(target, { relays: ['wss://relay.example.com'], reader, now: NOW });
     expect(c!.author.name).toBe('Real Alice');
   });
 
   it('shows at most 50, and each event once', async () => {
     const many = Array.from({ length: 80 }, (_, i) => sign(alice, 1, about, `Comment ${i}`, NOW - i));
-    const list = await fetchComments(target, { relays: ['wss://relay.example.com'], reader: new FakeReader([...many, ...many]), now: NOW });
+    const list = await fetchList(target, { relays: ['wss://relay.example.com'], reader: new FakeReader([...many, ...many]), now: NOW });
     expect(list).toHaveLength(MAX_COMMENTS);
     expect(list[0]!.text).toBe('Comment 0');
     expect(new Set(list.map((c) => c.id)).size).toBe(MAX_COMMENTS);
@@ -479,8 +505,27 @@ describe('fetching', () => {
 
   it('a bad copy first does not hide the real one', async () => {
     const real = sign(alice, 1, about, 'The real one');
-    const list = await fetchComments(target, { relays: ['wss://relay.example.com'], reader: new FakeReader([{ ...real, content: 'Altered' }, real]), now: NOW });
+    const list = await fetchList(target, { relays: ['wss://relay.example.com'], reader: new FakeReader([{ ...real, content: 'Altered' }, real]), now: NOW });
     expect(list.map((c) => c.text)).toEqual(['The real one']);
+  });
+
+  it('a slow relay: checked comments that came are kept, as incomplete; none is a failure', async () => {
+    const reader = new FakeReader([sign(alice, 1, about, 'Came in time'), { ...sign(bob, 1, about, 'Forged'), sig: 'f'.repeat(128) }]);
+    reader.partial = true;
+    const result = await fetchComments(target, { relays: ['wss://relay.example.com'], reader, now: NOW });
+    expect(result.complete).toBe(false);
+    expect(result.comments.map((c) => c.text)).toEqual(['Came in time']);
+    // Nothing checked came: a failure, never "no comments".
+    const empty = new FakeReader([{ ...sign(bob, 1, about, 'Forged'), sig: 'f'.repeat(128) }]);
+    empty.partial = true;
+    await expect(fetchComments(target, { relays: ['wss://relay.example.com'], reader: empty, now: NOW })).rejects.toThrow('No relay finished');
+    // A profile lookup that didn't finish: names not found aren't remembered as missing.
+    const profiles = new Map();
+    const quiet = new FakeReader([sign(alice, 1, about, 'Hi')]);
+    const query = quiet.query.bind(quiet);
+    quiet.query = async (relays, filters, options) => ({ ...(await query(relays, filters, options)), complete: !filters.some((f) => f.kinds?.includes(0)) });
+    await fetchComments(target, { relays: ['wss://relay.example.com'], reader: quiet, profiles, now: NOW });
+    expect(profiles.has(getPublicKey(alice))).toBe(false);
   });
 
   it('aborted after the comments came: the profiles are never asked for', async () => {
@@ -701,6 +746,103 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     expect(tabB.open(ep(GUID, {}, paid), paid).state.status).toBe('show-off');
   });
 
+  it('a development build’s single record is removed, and changes nothing', () => {
+    storage.setItem('sofa-podcasts:comments', JSON.stringify({ show: false }));
+    const c = store(new FakeReader());
+    expect(storage.getItem('sofa-podcasts:comments')).toBeNull();
+    expect(c.enabled).toBe(true);
+  });
+
+  it('a slow relay: the comments that came are shown, and asked for again a minute later', async () => {
+    let now = NOW * 1000;
+    const reader = new FakeReader([sign(alice, 1, about, 'Came in time')]);
+    reader.partial = true;
+    const c = store(reader, () => now);
+    const s = c.open(ep(), SHOW);
+    await settle();
+    expect(s.state.status).toBe('ready-partial');
+    expect(s.state.comments.map((x) => x.text)).toEqual(['Came in time']);
+    const asked = reader.asked.length;
+    expect(c.open(ep(), SHOW).state).toBe(s.state); // kept for now
+    expect(reader.asked).toHaveLength(asked);
+    now += RETRY_AFTER_MS + 1000;
+    reader.partial = false;
+    const again = c.open(ep(), SHOW);
+    expect(again.state.status).toBe('loading');
+    await settle();
+    expect(again.state.status).toBe('ready');
+    // Nothing came in time: failed, not "no comments".
+    const none = new FakeReader([]);
+    none.partial = true;
+    const other = store(none, () => now, undefined, new MemoryStorage()).open(ep(), SHOW);
+    await settle();
+    expect(other.state.status).toBe('failed');
+  });
+
+  it('a show added by address: if turning it on can’t be saved, it stays off', async () => {
+    class FullStorage extends MemoryStorage {
+      override setItem(k: string, v: string) { if (k.startsWith(SHOW_KEY)) throw new DOMException('full', 'QuotaExceededError'); super.setItem(k, v); }
+    }
+    const reader = new FakeReader([sign(alice, 1, about, 'Hi')]);
+    const c = new Comments({ storage: new FullStorage(), relays: () => ['wss://relay.example.com'], reader });
+    const typed = { ...SHOW, key: 'https://typed.example.com/feed', feedUrl: 'https://typed.example.com/feed' } as Show;
+    expect(c.setShowAllowed(typed.key, true)).toBe(false);
+    expect(c.showAllowed(typed.key)).toBe(false);
+    expect(c.open(ep(GUID, {}, typed), typed).state.status).toBe('show-off');
+    await settle();
+    expect(reader.asked).toHaveLength(0);
+    // Saved: on.
+    const ok = new Comments({ storage: new MemoryStorage(), relays: () => ['wss://relay.example.com'], reader });
+    expect(ok.setShowAllowed(typed.key, true)).toBe(true);
+    expect(ok.showAllowed(typed.key)).toBe(true);
+    // Turning off that can't be saved still holds now (it fails closed), and says so.
+    class StuckStorage extends MemoryStorage {
+      override removeItem(_k: string) { throw new DOMException('refused', 'SecurityError'); }
+    }
+    const stuck = new Comments({ storage: new StuckStorage(), relays: () => ['wss://relay.example.com'], reader });
+    stuck.setShowAllowed(typed.key, true);
+    expect(stuck.setShowAllowed(typed.key, false)).toBe(false);
+    expect(stuck.showAllowed(typed.key)).toBe(false);
+    expect(stuck.open(ep(GUID, {}, typed), typed).state.status).toBe('show-off');
+  });
+
+  it('directory shows: past 2,000, the longest unopened is let go, as it is written', () => {
+    let now = NOW * 1000;
+    const c = new Comments({ storage, relays: () => [], reader: new FakeReader(), now: () => now });
+    for (let i = 0; i < 2000; i++) { now += 1; c.markListed(`https://shows.example.com/${i}`, 'podcastindex'); }
+    now += 1;
+    c.markListed('https://shows.example.com/0', 'podcastindex'); // opened again: now the newest
+    now += 1;
+    c.markListed('https://shows.example.com/new', 'itunes');
+    expect(Object.keys(c.listed)).toHaveLength(2000);
+    expect(c.isListed('https://shows.example.com/0')).toBe(true);
+    expect(c.isListed('https://shows.example.com/1')).toBe(false);
+    expect(c.isListed('https://shows.example.com/new')).toBe(true);
+    expect(storage.getItem(`${LISTED_KEY}https://shows.example.com/1`)).toBeNull();
+    expect([...storage.map.keys()].filter((k) => k.startsWith(LISTED_KEY))).toHaveLength(2000);
+  });
+
+  it('the show’s no holds for any copy of an episode, unless the episode names its own thread', async () => {
+    const reader = new FakeReader();
+    const c = store(reader);
+    const off = { ...SHOW, commentsOff: true } as Show;
+    expect(c.open(ep(), off).state.status).toBe('publisher-off');
+    await settle();
+    expect(reader.asked).toHaveLength(0);
+    expect(c.open(ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }), off).state.status).toBe('loading');
+  });
+
+  it('a show without a guid: replies to its socialInteract root are still found', async () => {
+    const noGuid = { ...SHOW, podcastGuid: undefined } as Show;
+    const reader = new FakeReader([sign(alice, 1, [['e', ROOT, '', 'root']], 'Reply to the show'), sign(bob, 1, about, 'Ids only')]);
+    const c = store(reader);
+    const s = c.open(ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }), noGuid);
+    await settle();
+    expect(s.state.status).toBe('ready');
+    expect(s.state.comments.map((x) => x.text)).toEqual(['Reply to the show']);
+    expect(JSON.stringify(reader.asked[0]!.filters)).not.toContain('podcast:');
+  });
+
   it('directory shows are remembered', () => {
     store(new FakeReader());
     const again = new Comments({ storage, relays: () => [], reader: new FakeReader() });
@@ -765,6 +907,36 @@ describe('on screen', () => {
     expect(document.querySelector('[data-focusable]')).toBeNull();
     expect(document.querySelector('[data-key="comments-head"]')).toBeNull();
     expect(reader.asked).toHaveLength(0);
+  });
+
+  it('a slow relay: the comments that came are listed, and it says there may be more', async () => {
+    const reader = new FakeReader([sign(alice, 1, about, 'Came in time', Math.floor(Date.now() / 1000) - 60)]);
+    reader.partial = true;
+    await render(reader);
+    expect(document.querySelectorAll('[data-focusable][data-key^="comment-"]')).toHaveLength(1);
+    expect(document.querySelector('[data-key="comments-count"]')!.textContent).toBe('1');
+    expect(statusText()).toContain('there may be more');
+  });
+
+  it('the show’s switch: a save that fails leaves it off and says so', async () => {
+    class FullStorage extends MemoryStorage {
+      override setItem(k: string, v: string) { if (k.startsWith(SHOW_KEY)) throw new DOMException('full', 'QuotaExceededError'); super.setItem(k, v); }
+    }
+    current.store = new Comments({ storage: new FullStorage(), relays: () => ['wss://relay.example.com'], reader: new FakeReader() });
+    const { app } = await import('../src/lib/app.svelte.ts');
+    const confirm = vi.spyOn(app.router, 'openDialog').mockImplementation((d) => { (d as { onConfirm?: () => void }).onConfirm?.(); });
+    const typed = { ...SHOW, key: 'https://typed.example.com/feed', feedUrl: 'https://typed.example.com/feed' } as Show;
+    const Part = (await import('../src/ui/parts/CommentsForShow.svelte')).default;
+    component = mount(Part, { target: document.body, props: { show: typed } });
+    flushSync();
+    const button = document.querySelector<HTMLButtonElement>('[data-key="show-comments"]')!;
+    button.click();
+    flushSync();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(button.textContent).toContain('Off');
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(app.toasts.at(-1)).toMatchObject({ text: 'Couldn’t save that setting', tone: 'error' });
+    confirm.mockRestore();
   });
 
   it('switched off: shows nothing and asks nothing', async () => {
@@ -838,6 +1010,33 @@ describe('on screen', () => {
     expect(reader.calls).toHaveLength(1);
     // The feed is read again, and now says no comments.
     app.library.episodes = { [SHOW.key]: [{ ...playing, commentsOff: true }] };
+    flushSync();
+    await settle(1);
+    expect(reader.calls[0]!.signal!.aborted).toBe(true);
+    expect(document.querySelector('[data-key="np-comments"]')).toBeNull();
+    expect(reader.calls).toHaveLength(1);
+    app.player.episode = null;
+    app.library.shows = {};
+    app.library.episodes = {};
+  });
+
+  it('Now Playing: a rolling feed that drops the episode and says no for the whole show stops it too', async () => {
+    const reader = new HeldReader();
+    useStore(reader);
+    const { app } = await import('../src/lib/app.svelte.ts');
+    const NowPlaying = (await import('../src/ui/screens/NowPlaying.svelte')).default;
+    const playing = ep();
+    app.library.shows = { [SHOW.key]: SHOW };
+    app.library.episodes = { [SHOW.key]: [playing] };
+    app.player.episode = playing;
+    app.player.show = SHOW;
+    component = mount(NowPlaying, { target: document.body });
+    flushSync();
+    await settle(1);
+    expect(reader.calls).toHaveLength(1);
+    // The feed is read again: the playing episode has rolled off, and the channel says no.
+    app.library.shows = { [SHOW.key]: { ...SHOW, commentsOff: true } };
+    app.library.episodes = { [SHOW.key]: [ep('ffffffff-0000-4000-8000-000000000009')] };
     flushSync();
     await settle(1);
     expect(reader.calls[0]!.signal!.aborted).toBe(true);

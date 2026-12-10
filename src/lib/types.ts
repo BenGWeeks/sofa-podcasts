@@ -14,6 +14,8 @@ export interface Show {
   /** podcast:medium (podcast, music, video, audiobook…). */
   medium?: string;
   value?: ValueBlock;
+  /** podcast:socialInteract protocol="disabled" for the whole show: no comments. */
+  commentsOff?: true;
 }
 
 export interface TranscriptLink {
