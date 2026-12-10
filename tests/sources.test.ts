@@ -20,7 +20,7 @@ const Settings = (await import('../src/ui/screens/Settings.svelte')).default;
 const summary = (n: number, value = false): PodcastSummary => ({ feedUrl: `https://example.com/${n}.xml`, title: `Show ${n}`, author: 'Host', image: '', source: value ? 'podcastindex' : 'itunes', ...(value ? { value: true as const } : {}) });
 const APPLE = [summary(1), summary(2)];
 const LIGHTNING = [summary(10, true), summary(11, true)];
-const config = (key: boolean): ServerConfig => ({ discovery: key ? 'podcastindex' : 'itunes', sources: { apple: true, lightning: true }, nostrRelays: [], envWallet: false, mockWallet: false, defaultDailyBudgetSats: 0, dictation: false, version: 't' });
+const config = (key: boolean): ServerConfig => ({ discovery: key ? 'podcastindex' : 'itunes', sources: { apple: true, lightning: true }, nostrRelays: [], dictation: false, version: 't' });
 const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); flushSync(); };
 const text = () => document.body.textContent ?? '';
 const byKey = (key: string) => document.querySelector<HTMLElement>(`[data-key="${key}"]`);

@@ -67,11 +67,12 @@ It is its own app with its own design, and is not affiliated with any other podc
   with artwork.
 - **Value for value (Lightning): locked off in this version.** The code is here, but nothing
   can pay and the screens don't show it; see [Payments are locked off](#payments-are-locked-off).
-  When unlocked: reads `podcast:value` blocks (recipients and splits). Boosts with an optional message, and streaming sats per minute, paid through Nostr Wallet
-  Connect: keysend to node recipients, or LNURL-pay for Lightning-address recipients.
-  Off by default, with a daily budget (see [Payment safety](#payment-safety)).
-- **Nostr.** A Share button (kind 1 note with the episode
-  link and time), and boost messages can also go to Nostr. Signing only through a NIP-46 remote
+  When unlocked: reads `podcast:value` blocks (recipients and splits). A boost is paid by
+  **QR code** with your phone's own wallet, by default. A wallet added from your phone with
+  Nostr Wallet Connect, kept by the server, adds keysend splits and one-press boosts, off by
+  default and with a daily budget (see [Payment safety](#payment-safety)). Streaming sats (per
+  minute of listening) are not in this version; they come later.
+- **Nostr.** A Share button (a plain kind 1 note with the time you're at), and boost messages can also go to Nostr. Signing only through a NIP-46 remote
   signer such as Amber: your key stays on your phone (see [Nostr](#nostr)).
 
 ## Quick start (a development PC)
@@ -109,25 +110,178 @@ is told only whether a key is set. Without a key, search uses Apple's iTunes Sea
 its switch is on). The charts always come from Apple's iTunes RSS feeds for `PODCAST_COUNTRY`
 (default `gb`), then Apple's newer marketing feed if that fails.
 
-### A wallet for boosts and streaming sats (not in this version)
+### Boosts and a wallet (not in this version)
 
-This is how it will work once payments are unlocked. Until then `NWC_URL`, `NWC_MOCK` and
-`DAILY_BUDGET_SATS` are ignored.
+This is how it will work once payments are unlocked.
 
-1. In a wallet that offers **Nostr Wallet Connect** (NWC), create a new connection for this app
-   **with its own spending limit** (a budget in the wallet itself is the strongest cap).
-2. Either put the `nostr+walletconnect://…` string in `.env` as `NWC_URL=…`, or choose
-   Settings → Value for value → Wallet → Connect on the TV and paste it (a keyboard plugged into
-   the TV works; the string is shown masked).
-3. Set a daily budget: `DAILY_BUDGET_SATS` in `.env` is the default; the − and + on the Settings
-   screen change it.
-4. Switch **Payments** on in Settings. It asks you to confirm. Nothing is ever paid while it is
-   off, whatever `.env` says.
-5. Streaming sats: on a show's page, choose **Streaming sats: Off** to switch it on for that show
-   (it asks first). The rate per minute is in Settings.
+**Boost by QR code (the default).** Choose Boost and an amount. The server asks the show's
+Lightning address for an invoice (LNURL-pay, LUD-06/16), and the TV shows it as a QR code. You
+scan it with your phone's wallet and approve the payment there. Nothing on the TV can spend, so
+there is no budget for this: every payment is approved on the phone.
 
-To try the screens without real money, set `NWC_MOCK=true`: a pretend wallet answers
-"paid" to everything and moves nothing. Settings shows "Pretend wallet".
+- A code pays one recipient: the Lightning address with the largest split (never an app's fee).
+  The screen says who and where, next to the amount: "Boost to Alice (alice@example.com)". A
+  show whose recipients are all keysend nodes can't be paid this way: the screen says "This
+  show needs a connected wallet" and offers Add wallet.
+- **The trust model: the feed's publisher decides who gets paid for their show, and the owner
+  confirms which feed that is.** The TV never takes recipients from another feed, pays nothing
+  when it can't tell which item is meant, and shows who will be paid before anything is. What a
+  publisher contradicts in their own feed (two items sharing an audio file, an XHTML guid beside a
+  real one) is accepted as theirs.
+- **The owner confirms which feed gets tips, and Sofa asks again whenever the feed changes.**
+  - The first tip for any show asks: Boost reads the feed and shows "Tips need this show's feed
+    confirmed. Feed: <host>, <title>" (the final host after redirects, and the channel's title,
+    both from that read), with **Use this feed for tips** and Cancel.
+  - Confirming saves that read's https address and its strict `podcast:guid` (exactly one, in the
+    podcast namespace, directly in the channel) as the show's tip feed (`tip-feed:<show>` in the
+    TV's browser storage). Only once that is saved do the usual choices follow, naming the
+    recipient; nothing is paid in that step. If it can't be saved, Boost says "Couldn't save
+    that, nothing was paid" and stops. Cancel saves nothing and pays nothing.
+  - Every later Boost must read exactly the confirmed feed: the same final address, and the same
+    guid when the confirmed one has one (one confirmed without a guid, now read with one, counts
+    as changed). Otherwise it says "This show's feed has changed to <new host>, "<title>". Use
+    the new feed for tips?", and only that explicit choice makes it the tip feed.
+  - Before every payment action (Show QR code, Pay from wallet, Send) Boost checks the saved tip
+    feed again; if another feed was confirmed meanwhile, it reads the feed afresh (asking again)
+    and pays nothing. A failed Send goes back to a fresh read too, never to the earlier choices,
+    and "This may have gone through: check your wallet before trying again" stays on screen
+    whatever that read finds. A QR code is shown only if the confirmed feed is unchanged when it
+    arrives, and a code on screen is hidden (saying why) if the confirmed feed changes.
+  - A confirmation saves only over what was saved when the owner was asked (checked in the same
+    storage transaction as the write): if another feed was confirmed meanwhile, nothing is saved
+    and the prompt is shown again as it now stands.
+  - Nothing else ever sets the tip feed: library reads, refreshes and saved episodes play no part
+    in it, and records from earlier test versions are not read (the first tip asks).
+  - The episode is looked for only inside that confirmed read: by its exact guid, then its audio
+    address; two items with that guid pay nothing.
+  - The read's size is checked before it is parsed (over the library's 5,000,000-character limit,
+    it is refused unparsed); then one strict parse serves both who the feed is and who is paid.
+- **Who to pay comes only from the feed, read again when Boost opens.** The TV fetches the feed
+  through its own route (`/api/payment-details`: https on every hop, a redirect to http refused
+  before it is followed) and reads it there and then, and both the QR code and the wallet use
+  only that: payment details saved earlier (in the library, the queue or history, by any
+  version) are never used to pay. That read has its own small reader, with none of the
+  library's leniency:
+  - The feed must be UTF-8 and say nothing else (a UTF-8 byte order mark or none; an XML
+    declaration, `<?xml` and whitespace at the very start, naming UTF-8 or no encoding; a
+    Content-Type, read structurally, with one readable `charset` of utf-8 or none, and only one
+    Content-Type field, and fewer header fields than the server collects), decoded strictly. It is then
+    parsed exactly as received as XML: any error (an unescaped `&`, an undeclared prefix, even
+    whitespace before the declaration) and nothing is paid. No HTML recovery, no repairs.
+  - Names are exact: `podcast:value` and `podcast:valueRecipient` count only in the namespace
+    `https://podcastindex.org/namespace/1.0` (whatever the prefix; case counts), and only as
+    direct children: of the channel for the show, of the item for the episode. The item's `guid`
+    and `enclosure` must be direct children in no namespace. Anything else is ignored. An item
+    with two guids or two enclosures, or more than one value block on the item or on the
+    channel (both counted before either is used), pays nothing.
+  - The episode is found by its guid first: exactly one item among all the feed's items (not
+    only the 300 the library shows) may have the opened episode's saved guid (compared trimmed,
+    otherwise exact, as the library saves it). Only then must that item's one `enclosure` `url`
+    be the opened episode's saved audio address, exactly. If not (no such item, two or more, or
+    other audio, or payment details given more than once, on the item or the channel), the TV
+    says "This episode can't be tipped from here." A saved guid as long as the library keeps
+    (1,000 characters, so possibly cut short) never picks an item.
+
+  Meanwhile it says "Checking payment details…" and offers no way to pay. If any of that fails,
+  it says "Couldn't check this episode's payment details. Try again." and offers Try again.
+- An episode with its own payment details pays only those. Any `podcast:value` block on the
+  episode counts, whatever its type or method (even with none given). If none of its blocks can
+  be paid as written (a guest's node with half a routing record, say, or no `type`), the TV says
+  "This episode's payment details can't be used" and nothing is paid, by QR or wallet: the
+  show's recipients are never paid instead. An episode with no block of its own uses the show's.
+- The Lightning address's metadata must name that address and no other: every
+  `text/identifier` (LUD-16) or `text/email` entry in it must be the address shown, exactly
+  (case aside), and there must be at least one. Metadata that names someone else, or no one, is
+  refused before an invoice is asked for.
+- The invoice is checked in full before it is shown (`server/payments/bolt11.ts`): the BOLT 11
+  checksum and the node's signature; its amount must be exactly the one asked for; its
+  description hash must be the SHA-256 of that exact metadata, so it is the invoice for this
+  address and this request; and it must not have expired (an invoice without an expiry field
+  lasts an hour, BOLT 11's default). No code is made unless this PC's clock is set automatically
+  (`timedatectl` says `NTPSynchronized=yes`; asked afresh, with a timeout, for every code):
+  otherwise the TV says "This PC's clock isn't set automatically, so a code can't be timed." An
+  invoice dated more than five seconds after the PC's clock is refused too (one of the two
+  clocks is wrong, so how long it has left can't be known). Anything that can't be decoded is refused. The amount must
+  be one the recipient takes (its `minSendable`/`maxSendable`). Every request is https, each
+  redirect included: an http hop is refused before it is made. The address's own server is
+  still trusted to issue the invoice. A message goes only
+  in the invoice's comment (LUD-12), cut to the length the recipient allows. The amount and
+  message can't be changed while the code is being made.
+- The TV says "Paid" only with proof: the recipient's verify address (LUD-21, https only)
+  returns a preimage that hashes to this invoice's payment hash (asked every few seconds, each
+  code on its own: a slow answer about a hidden code doesn't hold up the next). Otherwise it says "Paid on
+  your phone? Thanks!".
+- The code is shown for ten minutes at most (on both the PC's clocks, checked again before it is
+  first shown), never past the invoice's expiry as the server worked it out, and never longer
+  than the invoice's whole signed life (a PC clock that is behind would think it had longer). It is timed on the PC's monotonic clock from when the code
+  was asked for (so time on the way only shortens it). It is also hidden at once when the wall
+  clock and the monotonic clock disagree by more than five seconds (after a sleep, or the clock
+  being set), checked every second and when the screen comes back. **Hide code** hides it
+  (it cancels nothing: a phone that scanned it may still pay it). A code with a second or
+  less left is not shown, and the server refuses an invoice with under 30 seconds left: both say
+  "That code had too little time left. Make a new one." It is hidden at once on Back and on Home.
+  When it goes, by itself or with Hide code, the TV says only "Code hidden. If you haven't paid it, check your phone before
+  making a new code." It never says an invoice expired or can't be paid: the PC's clock may be
+  wrong, and the phone may still be able to pay it.
+
+**A wallet (optional)**, for what a QR code can't do: keysend splits and one-press boosts.
+
+1. In a wallet that offers **Nostr Wallet Connect** (NWC), make a new connection for the TV with
+   permission to pay **and set a budget for that connection in the wallet itself**. The TV's
+   limits count tips only, not network fees; the wallet's budget counts everything, and it is
+   the limit that holds whatever happens on the TV.
+2. On the TV: Settings → Value for value → **Add wallet**. It shows a QR code. Scan it with
+   your phone's camera: it opens a one-time page on this PC, over your home Wi-Fi, where you
+   paste the `nostr+walletconnect://…` string and press Add. The TV closes the page as soon as
+   the wallet is added, or when you leave the screen. If the page closes early (the TV's screen
+   stalled for a few seconds, say), or the TV hears nothing from the server for longer than it
+   keeps the page (it restarted, say), the TV hides the code and offers a new one at once. That code is
+   finished from then on (setting the clock back doesn't bring it back; only New code shows
+   one). Before saying what happened it closes that session (so nothing can be added after), then asks the
+   server: added, nothing added, or (if either can't be confirmed) "Couldn't confirm whether the
+   wallet was added." Each code is its own
+   session: a screen keeps open and closes only the one it shows.
+3. Switch **Payments from the wallet** on (it asks first), and set the **daily budget**
+   (`DAILY_BUDGET_SATS` in `.env` is the default, 1,000 sats) and the **largest payment**. Both
+   are tips, not counting network fees.
+
+**Remove wallet** in Settings deletes the connection at once, stops payments (including the
+rest of a boost being paid) and deletes its key. The key counts as deleted only when the keyring
+positively says it has none (`secret-tool` ran and found nothing); if it won't delete it just
+then, can't be asked, is missing or times out, the TV says so in Settings, remembers it and
+keeps trying, also after a restart. Also delete the connection in your wallet app to be sure.
+
+The phone's page (`WALLET_PAIRING_PORT` in `.env`, default 8766) is copied from Sofa's
+Lightning Piggy and has its rules: it listens on the PC's home-network address only and answers
+only private and link-local addresses; its one path has a 128-bit random token; it lasts five
+minutes and closes after five failed tries; it takes at most 4 KB; it has no scripts, loads
+nothing and is sent with strict headers (`default-src 'none'`, no caching, no framing, no
+referrer). It also closes a few seconds after the TV's add-wallet screen stops asking for it
+(the screen renews it every second), so a crashed or closed page doesn't leave it open.
+
+Accepted for now, as with Lightning Piggy: the page is **plain HTTP on the home network**, so
+the connection string crosses your Wi-Fi to the PC unencrypted (do it only on your own Wi-Fi),
+and the page's address, with its token, stays in the phone's browser history (it is useless
+once the page has closed or expired).
+
+**Where the connection string is kept.** Only in the server. It never reaches the page, the
+browser's storage or any log. It is saved in `~/.config/sofa-podcasts/wallet.json` (only your
+account can read it, 0600), encrypted with AES-256-GCM. The key is kept apart from it:
+
+- in the **desktop keyring** when there is one (GNOME Keyring or KWallet, through the Secret
+  Service on the session D-Bus, using `secret-tool` from `libsecret-tools`). The TV has one:
+  the `sofa-podcasts` user service reaches it over `/run/user/<uid>/bus`. The keyring item is
+  scoped to the data folder (its real path, as the lock's name is), so a second copy (a dev server with its own folder) never shares,
+  replaces or deletes this one's key.
+- otherwise in `~/.config/sofa-podcasts/wallet.key` (0600). Settings says which.
+
+What this protects against: a copy of `wallet.json` on its own (a backup, a synced or shared
+folder, a support bundle) is no use without the key; and nothing in the page, the browser
+profile or the logs can leak the string. What it doesn't: anyone or any program that can run
+as your account on the TV can ask the unlocked keyring (or read `wallet.key`) and decrypt it,
+just as the server does. The wallet's own budget for this connection is the limit that holds
+even then. With the key-file fallback, the protection is only against copies of `wallet.json`
+without `wallet.key`.
 
 ### Voice search
 
@@ -252,50 +406,146 @@ uv run --with fonttools --with brotli --with uharfbuzz python assets/brand/build
 
 ## Payments are locked off
 
-`PAYMENTS` in `shared/features.ts` is `false`, and it is a constant in the source on purpose:
-nothing in `.env`, in the browser's saved settings or in a link can turn it on. While it is off,
-the server has no wallet endpoint and never reads `NWC_URL`, no wallet is ever handed out, the
-payment service refuses every call, and the screens show no wallet, boost or streaming controls.
-A wallet connection saved on screen by an earlier version is deleted when the app starts.
-`tests/payments-lock.test.ts` starts the whole app with old "payments on" settings to prove it.
+Two constants in `shared/features.ts`, both `false`, so QR boosts can be unlocked first and the
+wallet later. They are constants in the source on purpose: nothing in `.env`, in the browser's
+saved settings or in a link can turn them on.
 
-Before it is switched on: the wallet secret must stay in the server rather than reach the page,
-and the daily budget must be kept by the server, where neither a changed clock nor a cleared
-browser profile resets it.
+- `QR_BOOSTS` off: no boost screen and no `/api/qr` routes; no Lightning address is asked for
+  anything.
+- `WALLET` off: no `/api/wallet` or `/api/boost` routes, no phone pairing page, `wallet.json`
+  and the keyring are never read, the payment service refuses every call, and no NWC client is
+  ever made. Settings shows no wallet section, and the boost screen offers no wallet.
+
+With both off the screens show no payment controls at all. Payment settings an earlier version
+kept in the browser are deleted when the app starts. `tests/payments-lock.test.ts` starts the
+whole app with old "payments on" settings to prove it, and checks the server with QR boosts
+alone (QR routes only, no wallet file, pairing or wallet route); `tests/payments-qr-only.test.ts`
+checks the page in that state.
+
+They stay off until Ben has approved a first real payment. For trying the screens there is a
+test build, `npm run build:unlocked` (into `dist-unlocked/`, with `shared/features.unlocked.ts`,
+both on); `npm start` never serves it, and its server must be made with
+`createApi({ features: { qrBoosts: true, wallet: true } })` and fakes, as the tests do.
 
 ## Payment safety
 
-How payments work once unlocked.
+How payments work once unlocked. The page only ever asks the server "boost this episode N sats"
+or "make me a QR code for N sats". It never builds or pays an invoice
+itself and never sees the wallet. Every payment from the wallet goes through one module on the
+server (`server/payments/service.ts`), and every rule is enforced there in code, not only in the
+screens:
 
-All payments are made in the page, by one module (`src/lib/payments/service.ts`), and every
-rule is enforced there in code, not only in the screens:
-
-- **Off by default.** Payments are off until switched on in Settings, after an on-screen
-  confirmation. `.env` cannot switch them on. Switching off also cancels any boost waiting for
-  confirmation.
-- **Daily budget.** Each payment's total is reserved against today's cap (the TV PC's local
-  day) **before** anything is sent, so two payments can't both slip under it. Money goes back
-  into the budget only when the wallet definitely refused; if a payment timed out (it may still
-  have gone through) it stays counted. Settings can't set a negative or absurd budget.
-- **Every boost is confirmed on screen.** Choosing an amount only *prepares* the boost: the
-  service works out the split and returns a single-use confirmation id, valid for two minutes.
-  The review screen shows exactly who gets what and the budget left; its **Back** button has
-  focus first, so OK alone never sends. Only **Send** with that id pays, once.
-- **Streaming needs an opt-in per show**, confirmed on screen, and the service also refuses to
-  pay for more minutes than have really passed since the last stream payment for that show
-  (at most 10 minutes per payment, sent every five minutes of listening).
+- **Off by default.** Payments from the wallet are off until switched on in Settings, after an
+  on-screen confirmation. `.env` cannot switch them on. Removing the wallet switches them off.
+- **Switching off, a lower limit, Remove and a new wallet stop everything under way.** Each
+  boost carries the wallet and the permission it was reviewed under. Switching off, lowering the
+  daily budget or the largest payment, removing the wallet or adding one cancels every boost
+  waiting for confirmation, and the server checks again right before each split is sent, so the
+  rest of a boost being paid stops (what was already sent stays counted; only the unsent rest
+  goes back). Adding and removing take turns,
+  and a wallet whose adding was cancelled on the TV is not saved (its new key is deleted).
+- **Daily budget, kept by the server.** At most the budget (default 1,000 sats) in any 24
+  hours, in **tips, not counting network fees** (set a budget in the wallet for those). Each
+  boost is written down whole, every split with its recipient, amount and payment hash (or its
+  own id for keysend), in `wallet.json`, synced to disk, **before** anything is sent, in one
+  step, so requests made at the same time can't together go over it. Each split is saved as
+  "sending" before it is published, and its outcome is saved as it arrives. A split counts while
+  it is being paid, however long that takes, and a paid one for 24 hours from when it was paid.
+  The file is written whole (a short write is finished, not saved half), synced and renamed.
+- **Paid, not paid, or not known.** Each split ends as one of the three. Money goes back into
+  the budget only when it was certainly not paid (the request never left the PC, or the wallet
+  answered with an error that means it didn't pay: not enough balance, over its quota, rate
+  limited, restricted, unauthorised, not implemented). Anything else once the request went out
+  (a timeout, a dropped or refusing relay, any other wallet error, an answer that isn't exactly
+  right, the server stopping) may have paid: it stays counted, is never retried, and the TV says
+  "Not sure this went through: check your wallet before trying again". It never says "Nothing
+  was sent" after a request went out. A wallet's answer counts as paid only when it is for the
+  method asked, has a result and no error, and carries a preimage (for an invoice, one that
+  hashes to its payment hash); a "not paid" code counts only in an answer that is otherwise
+  exactly right. What the TV says is always this app's own words, never a wallet's error text.
+  A cleared browser profile changes nothing: the page keeps no payment state.
+- **Not known stays counted until you say.** A split that may have gone is saved as unresolved
+  and counts against the budget, past the 24 hours, until you decide. That includes a boost cut
+  off by the server stopping (only its splits that were being sent: paid ones stay paid, unsent
+  ones go back) and one whose last save failed (a full disk, say; once the disk takes writes
+  again the boost is finished: unsent splits go back, the one being sent stays to settle). The next time Boost opens
+  they are listed first, by recipient, with the account, the episode, when it began and its
+  payment hash: **It went through**
+  (it counts for 24 hours from then), **I checked my wallet: it didn't go through** (given
+  back), or **Decide later** (where focus lands; it stays counted).
+- **One writer at a time, held by the kernel.** The server that opens the payment folder first
+  binds a Unix socket named after it (in Linux's abstract namespace) and holds it while it runs.
+  The kernel lets only one socket have that name and frees it the moment the process dies, so
+  there is no lock file to go stale and no process id to check. Another server using the same
+  folder (a dev server, say), or a second copy in the same process, shows the wallet but refuses
+  to add, remove or pay, and says why in Settings. It tries the lock again (at most every two
+  seconds, when asked) and, once the other has stopped, reads the file afresh and takes over.
+- **One boost of an episode at a time, and what came before is shown.** While a boost of an
+  episode is being sent, another of the same episode is refused. Boost shows any boost of the
+  episode in the last 24 hours (sent, not sure, not paid), on the first screen and again on the
+  review above Send, so a reply lost with the screen doesn't lead to a second tip by mistake.
+  Each review remembers the episode's boosts on record: if another began after it (another
+  screen, say), Send asks for a new review. An old boost dropped from the record doesn't count.
+- **Saved payment details are never paid.** The wallet, like the QR code, pays only from the feed
+  read again when Boost opens (above). The server also refuses a keysend block not marked as
+  read by this version. The QR choice is named from the same block the QR request sends, and a
+  code that comes back for anyone else is not shown.
+- **A file it doesn't recognise stops payments.** `wallet.json` is read strictly: anything
+  missing, extra or malformed blocks adding, removing and paying (Settings says the settings
+  could not be read) and the file is left as it was, rather than being emptied. No earlier
+  format was ever deployed, so there is nothing to migrate.
+- **The clock can't reset it.** The 24 hours are counted on the server's payment clock: while
+  the PC stays on, it runs on the time since boot, which no clock setting moves, so setting the
+  clock back or forward does nothing, even across server restarts. After the PC restarts it takes
+  the wall clock again, but never goes back before the last time it saw, so setting the clock
+  back still frees nothing. Setting the clock **forward and then restarting the PC** does count
+  as time passed: that needs the PC's administrator, and the wallet's own budget still holds.
+- **Largest payment.** No single boost is bigger than this (Settings, default 500 sats; tips,
+  not counting network fees).
+- **Every boost from the wallet is confirmed on screen.** Choosing an amount only *prepares* the
+  boost: the server works out the split, fetches and checks every Lightning-address invoice
+  (as for QR codes), and returns a single-use confirmation id, valid for two minutes. The review
+  screen shows exactly who gets what, at which node or address, and the budget left; its
+  **Back** button has focus first, so OK alone never sends. Only **Send** with that id pays,
+  once, and it pays exactly the invoices that were reviewed. If one of them is about to expire,
+  or the wallet or the switch changed, Send asks for a new review.
 - **Splits** follow the spec (fee recipients first, as a percentage; the rest by share), are
   rounded down, never exceed the amount, and recipients are checked (66-hex node keys,
-  well-formed Lightning addresses) before anything is paid.
-- **Lightning addresses**: the invoice's amount is decoded and must match exactly.
+  well-formed Lightning addresses) before anything is paid. A keysend recipient's routing record
+  (`customKey`/`customValue`, for a wallet behind a shared node) must be whole and exact: a
+  decimal key in the custom range (65536 and up, not one the payment itself uses) with a value
+  of 1 to 256 characters, untrimmed and without control characters. A recipient with half a
+  record, a bad one, or one on a Lightning address is dropped rather than paid to the node
+  alone; the review shows the account it goes to. The page sends the episode's value
+  block with each request and the server checks it again.
+- **The boostagram** (the note every keysend recipient, and any node on the way, can read) has
+  only that it is a boost, the app's name, the amounts and your message. Nothing from the feed:
+  no address, guid or id, not even the show's or episode's title. A private feed's subscriber
+  token can hide in any of those, however plain they look. The review screen still shows the
+  titles on the TV.
+- **Every split has a reference you can find in your wallet**: its payment hash. For a Lightning
+  address it is the invoice's; for keysend the TV chooses the preimage, the wallet sends it with
+  the payment, and the hash is sha256 of it (a wallet's proof is believed only if it is that
+  preimage).
+- **Lightning addresses** (wallet payments and QR codes): https only, the whole way, through
+  the server's guarded fetch; the amount must be one the recipient takes; the invoice is decoded
+  in full and must be signed, for exactly that amount, for that address's metadata (description
+  hash), and say when it expires.
 - **The wallet can do four things**: `pay_keysend`, `pay_invoice`, `get_info`, `get_balance`.
   Any other NWC method is refused before a key is touched. A request that may have reached the
-  wallet is never retried on another relay.
-- **The connection string** comes only from `.env` (`NWC_URL`, handed to this app's own page
-  by the local server and held in memory) or from the Settings screen (kept in the app's
-  browser profile). It is never logged (the server redacts wallet strings, keys and secrets in
-  every log line), never put in a URL, and shown only masked. Errors never echo it.
-- **Tests use a mock wallet only**: nothing in the test suite can reach a wallet or a relay.
+  wallet is never retried on another relay. Switching off, Remove or a new wallet reach the NWC
+  client too: it checks right before publishing on each relay it tries (after connecting, and
+  again when it moves to the next relay), so a payment stopped while it was connecting is never
+  sent. Nothing is sent on a relay before its socket opens. A relay's events are checked for
+  shape (field types and sizes) before anything in them is read; a "not paid" error counts only
+  with its code and message both text, in an answer with exactly one `e` tag, this request's;
+  anything malformed after the request went out is unknown.
+- **The connection string** is kept only by the server, encrypted (see
+  [Boosts and a wallet](#boosts-and-a-wallet-not-in-this-version)), and decrypted only to pay.
+  It is never sent to the page, logged (the server redacts wallet strings, keys and secrets in
+  every log line), or put in a URL. Errors never echo it.
+- **Tests use fakes only**: a mock wallet, a fake keyring and fake Lightning addresses. Nothing
+  in the test suite can reach a wallet, a relay or a Lightning address.
 
 ## Nostr
 
@@ -313,9 +563,8 @@ music player.
   account, and signed exactly the post it was sent. Pressing Back while the signer is awaited
   posts nothing, even if it signs later; once it is on its way to the relays, Share says so.
   Unpairing is immediate, with or without the signer.
-- **What a post says is what you see**: the text, and under it the episode's and the show's ids
-  that go with it. Nothing that carries a paid feed's personal token is posted, and a show id
-  only if it is a proper one (a UUID).
+- **What a post says is what you see**: posts are plain text, with no link and no tags, and the
+  text shown is the whole post.
 - **Switching Now listening off**, or unpairing, also stops a status that is still waiting to be
   signed. Only the empty one that clears it is posted after that.
 - **Now listening (NIP-38) is locked off** in this version (`AUTO_STATUS` in `shared/features.ts`),
@@ -332,13 +581,17 @@ music player.
   an episode starts or resumes, renewed in its last minute (never more than once every two minutes), never claims more than 30 minutes
   ahead (so a crashed player's status soon disappears), cleared with an empty status on stop,
   and after two minutes paused.
-- **Share**: a kind 1 note, "Listening to “Episode” from Show (at 12:34)", with the episode link
-  and NIP-73 `i`/`k` tags (`podcast:item:guid`, `podcast:guid`). It shows you the note first.
-- **Never a private address**: paid feeds carry a personal token in their feed and audio
-  addresses, so those are never posted as a link or an id. A web page is linked only if its
-  address is plain: https, nothing after a `?` or `#`, and no long random code in it. Otherwise
-  the show's page is linked, or nothing (`src/lib/public-links.ts`).
-- **Boosts to Nostr**: on the boost screen, "Also post on Nostr" (after posting is allowed).
+- **Share**: a kind 1 note, "Listening to a podcast episode (at 12:34)": no link, no tags. It
+  shows you the note first.
+- **No titles in posts, for now**: a paid feed's titles can carry the listener's own link, and
+  whether a show is public can't yet be told reliably, so posts name no episode or show. Titles
+  can come back for shows found through Search, the charts or the Lightning row once that is
+  recorded (feat/comments). No address of any kind is posted.
+- **Every post is shown before it is sent, exactly, and nothing else is posted.**
+- **Boosts to Nostr**: on the boost screen, "Also post on Nostr" (after posting is allowed). The
+  note holds only the amount and your message ("Boosted a podcast episode with 1,000 sats"): no
+  titles, no link, no tags. The review shows its exact text above "Send … and post"; that text is what is posted,
+  and only if all of the boost was paid (otherwise nothing is posted, and it says why).
 - Tests use a mock publisher and fake signers: they never reach a relay.
 
 ## The local server
@@ -361,25 +614,38 @@ API for the page, on 127.0.0.1 only:
   including IPv4 hidden inside IPv6, and `.local` names), connects only to the addresses it
   checked, checks every redirect the same way, and has size and time limits. Feeds in other
   character sets are converted to UTF-8. Text is
-  passed back as text, never as HTML.
+  passed back as text, never as HTML. A fetch that fails is logged by kind only (timed out,
+  certificate, name not found...), never with the address or host name, which can hold a
+  private feed's token.
+- `/api/payment-details?feed=`: the same, for reading who to pay before a boost, but https on
+  every hop (a redirect's scheme is checked before its name is even looked up) and UTF-8 only,
+  decoded strictly. Only there while QR codes or the wallet are unlocked.
 - `/api/opml/local`: OPML files in `~/.config/sofa-podcasts/import/`, up to 5 MB each. Links,
   folders and anything outside it are refused.
 - `/api/dictate` (POST): asks Sofa to listen for a search ([Voice search](#voice-search)).
+- Only when payments are unlocked: `/api/wallet` (status, `DELETE` removes it),
+  `/api/wallet/pairing` (`POST` opens the phone's page and returns its session, `DELETE
+  ?session=` closes it, `POST …/renew {session}` keeps it open while the screen is there; both
+  act on that session only), `/api/wallet/settings`,
+  `/api/boost/prepare|confirm|cancel|resolve|recent`, `/api/qr/invoice` and `/api/qr/paid` (see
+  [Payment safety](#payment-safety)).
+  Bodies are JSON, 64 KB at most.
 
 Every API call must name this server in its Host header, come from its own origin (exactly
 `http://` and that Host, when the browser names one), and carry an `x-sofa-podcasts` header, so
-other websites open in a browser can't use it. Only GET is accepted, apart from that one POST,
-whose contents are ignored, and `PATCH /api/sources` (a discovery switch: true/false values,
-nothing else is read; a change must name the page's origin). Pages get a strict Content-Security-Policy.
+other websites open in a browser can't use it. Only GET is accepted, apart from those POSTs and
+DELETEs and `PATCH /api/sources` (a discovery switch: true/false values, nothing else is read),
+which must also name the page's origin. Pages get a strict Content-Security-Policy.
 
 ## Project layout
 
 ```
 server/            local server: static files, discovery, guarded fetch, .env, redacting log
-shared/            types shared by server and page, and features.ts (the payments lock)
+server/payments/   value for value: the wallet (encrypted), phone pairing, budget, NWC, LNURL, QR
+shared/            types shared by server and page, and features.ts (the payment locks)
 src/lib/feed/      RSS + Podcasting 2.0 parsing, OPML, chapters, transcripts
 src/lib/library/   subscriptions, progress, new episodes, Up next (pure rules + store)
-src/lib/payments/  value-for-value: splits, budget, NWC wallet, LNURL, payment service
+src/lib/payments/  deletes payment settings an earlier version kept in the browser
 src/lib/nostr/     NIP-46 signer, NIP-38 status, kind 1 notes, posting rules (reusable)
 src/lib/nav/       remote focus (spatial) and history-backed screens and dialogs
 src/lib/player/    playback, Media Session, chapters and transcript state
@@ -399,7 +665,8 @@ discovery, and remote focus.
 Not yet:
 
 - Not yet tried on the TV with a real remote, a real wallet or a real signer. The UI has been
-  driven with arrow keys in a headless browser at 1920×1080.
+  driven with arrow keys in a headless browser at 1920×1080. The keyring has been seen from the
+  TV's user service, but a key has not been stored in it.
 - Payments ([locked off](#payments-are-locked-off)).
 - Voice search has been tried only with a pretend Sofa, not with a microphone.
 - `podcast:valueTimeSplit` (value splits that change during an episode, such as for music in

@@ -1,7 +1,17 @@
 /** Calls to the app's small local server (server/api.ts). */
 import { CLIENT_HEADER, type ChartId, type DictationReply, type DiscoverySource, type PodcastSummary, type ServerConfig, type SourceSwitches } from '../../shared/api.ts';
+import type { BoostRequest, PairingReply, PaymentMeta, RecentBoost, PaymentResult, PreparedPayment, QrBoostRequest, QrInvoice, WalletSettingsUpdate, WalletStatus } from '../../shared/payments.ts';
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  /** The HTTP status; 0 when the server could not be reached. */
+  readonly status: number;
+  constructor(message: string, status = 0) { super(message); this.status = status; }
+}
+
+/** The server's x-final-url header (encodeURI'd there), or '' if it is missing or bad. */
+function finalUrlOf(res: Response): string {
+  try { return decodeURI(res.headers.get('x-final-url') ?? ''); } catch { return ''; }
+}
 
 /** A switch the server couldn't save: with the switches it still keeps, when it said. */
 export class SourceNotSaved extends ApiError {
@@ -11,11 +21,13 @@ export class SourceNotSaved extends ApiError {
 
 async function get(path: string, init: RequestInit = {}): Promise<Response> {
   let res: Response;
-  try { res = await fetch(path, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), [CLIENT_HEADER]: '1' } }); } catch { throw new ApiError('The app’s server is not running'); }
+  const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined), [CLIENT_HEADER]: '1' };
+  if (init.body && !headers['content-type']) headers['content-type'] = 'application/json';
+  try { res = await fetch(path, { ...init, headers }); } catch { throw new ApiError('The app’s server is not running'); }
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try { message = ((await res.json()) as { error?: string }).error ?? message; } catch { /* not JSON */ }
-    throw new ApiError(message);
+    throw new ApiError(message, res.status);
   }
   return res;
 }
@@ -44,6 +56,36 @@ export const api = {
   fetchJson: async (url: string): Promise<unknown> => JSON.parse(await (await get(`/api/fetch?url=${encodeURIComponent(url)}`)).text()),
   opmlFiles: async (): Promise<{ folder: string; files: string[] }> => (await get('/api/opml/local')).json(),
   opmlFile: async (name: string): Promise<string> => (await get(`/api/opml/local?name=${encodeURIComponent(name)}`)).text(),
-  /** NWC_URL from .env, if set. Held in memory by payments/wallet-source.ts; never logged. */
-  envWallet: async (): Promise<string | null> => ((await (await get('/api/wallet/env')).json()) as { url: string | null }).url,
+};
+
+const call = async <T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> =>
+  (await get(path, body === undefined ? { method } : { method, body: JSON.stringify(body) })).json() as Promise<T>;
+
+/**
+ * Payments, made by the server (server/payments/routes.ts), only when they are unlocked in the
+ * build. The page only asks; it never holds the wallet's connection string or pays an invoice.
+ */
+export const payApi = {
+  wallet: () => call<WalletStatus>('GET', '/api/wallet'),
+  removeWallet: () => call<WalletStatus>('DELETE', '/api/wallet'),
+  openPairing: () => call<PairingReply>('POST', '/api/wallet/pairing'),
+  /** Close the phone's page, if `session` (the one this screen shows) is still the open one. */
+  closePairing: (session: string) => call<WalletStatus>('DELETE', `/api/wallet/pairing?session=${encodeURIComponent(session)}`),
+  /** The add-wallet screen showing `session` is still there (the page closes a few seconds after it stops asking). `pairing` false: it has gone. */
+  renewPairing: (session: string) => call<WalletStatus>('POST', '/api/wallet/pairing/renew', { session }),
+  /** The owner checked their wallet about a payment that may or may not have gone. */
+  resolvePayment: (id: string, wentThrough: boolean) => call<WalletStatus>('POST', '/api/boost/resolve', { id, wentThrough }),
+  /** Boosts of this episode under way or in the last 24 hours. */
+  recentBoosts: (meta: PaymentMeta) => call<{ attempts: RecentBoost[] }>('POST', '/api/boost/recent', { meta }),
+  settings: (update: WalletSettingsUpdate) => call<WalletStatus>('POST', '/api/wallet/settings', update),
+  prepareBoost: (req: BoostRequest) => call<PreparedPayment>('POST', '/api/boost/prepare', req),
+  confirmBoost: (confirmId: string) => call<PaymentResult>('POST', '/api/boost/confirm', { confirmId }),
+  cancelBoost: (confirmId: string) => call<{ ok: true }>('POST', '/api/boost/cancel', { confirmId }),
+  qrInvoice: (req: QrBoostRequest) => call<QrInvoice>('POST', '/api/qr/invoice', req),
+  /** The feed read again for a boost (https on every hop, never cached), and the address it was finally read from. */
+  paymentFeed: async (feedUrl: string): Promise<{ xml: string; finalUrl: string }> => {
+    const res = await get(`/api/payment-details?feed=${encodeURIComponent(feedUrl)}`);
+    return { xml: await res.text(), finalUrl: finalUrlOf(res) };
+  },
+  qrPaid: (id: string) => call<{ paid: boolean | null }>('GET', `/api/qr/paid?id=${encodeURIComponent(id)}`),
 };

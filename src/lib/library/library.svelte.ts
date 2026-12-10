@@ -24,6 +24,7 @@ interface Started {
 
 export type FeedLoader = (feedUrl: string) => Promise<ParsedFeed>;
 
+/** A feed through the server. Which feed gets tips is never decided here: only in Boost (see TipFeeds). */
 export const loadFeedViaServer: FeedLoader = async (feedUrl) => parseFeed(await api.fetchText(feedUrl), feedUrl);
 
 /** Run `fn` over `items`, `limit` at a time. */

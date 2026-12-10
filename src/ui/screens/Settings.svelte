@@ -2,8 +2,8 @@
   import { nip19 } from 'nostr-tools';
   import { tick } from 'svelte';
   import { focusEl } from '../../lib/nav/focus.ts';
-  import { AUTO_STATUS, PAYMENTS } from '../../../shared/features.ts';
-  import { api } from '../../lib/api.ts';
+  import { AUTO_STATUS, QR_BOOSTS, WALLET } from '../../../shared/features.ts';
+  import { api, payApi } from '../../lib/api.ts';
   import { app, VERSION } from '../../lib/app.svelte.ts';
   import { parseOpml } from '../../lib/feed/opml.ts';
   import { sats } from '../actions.ts';
@@ -12,7 +12,7 @@
 
   const router = app.router;
   const BUDGETS = [0, 100, 500, 1000, 2100, 5000, 10000, 21000, 50000, 100000];
-  const RATES = [1, 2, 5, 10, 21, 50, 100];
+  const MAXES = [10, 50, 100, 500, 1000, 2100, 5000, 10000];
 
   let opml = $state<{ folder: string; files: string[] } | null>(null);
   let importing = $state('');
@@ -72,57 +72,33 @@
     return list[Math.max(0, Math.min(list.length - 1, at + delta))]!;
   }
 
-  function setBudget(delta: number) {
-    app.payments.updateSettings({ dailyBudgetSats: step(BUDGETS, app.wallet.dailyBudgetSats, delta) });
-    app.refreshWallet();
-  }
+  const settings = (update: Parameters<typeof payApi.settings>[0]) => app.walletCall(() => payApi.settings(update));
+  const setBudget = (delta: number) => settings({ dailyBudgetSats: step(BUDGETS, app.wallet.dailyBudgetSats, delta) });
+  const setMax = (delta: number) => settings({ maxPaymentSats: step(MAXES, app.wallet.maxPaymentSats, delta) });
+  if (WALLET) void app.refreshWallet();
 
-  function setRate(delta: number) {
-    app.payments.updateSettings({ satsPerMinute: step(RATES, app.wallet.satsPerMinute, delta) });
-    app.refreshWallet();
-  }
-
-  function togglePayments() {
+  async function togglePayments() {
     if (app.wallet.enabled) {
-      app.payments.updateSettings({ enabled: false });
-      app.refreshWallet();
-      app.toast('Payments are off');
+      if (await settings({ enabled: false })) app.toast('Payments from the wallet are off');
       return;
     }
     router.openDialog({
       kind: 'confirm',
       title: 'Switch payments on?',
-      body: `Sofa Podcasts may then spend up to ${sats(app.wallet.dailyBudgetSats)} a day from your wallet. Every boost still asks you first, and streaming sats only go to shows you switch it on for.`,
+      body: `Sofa Podcasts may then pay up to ${sats(app.wallet.dailyBudgetSats)} in any 24 hours from your wallet, at most ${sats(app.wallet.maxPaymentSats)} at a time, in tips (network fees not counted). Every boost still asks you first. Give the connection a budget of its own in your wallet app too.`,
       confirmLabel: 'Switch payments on',
-      onConfirm: () => {
-        app.payments.updateSettings({ enabled: true });
-        app.refreshWallet();
-        app.toast('Payments are on', 'ok');
-      },
+      onConfirm: async () => { if (await settings({ enabled: true })) app.toast('Payments are on', 'ok'); },
     });
   }
 
-  function connectWallet() {
+  function removeWallet() {
     router.openDialog({
-      kind: 'keyboard', title: 'Nostr Wallet Connect', secret: true, submitLabel: 'Connect',
-      hint: 'Paste the nostr+walletconnect:// string from your wallet. Give it its own spending limit in the wallet too.',
-      onSubmit: (value) => {
-        try {
-          const label = app.walletSource.saveConnection(value);
-          router.closeDialog();
-          app.refreshWallet();
-          app.toast(`Wallet connected (${label})`, 'ok');
-        } catch (e) {
-          app.toast((e as Error).message, 'error');
-        }
+      kind: 'confirm', title: 'Remove this wallet?', body: `The TV deletes its connection to the wallet now, and payments from it stop.${QR_BOOSTS ? ' Boosts by QR code still work.' : ''} To be sure, also delete the connection in your wallet app.`, confirmLabel: 'Remove wallet', danger: true,
+      onConfirm: async () => {
+        if (!(await app.walletCall(payApi.removeWallet))) return;
+        // Removed at once; if its key could not be deleted yet, say so (the server keeps trying).
+        if (app.wallet.problem) app.toast(`Wallet removed. ${app.wallet.problem}`, 'error'); else app.toast('Wallet removed');
       },
-    });
-  }
-
-  function forgetWallet() {
-    router.openDialog({
-      kind: 'confirm', title: 'Forget this wallet?', body: 'The connection string saved on this TV is deleted. (A wallet set in .env stays.)', confirmLabel: 'Forget wallet', danger: true,
-      onConfirm: () => { app.walletSource.forgetConnection(); app.refreshWallet(); app.toast('Wallet forgotten'); },
     });
   }
 
@@ -134,7 +110,7 @@
     router.openDialog({
       kind: 'confirm',
       title: 'Allow posting to Nostr?',
-      body: `Posts on Nostr are public and permanent: they cannot really be deleted. Sofa Podcasts only posts when you choose Share${PAYMENTS ? ', add a boost to Nostr,' : ''}${AUTO_STATUS ? ' or switch on “Now listening”' : ''}, and your signer app signs each one.`,
+      body: `Posts on Nostr are public and permanent: they cannot really be deleted. Sofa Podcasts only posts when you choose Share${WALLET ? ', add a boost to Nostr,' : ''}${AUTO_STATUS ? ' or switch on “Now listening”' : ''}, and your signer app signs each one.`,
       confirmLabel: 'Allow posting',
       onConfirm: () => { app.nostr.approve(); app.nostrChanged(); app.toast('Posting allowed', 'ok'); },
     });
@@ -215,28 +191,38 @@
     {#if app.sources.known && !app.sources.apple && !app.sources.lightning}<p class="muted small note">Both off: Home shows only your own shows, and Search only opens a pasted feed address. Neither source is contacted.</p>{/if}
   </div>
 
-  {#if PAYMENTS}
+  {#if WALLET}
   <div class="group">
     <h2>Value for value <span class="pill">Lightning</span></h2>
+    {#if QR_BOOSTS}
     <div class="item">
-      <div><h3>Wallet</h3>
+      <div><h3>Boost by QR code</h3><p class="muted small">Boosts are paid with your phone’s wallet: scan the code on the TV and approve it there. Nothing on the TV can spend.</p></div>
+    </div>
+    {/if}
+    <div class="item">
+      <div><h3>Wallet <span class="muted">(optional)</span></h3>
         <p class="muted small">
-          {#if app.wallet.mock}Pretend wallet (NWC_MOCK): nothing real is paid.
-          {:else if app.wallet.configured}Connected via {app.wallet.source === 'env' ? '.env' : 'this screen'}: {app.wallet.walletLabel}
-          {:else}Not connected. Use Nostr Wallet Connect from a wallet you trust, with its own limit.{/if}
+          {#if app.wallet.problem}{app.wallet.problem}
+          {:else if app.wallet.configured}Added: {app.wallet.walletLabel}. Its key is kept {app.wallet.keptIn === 'keyring' ? 'in the desktop keyring' : 'in a file only this account can read'}.
+          {:else}For shows that need a wallet (keysend), and boosts with one press. Added from your phone with Nostr Wallet Connect.{/if}
         </p>
       </div>
+      <!-- Add and Remove share a key, so the focus stays put when one becomes the other. -->
       <div class="row">
-        <button class="btn" data-focusable data-key="w-connect" onclick={connectWallet}>{app.wallet.source === 'settings' ? 'Replace' : 'Connect'}</button>
-        {#if app.wallet.source === 'settings'}<button class="btn danger" data-focusable data-key="w-forget" onclick={forgetWallet}>Forget</button>{/if}
+        {#if app.wallet.configured}
+          <button class="btn danger" data-focusable data-key="w-wallet" onclick={removeWallet}>Remove wallet</button>
+        {:else}
+          <button class="btn" data-focusable data-key="w-wallet" onclick={() => router.openDialog({ kind: 'add-wallet' })}>Add wallet</button>
+        {/if}
       </div>
     </div>
+    {#if app.wallet.configured}
     <div class="item">
-      <div><h3>Payments</h3><p class="muted small">Off until you switch them on. Boosts always ask first.</p></div>
-      <button class="btn" class:on={app.wallet.enabled} data-focusable data-key="w-enabled" disabled={!app.wallet.configured} onclick={togglePayments}>{app.wallet.enabled ? 'On' : 'Off'}</button>
+      <div><h3>Payments from the wallet</h3><p class="muted small">Off until you switch them on. Boosts always ask first.</p></div>
+      <button class="btn" class:on={app.wallet.enabled} data-focusable data-key="w-enabled" onclick={togglePayments}>{app.wallet.enabled ? 'On' : 'Off'}</button>
     </div>
     <div class="item">
-      <div><h3>Daily budget</h3><p class="muted small">Spent today: {sats(app.wallet.spentTodaySats)}. Nothing is paid beyond this in a day.</p></div>
+      <div><h3>Daily budget</h3><p class="muted small">Tips, not counting network fees. Paid in the last 24 hours: {sats(app.wallet.spentSats)}. Nothing more is paid until it falls below this.</p></div>
       <div class="row stepper">
         <button class="btn" data-focusable data-key="b-down" onclick={() => setBudget(-1)} aria-label="Lower">−</button>
         <span class="value">{sats(app.wallet.dailyBudgetSats)}</span>
@@ -244,13 +230,14 @@
       </div>
     </div>
     <div class="item">
-      <div><h3>Streaming rate</h3><p class="muted small">For shows you switch streaming on for (on the show's page).</p></div>
+      <div><h3>Largest payment</h3><p class="muted small">Tips, not counting network fees. No single boost is bigger than this.</p></div>
       <div class="row stepper">
-        <button class="btn" data-focusable data-key="r-down" onclick={() => setRate(-1)} aria-label="Lower">−</button>
-        <span class="value">{sats(app.wallet.satsPerMinute)}/min</span>
-        <button class="btn" data-focusable data-key="r-up" onclick={() => setRate(1)} aria-label="Raise">+</button>
+        <button class="btn" data-focusable data-key="m-down" onclick={() => setMax(-1)} aria-label="Lower">−</button>
+        <span class="value">{sats(app.wallet.maxPaymentSats)}</span>
+        <button class="btn" data-focusable data-key="m-up" onclick={() => setMax(1)} aria-label="Raise">+</button>
       </div>
     </div>
+    {/if}
   </div>
   {/if}
 

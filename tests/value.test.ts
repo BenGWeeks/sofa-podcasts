@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanValueBlock, computeSplits, suggestedSatsPerMinute, type ValueRecipient } from '../src/lib/value.ts';
+import { cleanValueBlock, computeSplits, type ValueRecipient } from '../src/lib/value.ts';
 
 const node = (n: string) => `02${n.repeat(64).slice(0, 64)}`;
 const r = (name: string, split: number, fee = false, type: 'node' | 'lnaddress' = 'node', address = node('a')): ValueRecipient => ({ name, type, address, split, fee });
@@ -48,7 +48,6 @@ describe('cleanValueBlock', () => {
     });
     expect(block?.recipients.map((x) => x.name)).toEqual(['Good', 'Address']);
     expect(block?.recipients[1]!.address).toBe('host@example.com');
-    expect(suggestedSatsPerMinute(block!)).toBe(5);
   });
 
   it('refuses non-lightning blocks and empty ones', () => {
@@ -57,12 +56,22 @@ describe('cleanValueBlock', () => {
     expect(cleanValueBlock(null)).toBeNull();
   });
 
-  it('keeps customKey/customValue only when well formed', () => {
-    const block = cleanValueBlock({ type: 'lightning', recipients: [
-      { name: 'A', type: 'node', address: node('a'), split: 1, customKey: '696969', customValue: 'abc' },
-      { name: 'B', type: 'node', address: node('b'), split: 1, customKey: 'nope', customValue: 'abc' },
-    ] });
-    expect(block?.recipients[0]!.customKey).toBe('696969');
-    expect(block?.recipients[1]!.customKey).toBeUndefined();
+  it('keeps an exact routing record; a recipient whose record is incomplete, unsupported or inexact is not paid at all', () => {
+    const r = (extra: Record<string, unknown>, type = 'node', address = node('a')) => ({ name: 'R', type, address, split: 1, ...extra });
+    const ok = cleanValueBlock({ type: 'lightning', recipients: [r({ customKey: '696969', customValue: 'abc' }), r({})] });
+    expect(ok?.recipients.map((x) => [x.customKey, x.customValue])).toEqual([['696969', 'abc'], [undefined, undefined]]);
+    for (const bad of [
+      { customKey: '696969' }, { customValue: 'abc' }, // incomplete
+      { customKey: '696969', customValue: '' }, { customKey: '', customValue: 'abc' },
+      { customKey: 'nope', customValue: 'abc' }, { customKey: '0696969', customValue: 'abc' }, { customKey: ' 696969', customValue: 'abc' }, { customKey: '696969.0', customValue: 'abc' }, // inexact key
+      { customKey: '696969', customValue: ' abc' }, { customKey: '696969', customValue: 'a\nb' }, { customKey: '696969', customValue: 'x'.repeat(257) }, // inexact value
+      { customKey: '1000', customValue: 'abc' }, { customKey: '7629169', customValue: 'abc' }, { customKey: '99999999999999999', customValue: 'abc' }, // unsupported type
+      { customKey: 696969, customValue: 'abc' },
+    ]) expect(cleanValueBlock({ type: 'lightning', recipients: [r(bad)] }), JSON.stringify(bad)).toBeNull();
+    // A Lightning address can't carry one.
+    expect(cleanValueBlock({ type: 'lightning', recipients: [r({ customKey: '696969', customValue: 'abc' }, 'lnaddress', 'a@b.example')] })).toBeNull();
+    // The others are still paid, and the bad one is left out (its share is not sent untagged).
+    const mixed = cleanValueBlock({ type: 'lightning', recipients: [r({ customKey: '696969' }), r({}, 'node', node('b'))] });
+    expect(mixed?.recipients.map((x) => x.address)).toEqual([node('b')]);
   });
 });

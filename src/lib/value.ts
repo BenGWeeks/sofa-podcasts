@@ -21,9 +21,24 @@ export interface ValueRecipient {
   customValue?: string;
 }
 
+/**
+ * The version of how value blocks are read from a feed. Saved with each block (the library keeps
+ * episodes, the queue and history in the browser), so a block read by an older version, which
+ * could drop a keysend recipient's routing record, is known and read again before paying.
+ */
+export const VALUE_FORMAT = 2;
+
 export interface ValueBlock {
   type: 'lightning';
   method: string;
+  /** VALUE_FORMAT when read by this version; missing on blocks saved by an older one. */
+  format?: number;
+  /**
+   * An episode's own block that has no recipient that can be paid (a node with half a routing
+   * record, say). Kept, with no recipients, so it is never mistaken for "no episode block" and
+   * the show's recipients are never paid instead: nothing is paid for that episode.
+   */
+  unusable?: true;
   /** Suggested amount per minute, in BTC (as the spec has it). */
   suggested?: number;
   recipients: ValueRecipient[];
@@ -37,7 +52,25 @@ export interface SplitPayment {
 export const MAX_RECIPIENTS = 25;
 const NODE_PUBKEY = /^0[23][0-9a-f]{64}$/;
 const LN_ADDRESS = /^[a-z0-9._+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/;
-const CUSTOM_KEY = /^\d{1,20}$/;
+/** A custom keysend record type, written exactly: a whole number with no sign, spaces or leading zeros. */
+const CUSTOM_KEY = /^[1-9]\d{0,15}$/;
+/** Record types this app writes itself, or that mean something else: never a routing record. */
+const RESERVED_KEYS = new Set([7629169, 5482373484]);
+
+/**
+ * A shared node's routing record (customKey/customValue): routes the payment to one account on
+ * that node. Exact or nothing: 'none' when there is none, null when there is one but it is
+ * incomplete, unsupported or not written exactly (then the recipient is not paid at all, rather
+ * than paid untagged into whichever account the node chooses).
+ */
+function customRecord(r: Record<string, unknown>): { customKey: string; customValue: string } | 'none' | null {
+  const key = r.customKey, value = r.customValue;
+  if ((key === undefined || key === null) && (value === undefined || value === null)) return 'none';
+  if (typeof key !== 'string' || typeof value !== 'string') return null;
+  if (!CUSTOM_KEY.test(key) || Number(key) < 65536 || !Number.isSafeInteger(Number(key)) || RESERVED_KEYS.has(Number(key))) return null;
+  if (!value || value.length > 256 || value !== value.trim() || /\p{Cc}/u.test(value)) return null;
+  return { customKey: key, customValue: value };
+}
 
 export function isNodePubkey(value: string): boolean {
   return NODE_PUBKEY.test(value);
@@ -53,7 +86,8 @@ function cleanName(value: unknown): string {
 
 /**
  * Check and normalise one recipient. Returns null for anything that cannot be paid: an
- * unknown type, a malformed address, a split that is not a positive number.
+ * unknown type, a malformed address, a split that is not a positive number, or a routing record
+ * that is incomplete, unsupported (on a Lightning address) or not exact.
  */
 export function cleanRecipient(input: unknown): ValueRecipient | null {
   if (!input || typeof input !== 'object') return null;
@@ -65,9 +99,12 @@ export function cleanRecipient(input: unknown): ValueRecipient | null {
   const split = typeof r.split === 'number' ? r.split : Number(r.split);
   if (!Number.isFinite(split) || split <= 0 || split > 1_000_000) return null;
   const out: ValueRecipient = { name: cleanName(r.name) || 'Recipient', type, address, split, fee: r.fee === true || r.fee === 'true' };
-  if (type === 'node' && typeof r.customKey === 'string' && CUSTOM_KEY.test(r.customKey) && typeof r.customValue === 'string' && r.customValue.length <= 256) {
-    out.customKey = r.customKey;
-    out.customValue = r.customValue;
+  const record = customRecord(r);
+  if (record === null) return null;
+  if (record !== 'none') {
+    if (type !== 'node') return null; // a Lightning address can't carry one
+    out.customKey = record.customKey;
+    out.customValue = record.customValue;
   }
   return out;
 }
@@ -82,6 +119,7 @@ export function cleanValueBlock(input: unknown): ValueBlock | null {
   if (!recipients.length) return null;
   const suggested = Number(v.suggested);
   const block: ValueBlock = { type: 'lightning', method: cleanName(v.method).toLowerCase() || 'keysend', recipients };
+  if (v.format === VALUE_FORMAT) block.format = VALUE_FORMAT;
   if (Number.isFinite(suggested) && suggested > 0 && suggested < 1) block.suggested = suggested;
   return block;
 }
@@ -112,13 +150,38 @@ export function computeSplits(totalSats: number, recipients: ValueRecipient[]): 
 }
 
 /** The block that applies to an episode: its own if it has one, else the show's. */
+export const UNUSABLE_MESSAGE = 'This episode’s payment details can’t be used';
+
+/** An episode's own block that says who to pay, but none of whom can be paid. */
+export function unusableValue(method: string): ValueBlock {
+  return { type: 'lightning', method, recipients: [], unusable: true, format: VALUE_FORMAT };
+}
+
+/** Is this (from the page, or a feed) an episode block that can't be used? Then nothing is paid. */
+export function isUnusable(input: unknown): boolean {
+  return !!input && typeof input === 'object' && (input as { unusable?: unknown }).unusable === true;
+}
+
+/** Read by an older version, with a keysend recipient: read the feed again before paying from a wallet. */
+export function needsFreshParse(value: ValueBlock | undefined): boolean {
+  return !!value && value.format !== VALUE_FORMAT && value.recipients.some((r) => r.type === 'node');
+}
+
+/**
+ * The episode's own block if it has one (even an unusable one: then nothing is paid), else the
+ * show's.
+ */
 export function effectiveValue(show: ValueBlock | undefined, episode: ValueBlock | undefined): ValueBlock | undefined {
   return episode ?? show;
 }
 
-/** Suggested sats per minute, from the spec's BTC figure (0.00000005 BTC = 5 sats). */
-export function suggestedSatsPerMinute(block: ValueBlock | undefined): number | null {
-  if (!block?.suggested) return null;
-  const sats = Math.round(block.suggested * 100_000_000);
-  return sats >= 1 ? sats : null;
+/**
+ * Who a boost paid by QR code goes to: a code pays one recipient, so the Lightning address with
+ * the largest split (not a fee, which is an app's cut). null: none of them has a Lightning
+ * address, so only a connected wallet (keysend) can pay this show.
+ */
+export function qrRecipient(block: ValueBlock | undefined): ValueRecipient | null {
+  let best: ValueRecipient | null = null;
+  for (const r of block?.recipients ?? []) if (r.type === 'lnaddress' && !r.fee && (!best || r.split > best.split)) best = r;
+  return best;
 }

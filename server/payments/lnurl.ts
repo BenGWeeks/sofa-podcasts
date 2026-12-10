@@ -1,0 +1,89 @@
+/**
+ * Lightning address (LUD-16) → LNURL-pay (LUD-06) → invoice. Every address must be https, the
+ * amount must be one the recipient takes, the comment (LUD-12) is cut to what it allows.
+ * The metadata must name this Lightning address and no other (`text/identifier`, LUD-16, or
+ * `text/email`, compared exactly, case aside): it is what the invoice is bound to. The invoice is
+ * decoded in full: its amount must be exactly what was asked, its description hash must be the
+ * SHA-256 of that exact metadata (so it is the invoice for this address and request), and it must
+ * not have expired (no expiry field means BOLT 11's default, an hour). A verify address (LUD-21)
+ * is kept if it is https. The address's server is still trusted to issue the invoice.
+ */
+import { createHash } from 'node:crypto';
+import { decodeInvoice, InvoiceError, type DecodedInvoice } from './bolt11.ts';
+import { isLightningAddress } from '../../src/lib/value.ts';
+
+export type JsonFetch = (url: string) => Promise<unknown>;
+
+export class LnurlError extends Error {}
+
+/** An invoice is not used with less than this left. */
+export const MIN_INVOICE_LIFE_MS = 30_000;
+/** How far ahead of this PC's clock an invoice's timestamp may be. */
+export const MAX_FUTURE_MS = 5_000;
+/** BOLT 11: an invoice with no `x` field expires an hour after its timestamp. */
+export const DEFAULT_EXPIRY_SECONDS = 3600;
+
+/**
+ * Who the metadata says it pays: every `text/identifier` and `text/email` entry. Throws unless
+ * there is at least one and every one is `address` (case aside), so the invoice can't be one for
+ * another address on the same server.
+ */
+export function checkMetadataIdentity(metadata: string, address: string): void {
+  let entries: unknown;
+  try { entries = JSON.parse(metadata); } catch { throw new LnurlError('The Lightning address sent metadata that could not be read'); }
+  if (!Array.isArray(entries) || !entries.every((e) => Array.isArray(e) && typeof e[0] === 'string')) throw new LnurlError('The Lightning address sent metadata that could not be read');
+  const named = (entries as unknown[][]).filter((e) => e[0] === 'text/identifier' || e[0] === 'text/email');
+  if (!named.length) throw new LnurlError('The Lightning address does not say who it is for');
+  const want = address.toLowerCase();
+  if (!named.every((e) => typeof e[1] === 'string' && e[1].toLowerCase() === want)) throw new LnurlError('The Lightning address says it is for someone else');
+}
+
+export interface LnurlInvoice {
+  invoice: string;
+  decoded: DecodedInvoice;
+  /** When it expires (ms, wall clock). */
+  expiresAt: number;
+  /** LUD-21: asks the recipient whether it has been paid. */
+  verify?: string;
+}
+
+const https = (value: unknown, what: string): URL => {
+  let url: URL;
+  try { url = new URL(String(value)); } catch { throw new LnurlError(`The Lightning address gave a bad ${what}`); }
+  if (url.protocol !== 'https:') throw new LnurlError(`The Lightning address ${what} is not https`);
+  return url;
+};
+
+export async function requestInvoice(address: string, amountMsats: number, comment: string | undefined, getJson: JsonFetch, now: () => number = Date.now): Promise<LnurlInvoice> {
+  if (!isLightningAddress(address)) throw new LnurlError('Not a Lightning address');
+  const [user, domain] = address.split('@') as [string, string];
+  const params = await getJson(`https://${domain}/.well-known/lnurlp/${encodeURIComponent(user)}`) as Record<string, unknown>;
+  if (!params || typeof params !== 'object' || params.status === 'ERROR') throw new LnurlError('The Lightning address did not answer');
+  if (params.tag !== 'payRequest' || typeof params.callback !== 'string' || typeof params.metadata !== 'string') throw new LnurlError('The Lightning address is not a pay request');
+  const callback = https(params.callback, 'callback');
+  const min = Number(params.minSendable), max = Number(params.maxSendable);
+  if (!(min > 0 && max >= min)) throw new LnurlError('The Lightning address gave no amounts it accepts');
+  if (!(amountMsats >= min && amountMsats <= max)) {
+    throw new LnurlError(`This recipient takes ${Math.ceil(min / 1000).toLocaleString('en')} to ${Math.floor(max / 1000).toLocaleString('en')} sats`);
+  }
+  checkMetadataIdentity(params.metadata, address);
+  callback.searchParams.set('amount', String(amountMsats));
+  const allowed = Math.max(0, Math.floor(Number(params.commentAllowed) || 0));
+  if (comment && allowed > 0) callback.searchParams.set('comment', comment.slice(0, allowed));
+  const answer = await getJson(callback.href) as Record<string, unknown>;
+  if (!answer || typeof answer !== 'object' || answer.status === 'ERROR' || typeof answer.pr !== 'string') throw new LnurlError('The Lightning address gave no invoice');
+  let decoded: DecodedInvoice;
+  try { decoded = decodeInvoice(answer.pr); } catch (e) { throw new LnurlError(e instanceof InvoiceError ? e.message : 'The invoice could not be read'); }
+  if (decoded.amountMsats !== amountMsats) throw new LnurlError('The invoice amount does not match');
+  const metadataHash = createHash('sha256').update(params.metadata, 'utf8').digest('hex');
+  if (decoded.descriptionHash !== metadataHash) throw new LnurlError('The invoice is not for this Lightning address (its description hash does not match)');
+  // Dated more than a few seconds ahead of this PC's clock: one of the two clocks is wrong, so how
+  // long it has left can't be worked out. Not used.
+  if (decoded.timestamp * 1000 > now() + MAX_FUTURE_MS) throw new LnurlError('The recipient’s invoice is dated in the future: check this PC’s clock');
+  const expiresAt = (decoded.timestamp + (decoded.expirySeconds ?? DEFAULT_EXPIRY_SECONDS)) * 1000;
+  if (expiresAt - now() < MIN_INVOICE_LIFE_MS) throw new LnurlError('That code had too little time left. Make a new one.');
+  const result: LnurlInvoice = { invoice: answer.pr, decoded, expiresAt };
+  // Only an https verify address is asked; any other is ignored (the TV then can't say it was paid).
+  if (typeof answer.verify === 'string') { try { result.verify = https(answer.verify, 'verify address').href; } catch { /* not asked */ } }
+  return result;
+}

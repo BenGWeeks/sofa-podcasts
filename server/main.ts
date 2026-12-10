@@ -30,7 +30,7 @@ const CSP = [
  * The service: the API and the built page, listening on 127.0.0.1. It contacts nothing by itself:
  * directories only when the page asks for a source that is switched on.
  */
-export function serve(env: Env, version: string, distDir = join(projectDir, 'dist')): Promise<Server> {
+export function serve(env: Env, version: string, distDir = join(projectDir, 'dist'), signals = false): Promise<Server> {
   const hosts = [`127.0.0.1:${env.port}`, `localhost:${env.port}`];
   const api = createApi({ env, version, allowedHosts: () => hosts });
   const server = createServer(async (req, res) => {
@@ -61,6 +61,9 @@ export function serve(env: Env, version: string, distDir = join(projectDir, 'dis
     }
   });
 
+  // Stopped (systemd, Ctrl+C): the payment side is closed first (only when it was started as the service).
+  if (signals) for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => { api.close(); server.close(); process.exit(0); });
+
   return new Promise((listening) => {
     server.listen(env.port, HOST, () => {
       log.info(`Sofa Podcasts ${version} on http://${HOST}:${env.port} (discovery: ${env.podcastIndexKey ? 'Podcast Index' : 'iTunes'})`);
@@ -75,5 +78,5 @@ const started = (): boolean => {
 };
 if (started()) {
   const version = (JSON.parse(readFileSync(join(projectDir, 'package.json'), 'utf8')) as { version: string }).version;
-  void serve(loadEnv(projectDir), version);
+  void serve(loadEnv(projectDir), version, undefined, true);
 }

@@ -66,11 +66,5 @@ export interface ServerConfig {
   /** `podcastindex` when a Podcast Index key is set in .env (only that: the key never reaches the page). */
   discovery: DiscoverySource;
   nostrRelays: string[];
-  /** NWC_URL is set in .env: the page may ask for it (GET /api/wallet/env). */
-  envWallet: boolean;
-  /** NWC_MOCK=true: use the fake wallet. */
-  mockWallet: boolean;
-  /** DAILY_BUDGET_SATS from .env: the budget until Settings changes it. */
-  defaultDailyBudgetSats: number;
   version: string;
 }

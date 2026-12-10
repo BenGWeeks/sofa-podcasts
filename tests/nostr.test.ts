@@ -97,18 +97,18 @@ describe('NIP-38 now listening', () => {
 });
 
 describe('notes', () => {
-  it('shares an episode with the time and NIP-73 ids', () => {
-    const n = shareNote({ ...shared, position: 754, itemGuid: 'ep-7', showGuid: 'show-guid' }, 10);
+  it('shares an episode with the time, as plain text: no link, no tags', () => {
+    const n = shareNote({ title: item.title, by: item.by, position: 754 }, 10);
     expect(n.kind).toBe(1);
-    expect(n.content).toBe('Listening to “Episode 7” from The Example Hour (at 12:34)\n\nhttps://example.com/ep7');
-    expect(n.tags).toContainEqual(['i', 'podcast:item:guid:ep-7', 'https://example.com/ep7']);
-    expect(n.tags).toContainEqual(['k', 'podcast:guid']);
+    expect(n.content).toBe('Listening to “Episode 7” from The Example Hour (at 12:34)');
+    expect(n.tags).toEqual([]);
   });
 
-  it('boost notes carry the amount and message', () => {
-    const n = boostNote(shared, 2100, 'Loved it', 10);
-    expect(n.content).toContain('2,100 sats');
-    expect(n.content).toContain('“Loved it”');
+  it('boost notes carry only the titles, the amount and the message: no link, no ids, no tags', () => {
+    const n = boostNote({ title: shared.title, by: shared.by }, 2100, 'Loved it', 10);
+    expect(n.content).toBe(`Boosted “${shared.title}” from ${shared.by} with 2,100 sats\n\n“Loved it”`);
+    expect(n.tags).toEqual([]);
+    expect(boostNote(undefined, 21, '', 10).content).toBe('Boosted a podcast episode with 21 sats');
   });
 });
 

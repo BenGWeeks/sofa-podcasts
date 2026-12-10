@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addressBytes, isPublicAddress } from '../server/address.ts';
-import { checkUrl, requestPinned, safeFetchText, type PinnedRequest } from '../server/safe-fetch.ts';
+import { checkUrl, MAX_HEADER_FIELDS, requestPinned, safeFetchText, type PinnedRequest } from '../server/safe-fetch.ts';
 
 const PUBLIC = '93.184.216.34';
 const toPublic = async () => [PUBLIC];
@@ -66,6 +66,16 @@ describe('fetching', () => {
     const request = vi.fn<PinnedRequest>().mockImplementationOnce(answer(302, { location: 'https://second.example/' })).mockImplementation(answer(302, { location }));
     await expect(safeFetchText('https://example.com/feed', { resolve, request })).rejects.toThrow(/Local/);
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('for payments, refuses an http hop anywhere, before making it (an https start and end are not enough)', async () => {
+    const request = vi.fn<PinnedRequest>()
+      .mockImplementationOnce(answer(302, { location: 'http://middle.example/cb' }))
+      .mockImplementation(answer(302, { location: 'https://end.example/cb' }));
+    await expect(safeFetchText('https://start.example/cb', { resolve: toPublic, request, httpsOnly: true })).rejects.toThrow(/Only https/);
+    expect(request).toHaveBeenCalledTimes(1); // the http hop was never requested
+    await expect(safeFetchText('http://start.example/', { resolve: toPublic, request, httpsOnly: true })).rejects.toThrow(/Only https/);
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it('pins each hop of a redirect to that hop’s own addresses', async () => {
@@ -155,5 +165,106 @@ describe('the pinned connection', () => {
     await expect(safeFetchText('http://a.example/slow', { ...options, timeoutMs: 100 })).rejects.toThrow();
     server!.closeAllConnections(); server!.close();
     await expect(safeFetchText('http://a.example/', options)).rejects.toThrow();
+  });
+});
+
+describe('the payment-details fetch: https before any lookup, UTF-8 only', () => {
+  it('an http redirect is refused before its host name is looked up (DNS learns nothing)', async () => {
+    const resolve = vi.fn(async (_host: string) => [PUBLIC]);
+    const request = vi.fn<PinnedRequest>().mockImplementation(answer(302, { location: 'http://sub7f3k9q2token.feeds.example.com/feed' }));
+    await expect(safeFetchText('https://start.example/feed', { resolve, request, httpsOnly: true })).rejects.toThrow(/Only https/);
+    expect(resolve.mock.calls.map((c) => c[0])).toEqual(['start.example']);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  const bytes = (...parts: Array<string | number[] | Buffer>) => Buffer.concat(parts.map((p) => (typeof p === 'string' ? Buffer.from(p, 'utf8') : Buffer.from(p))));
+  const fetchAs = (body: Buffer, contentType?: string) => safeFetchText('https://example.com/feed', {
+    resolve: toPublic, httpsOnly: true, utf8Only: true,
+    request: async () => ({ status: 200, headers: contentType ? { 'content-type': contentType } : {}, body: Readable.from([body]) }),
+  });
+
+  it('C3 A9 under a windows-1252 charset is refused (the general decoder would read “é”; that charset says “Ã©”)', async () => {
+    const body = bytes('<rss><channel><item><guid>', [0xc3, 0xa9], '</guid></item></channel></rss>');
+    await expect(fetchAs(body, 'application/rss+xml; charset=windows-1252')).rejects.toThrow(/not UTF-8/);
+    await expect(fetchAs(bytes('<?xml version="1.0" encoding="windows-1252"?>', body))).rejects.toThrow(/not UTF-8/);
+    expect((await safeFetchText('https://example.com/feed', { resolve: toPublic, request: async () => ({ status: 200, headers: { 'content-type': 'text/xml; charset=windows-1252' }, body: Readable.from([body]) }) })).body).toContain('é');
+  });
+
+  it('UTF-8 is read when everything agrees: a BOM or none, a UTF-8 declaration or none, a utf-8 charset or none', async () => {
+    const rss = '<rss><channel><title>Café</title></channel></rss>';
+    expect((await fetchAs(bytes(rss))).body).toBe(rss);
+    expect((await fetchAs(bytes([0xef, 0xbb, 0xbf], rss), 'application/xml; charset=UTF-8')).body).toBe(rss);
+    expect((await fetchAs(bytes(`<?xml version="1.0" encoding="utf-8"?>${rss}`), 'application/xml')).body).toContain('Café');
+  });
+
+  it('the Content-Type is read structurally: a charset inside a quoted parameter is not the charset', async () => {
+    const rss = '<rss><channel><title>Café</title></channel></rss>';
+    // The reviewer's case: a quoted profile naming another charset, then charset=utf-8: accepted.
+    expect((await fetchAs(bytes(rss), 'application/rss+xml; profile="x; charset=us-ascii"; charset=utf-8')).body).toBe(rss);
+    // And the reverse: utf-8 only inside the quotes, windows-1252 the real one: refused.
+    await expect(fetchAs(bytes(rss), 'application/rss+xml; profile="x; charset=utf-8"; charset=windows-1252')).rejects.toThrow(/not UTF-8/);
+    expect((await fetchAs(bytes(rss), 'application/rss+xml; CHARSET="UTF-8"')).body).toBe(rss);
+  });
+
+  it('a charset the parser can’t read (`charset =windows-1252`) is refused, never taken as none', async () => {
+    await expect(fetchAs(bytes('<rss>Café</rss>'), 'application/rss+xml; charset =windows-1252')).rejects.toThrow(/charset can’t be read/);
+  });
+
+  it('as many header fields as Node collects: refused (a second Content-Type could be past them)', async () => {
+    const request: PinnedRequest = async () => ({ status: 200, headers: { 'content-type': 'application/rss+xml; charset=utf-8' }, body: Readable.from([Buffer.from('<rss/>')]), contentTypeFields: 1, headersCapped: true });
+    await expect(safeFetchText('https://example.com/feed', { resolve: toPublic, httpsOnly: true, utf8Only: true, request })).rejects.toThrow(/too many headers/);
+    // The real transport: 2,000 fields reach the limit; 1,900 (with the server's own few) don't.
+    for (const [fields, capped] of [[MAX_HEADER_FIELDS - 100, false], [MAX_HEADER_FIELDS, true]] as const) {
+      const server = createServer((_req, res) => { res.setHeader('content-type', 'application/rss+xml; charset=utf-8'); res.setHeader('x', Array<string>(fields).fill('1')); res.end('<rss/>'); });
+      await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+      try {
+        const port = (server.address() as AddressInfo).port;
+        const got = await requestPinned({ url: new URL(`http://test.example:${port}/`), addresses: ['127.0.0.1'] }, { headers: {}, signal: AbortSignal.timeout(5000) });
+        got.body.resume();
+        expect(got.headersCapped).toBe(capped);
+      } finally { server.close(); }
+    }
+  });
+
+  it('two Content-Type header fields are refused (Node keeps only the first)', async () => {
+    const request: PinnedRequest = async () => ({ status: 200, headers: { 'content-type': 'application/rss+xml; charset=utf-8' }, body: Readable.from([Buffer.from('<rss/>')]), contentTypeFields: 2 });
+    await expect(safeFetchText('https://example.com/feed', { resolve: toPublic, httpsOnly: true, utf8Only: true, request })).rejects.toThrow(/two Content-Types/);
+    // The real transport counts them from the raw headers.
+    const server = createServer((_req, res) => { res.setHeader('content-type', ['application/rss+xml; charset=utf-8', 'text/xml; charset=windows-1252']); res.end('<rss/>'); });
+    await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const got = await requestPinned({ url: new URL(`http://test.example:${port}/`), addresses: ['127.0.0.1'] }, { headers: {}, signal: AbortSignal.timeout(5000) });
+      got.body.resume();
+      expect(got.contentTypeFields).toBe(2);
+      expect(got.headers['content-type']).toBe('application/rss+xml; charset=utf-8');
+    } finally { server.close(); }
+  });
+
+  it('a Content-Type that won’t parse, or names its charset twice, is refused', async () => {
+    const rss = bytes('<rss/>');
+    await expect(fetchAs(rss, 'not a type')).rejects.toThrow(/type can’t be read/);
+    await expect(fetchAs(rss, 'application/xml; charset=utf-8; charset=windows-1252')).rejects.toThrow(/charset twice/);
+    await expect(fetchAs(rss, 'application/xml; charset=utf-8; Charset=utf-8')).rejects.toThrow(/charset twice/);
+  });
+
+  it('only `<?xml` and whitespace at the very start is a declaration: an xml-stylesheet instruction isn’t, and a long one is read to its end', async () => {
+    const rss = '<rss><channel><title>Café</title></channel></rss>';
+    // A stylesheet instruction first (no declaration): its attributes are not an encoding.
+    const styled = `<?xml-stylesheet type="text/xsl" encoding="windows-1252" href="s.xsl"?>${rss}`;
+    expect((await fetchAs(bytes(styled))).body).toBe(styled);
+    // A UTF-8 declaration that ends past byte 200 (but within 1 KB).
+    const long = `<?xml version="1.0"${' '.repeat(300)}encoding="UTF-8"?>${rss}`;
+    expect((await fetchAs(bytes(long))).body).toBe(long);
+    // One that doesn't end within 1 KB can't be read: refused.
+    await expect(fetchAs(bytes(`<?xml version="1.0"${' '.repeat(1100)}encoding="UTF-8"?>${rss}`))).rejects.toThrow(/declaration can’t be read/);
+    // After a BOM it is still the declaration.
+    await expect(fetchAs(bytes([0xef, 0xbb, 0xbf], '<?xml version="1.0" encoding="windows-1252"?>', rss))).rejects.toThrow(/not UTF-8/);
+  });
+
+  it('bytes that aren’t UTF-8, or UTF-16, are refused', async () => {
+    await expect(fetchAs(bytes('<rss>', [0xff], '</rss>'))).rejects.toThrow(/not UTF-8/);
+    await expect(fetchAs(Buffer.from('﻿<rss/>', 'utf16le'))).rejects.toThrow(/not UTF-8/);
+    await expect(fetchAs(bytes('<?xml version="1.0" encoding="UTF-16"?><rss/>'))).rejects.toThrow(/not UTF-8/);
   });
 });

@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-unlocked/
 coverage/
 *.log
 # Secrets: API keys, the wallet connection and anything else local. Never commit these.

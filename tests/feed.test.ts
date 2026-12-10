@@ -1,3 +1,4 @@
+import { effectiveValue, VALUE_FORMAT } from '../src/lib/value.ts';
 import { describe, expect, it } from 'vitest';
 import { chapterAt, parseChapters, tocChapters } from '../src/lib/feed/chapters.ts';
 import { parseOpml, toOpml } from '../src/lib/feed/opml.ts';
@@ -45,6 +46,49 @@ const FEED = `<?xml version="1.0" encoding="UTF-8"?>
   <item><title>Script link</title><enclosure url="javascript:alert(1)" type="audio/mpeg"/></item>
 </channel></rss>`;
 
+describe('an episode block with no usable recipient', () => {
+  // A guest's node with a routing key but no account value: it can't be paid as written.
+  const feed = (episodeValue: string) => `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Show</title>
+    <podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Host" type="lnaddress" address="host@pay.example.com" split="100"/></podcast:value>
+    <item><title>Guest</title><guid>g</guid><enclosure url="https://example.com/g.mp3" type="audio/mpeg"/>${episodeValue}</item>
+    <item><title>Plain</title><guid>p</guid><enclosure url="https://example.com/p.mp3" type="audio/mpeg"/></item></channel></rss>`;
+  const guest = `<podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Guest" type="node" address="${NODE}" customKey="696969" split="100"/></podcast:value>`;
+
+  it('is kept as unusable, not dropped: the show’s recipients never stand in for it', () => {
+    const { show, episodes } = parseFeed(feed(guest), 'https://example.com/feed.xml');
+    const g = episodes.find((e) => e.guid === 'g')!;
+    expect(g.value).toMatchObject({ unusable: true, recipients: [] });
+    expect(effectiveValue(show.value, g.value)).toBe(g.value);
+    expect(effectiveValue(show.value, g.value)?.recipients).toEqual([]);
+  });
+
+  it('an episode with no block of its own still takes the show’s', () => {
+    const { show, episodes } = parseFeed(feed(guest), 'https://example.com/feed.xml');
+    const p = episodes.find((e) => e.guid === 'p')!;
+    expect(p.value).toBeUndefined();
+    expect(effectiveValue(show.value, p.value)?.recipients.map((r) => r.name)).toEqual(['Host']);
+  });
+
+  it('any episode block is its own, whatever its type or method: one with no type, or another kind, that can’t be paid stops it', () => {
+    const untyped = `<podcast:value method="keysend"><podcast:valueRecipient name="Guest" type="node" address="${NODE}" split="100"/></podcast:value>`;
+    const other = `<podcast:value type="hive" method="direct"><podcast:valueRecipient name="Guest" address="guest" split="100"/></podcast:value>`;
+    const bare = `<podcast:value/>`;
+    for (const block of [untyped, other, bare]) {
+      const { show, episodes } = parseFeed(feed(block), 'https://example.com/feed.xml');
+      const g = episodes.find((e) => e.guid === 'g')!;
+      expect(g.value).toMatchObject({ unusable: true, recipients: [] });
+      expect(effectiveValue(show.value, g.value)?.recipients).toEqual([]);
+    }
+  });
+
+  it('a usable block after the unusable one is used', () => {
+    const both = guest + `<podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Guest" type="lnaddress" address="guest@pay.example.com" split="100"/></podcast:value>`;
+    const g = parseFeed(feed(both), 'https://example.com/feed.xml').episodes.find((e) => e.guid === 'g')!;
+    expect(g.value?.unusable).toBeUndefined();
+    expect(g.value?.recipients.map((r) => r.address)).toEqual(['guest@pay.example.com']);
+  });
+});
+
 describe('parseFeed', () => {
   const { show, episodes } = parseFeed(FEED, 'https://example.com/feed.xml');
 
@@ -53,6 +97,7 @@ describe('parseFeed', () => {
     expect(show.description).toBe('A show about examples.');
     expect(show.value?.recipients.map((r) => r.name)).toEqual(['Host']);
     expect(show.value?.suggested).toBe(0.00000005);
+    expect(show.value?.format).toBe(VALUE_FORMAT); // read by this version: a wallet may pay it as it is
   });
 
   it('reads episodes, newest first, skipping unplayable ones', () => {

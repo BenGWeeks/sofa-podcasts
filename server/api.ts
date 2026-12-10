@@ -6,13 +6,15 @@
  * own origin when the browser says where it came from, and carry the x-sofa-podcasts header
  * (which a page on another site cannot add without a CORS preflight that is never answered).
  * Only GET is accepted, and nothing it does changes anything but this app's own saved charts.
- * The exceptions: POST /api/dictate, which asks Sofa to listen (server/dictate.ts), and
- * PATCH /api/sources, which saves a discovery switch (server/sources.ts).
+ * The exceptions: POST /api/dictate, which asks Sofa to listen (server/dictate.ts),
+ * PATCH /api/sources, which saves a discovery switch (server/sources.ts), and, only when
+ * payments are unlocked in the build, the payment paths (server/payments/routes.ts).
+ * Anything but a GET must also name this app's own origin.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { CHARTS, CLIENT_HEADER, type ServerConfig } from '../shared/api.ts';
-import { PAYMENTS } from '../shared/features.ts';
+import { QR_BOOSTS, WALLET } from '../shared/features.ts';
 import { FileChartStore } from './charts.ts';
 import { dictate, dictationAvailable, dictationFailure, DICTATE_TIMEOUT_MS } from './dictate.ts';
 import { Discovery, NoPodcastIndexKey } from './discovery.ts';
@@ -20,6 +22,8 @@ import type { Env } from './env.ts';
 import { log } from './log.ts';
 import { listOpmlFiles, OpmlFileError, readOpmlFile } from './opml-files.ts';
 import { FetchRefused, safeFetchText } from './safe-fetch.ts';
+import { LnurlError, type JsonFetch } from './payments/lnurl.ts';
+import { paymentRoutes, type PaymentFeatures, type PaymentRoutesOptions } from './payments/routes.ts';
 import { SourceOff, Switches, SwitchesNotSaved } from './sources.ts';
 
 export interface ApiDeps {
@@ -29,7 +33,9 @@ export interface ApiDeps {
   allowedHosts: () => string[];
   fetchText?: typeof safeFetchText;
   /** Tests only: shared/features.ts decides. */
-  payments?: boolean;
+  features?: PaymentFeatures;
+  /** Tests only: fakes for the keyring, wallet, clock and LAN address. */
+  paymentFakes?: Pick<PaymentRoutesOptions, 'keyring' | 'newWallet' | 'clock' | 'lanAddress' | 'pairingPort' | 'clockSynced'>;
   dictateTimeoutMs?: number;
 }
 
@@ -63,8 +69,21 @@ export function isOwnRequest(req: Pick<IncomingMessage, 'headers' | 'method'>, a
   return req.headers[CLIENT_HEADER] === '1';
 }
 
+const FEED_PATHS = new Set(['/api/fetch', '/api/payment-details']);
+
+/** What kind of failure a fetch had, in fixed words: nothing from the error's own text. */
+export function fetchFailure(e: unknown): string {
+  const code = String((e as { code?: unknown })?.code ?? (e as { cause?: { code?: unknown } })?.cause?.code ?? '');
+  const name = String((e as { name?: unknown })?.name ?? '');
+  if (name === 'AbortError' || name === 'TimeoutError' || /TIMEDOUT|TIMEOUT/.test(code)) return 'timed out';
+  if (/^(ENOTFOUND|EAI_AGAIN|EAI_NONAME|EAI_FAIL)$/.test(code)) return 'name not found';
+  if (/CERT|TLS|SSL|ALTNAME|SELF_SIGNED|UNABLE_TO_VERIFY|DEPTH_ZERO/.test(code)) return 'certificate or TLS error';
+  if (/^(ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|EPIPE)$/.test(code)) return 'connection failed';
+  return 'fetch failed';
+}
+
 export function createApi(deps: ApiDeps) {
-  const payments = deps.payments ?? PAYMENTS;
+  const features = deps.features ?? { qrBoosts: QR_BOOSTS, wallet: WALLET };
   const fetchText = deps.fetchText ?? safeFetchText;
   const getJson = async (url: string, headers?: Record<string, string>, timeoutMs = 15_000, stop?: AbortSignal) => {
     // A signed request (Podcast Index's key in its headers) never follows a redirect: the key stays with it.
@@ -84,15 +103,30 @@ export function createApi(deps: ApiDeps) {
   };
   let listening = false;
   const importDir = join(deps.env.dataDir, 'import');
+  /** A Lightning address's JSON: https only, every request of the way (each redirect is checked before it is followed), never a private address. */
+  const lnurlJson: JsonFetch = async (target) => {
+    if (!target.startsWith('https://')) throw new LnurlError('The Lightning address is not https');
+    let got;
+    try { got = await fetchText(target, { maxBytes: 256 * 1024, timeoutMs: 15_000, accept: 'application/json', httpsOnly: true }); } catch (e) {
+      if (e instanceof FetchRefused && /https/.test(e.message)) throw new LnurlError('The Lightning address is not https');
+      throw e;
+    }
+    if (!got.finalUrl.startsWith('https://')) throw new LnurlError('The Lightning address is not https');
+    try { return JSON.parse(got.body) as unknown; } catch { throw new LnurlError('The Lightning address did not answer'); }
+  };
+  // Not even made while both are locked off; without WALLET no wallet file is read, no keyring asked.
+  const pay = features.qrBoosts || features.wallet ? paymentRoutes({ features, env: deps.env, version: deps.version, getJson: lnurlJson, ...deps.paymentFakes }) : null;
 
   /** Handle /api/*. Returns false for any other path (the caller serves files). */
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const url = new URL(req.url ?? '/', 'http://local');
     if (!url.pathname.startsWith('/api/')) return false;
     const method = url.pathname === '/api/dictate' ? 'POST' : url.pathname === '/api/sources' && req.method === 'PATCH' ? 'PATCH' : 'GET';
-    if (req.method !== method) { send(res, 405, { error: `${method} only` }); return true; }
-    // A browser always names the page's origin on a POST, so for the one that makes Sofa listen it must be there.
-    if (!isOwnRequest(req, deps.allowedHosts()) || (method !== 'GET' && !req.headers.origin)) { send(res, 403, { error: 'Not allowed' }); return true; }
+    const methods = pay?.methods(url.pathname) || [method];
+    if (!methods.includes(req.method ?? '')) { send(res, 405, { error: `${methods.join(' or ')} only` }); return true; }
+    // A browser always names the page's origin on anything but a GET (Sofa listening, a switch, payments): it must be there.
+    if (!isOwnRequest(req, deps.allowedHosts()) || (req.method !== 'GET' && !req.headers.origin)) { send(res, 403, { error: 'Not allowed' }); return true; }
+    if (pay && await pay.route(req, res, url, send)) return true;
     try {
       switch (url.pathname) {
         case '/api/config': {
@@ -101,9 +135,6 @@ export function createApi(deps: ApiDeps) {
             sources: switches.get(),
             ...(switches.unreadable ? { sourcesUnreadable: true as const } : {}),
             nostrRelays: deps.env.nostrRelays,
-            envWallet: payments && Boolean(deps.env.nwcUrl),
-            mockWallet: payments && deps.env.nwcMock,
-            defaultDailyBudgetSats: deps.env.dailyBudgetSats,
             dictation: dictationAvailable(deps.env.sofaSocket),
             version: deps.version,
           };
@@ -186,6 +217,19 @@ export function createApi(deps: ApiDeps) {
           send(res, got.status >= 200 && got.status < 300 ? 200 : 502, got.body, type);
           return true;
         }
+        case '/api/payment-details': {
+          // The feed, for the boost dialog to read who to pay from: only while a way to pay is
+          // unlocked, and https on every hop (an http one could be read or changed on the way).
+          if (!pay) { send(res, 404, { error: 'Unknown' }); return true; }
+          const target = url.searchParams.get('feed') ?? '';
+          if (!target.startsWith('https://')) { send(res, 400, { error: 'The feed is not https' }); return true; }
+          const got = await fetchText(target, { httpsOnly: true, utf8Only: true, accept: 'application/rss+xml, application/xml;q=0.9, */*;q=0.5' });
+          if (!got.finalUrl.startsWith('https://')) { send(res, 400, { error: 'The feed is not https' }); return true; }
+          // Where it was finally read from: the boost pays only if that is where the show was opened from.
+          res.setHeader('x-final-url', encodeURI(got.finalUrl));
+          send(res, got.status >= 200 && got.status < 300 ? 200 : 502, got.status >= 200 && got.status < 300 ? got.body : { error: 'Could not fetch that' }, 'application/xml; charset=utf-8');
+          return true;
+        }
         case '/api/opml/local': {
           const name = url.searchParams.get('name');
           if (!name) send(res, 200, { folder: importDir, files: listOpmlFiles(importDir) });
@@ -193,11 +237,6 @@ export function createApi(deps: ApiDeps) {
           return true;
         }
         default:
-          if (payments && url.pathname === '/api/wallet/env') {
-            // The .env wallet connection, for this app's own page only (checked above). Never logged.
-            send(res, 200, { url: deps.env.nwcUrl ?? null });
-            return true;
-          }
           send(res, 404, { error: 'Unknown' });
           return true;
       }
@@ -205,10 +244,12 @@ export function createApi(deps: ApiDeps) {
       if (e instanceof OpmlFileError) { send(res, e.status, { error: e.message }); return true; }
       if (e instanceof SourceOff || (e as { cause?: unknown })?.cause instanceof SourceOff) { send(res, 403, { error: (e instanceof SourceOff ? e : (e as { cause: SourceOff }).cause).message }); return true; }
       const refused = e instanceof FetchRefused;
-      if (!refused) log.warn(`${url.pathname} failed:`, e);
+      // A feed's address (even its host name) can hold a subscriber's token, and a fetch error can
+      // name it: for those, only what kind of failure it was.
+      if (!refused) log.warn(`${url.pathname} failed:`, FEED_PATHS.has(url.pathname) ? fetchFailure(e) : e);
       send(res, refused ? 400 : 502, { error: refused ? (e as Error).message : 'Could not fetch that' });
       return true;
     }
   }
-  return handle;
+  return Object.assign(handle, { close: () => pay?.close() });
 }

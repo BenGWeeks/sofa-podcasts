@@ -3,7 +3,7 @@
  * (podcast:guid, podcast:value, podcast:chapters, podcast:transcript, podcast:medium).
  */
 import type { Episode, Show, TranscriptLink } from '../types.ts';
-import { cleanValueBlock, type ValueBlock } from '../value.ts';
+import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../value.ts';
 import { attr, child, children, parseXml, plainText, safeUrl, text } from './xml.ts';
 
 export class FeedError extends Error {}
@@ -12,7 +12,7 @@ export const MAX_EPISODES = 300;
 /** Parsing happens on the page: more than this would freeze it for seconds. Plenty for MAX_EPISODES. */
 export const MAX_FEED_CHARS = 5_000_000;
 const MAX_TITLE = 300;
-const MAX_GUID = 1000;
+export const MAX_GUID = 1000;
 /** Episodes looked at, at each end of a very large feed, to see which end has the newest. */
 const SAMPLE = 5;
 
@@ -46,14 +46,15 @@ export function trimFeed(xml: string, max = MAX_FEED_CHARS): string {
   const dateAt = (from: number) => Date.parse(/<pubDate[^>]*>\s*(?:<!\[CDATA\[)?([^<\]]+)/i.exec(xml.slice(from, from + 100_000))?.[1]?.trim() ?? '') || 0;
   // The newest of a few at each end: one old trailer pinned to the top says nothing about the rest.
   const newest = (some: number[]) => Math.max(...some.map(dateAt));
-  const room = max - first;
+  // What follows the last episode closes the feed; it can hold channel details, but not megabytes.
+  // It is counted first: the episodes get what is left, so the whole stays within `max`.
+  const after = xml.slice(end), tail = after.length < 100_000 ? after : '</channel></rss>';
+  const room = max - first - tail.length;
   const newestLast = newest(starts.slice(-SAMPLE)) > newest(starts.slice(0, SAMPLE));
   const from = newestLast ? starts.find((s) => end - s <= room) : first;
   const to = newestLast || end - first <= room ? end : starts.findLast((s) => s > first && s - first <= room);
-  if (from === undefined || to === undefined) throw new FeedError('That feed is too big');
-  const tail = xml.slice(end);
-  // What follows the last episode closes the feed; it can hold channel details, but not megabytes.
-  return xml.slice(0, first) + xml.slice(from, to) + (tail.length < 100_000 ? tail : '</channel></rss>');
+  if (room <= 0 || from === undefined || to === undefined) throw new FeedError('That feed is too big');
+  return xml.slice(0, first) + xml.slice(from, to) + tail;
 }
 
 /** "1:02:03", "62:03", "3723" or "3723.5" → seconds. */
@@ -74,19 +75,27 @@ function parseValue(el: Element | undefined): ValueBlock | undefined {
     address: attr(r, 'address'),
     split: Number(attr(r, 'split')),
     fee: attr(r, 'fee').toLowerCase() === 'true',
-    customKey: attr(r, 'customKey') || undefined,
-    customValue: attr(r, 'customValue') || undefined,
+    // As written (not trimmed), and present-but-empty stays empty: cleanRecipient refuses an
+    // inexact or incomplete routing record rather than paying the node untagged.
+    customKey: r.getAttribute('customKey') ?? undefined,
+    customValue: r.getAttribute('customValue') ?? undefined,
   }));
-  return cleanValueBlock({ type: attr(el, 'type'), method: attr(el, 'method'), suggested: attr(el, 'suggested'), recipients }) ?? undefined;
+  return cleanValueBlock({ type: attr(el, 'type'), method: attr(el, 'method'), suggested: attr(el, 'suggested'), recipients, format: VALUE_FORMAT }) ?? undefined;
 }
 
-/** The first lightning value block among an element's podcast:value children. */
-function lightningValue(el: Element): ValueBlock | undefined {
-  for (const v of children(el, 'podcast', 'value')) {
+/**
+ * The first usable lightning value block among an element's podcast:value children. An episode
+ * (`own`) with any podcast:value block of its own (whatever its type or method, even with none
+ * given) has overridden the show's: if none of its blocks is usable, it gets an unusable block,
+ * never nothing, since "no episode block" would pay the show's recipients instead.
+ */
+export function lightningValue(el: Element, own = false): ValueBlock | undefined {
+  const blocks = children(el, 'podcast', 'value');
+  for (const v of blocks) {
     const block = parseValue(v);
     if (block) return block;
   }
-  return undefined;
+  return own && blocks.length ? unusableValue(attr(blocks[0]!, 'method').toLowerCase().slice(0, 40) || 'unknown') : undefined;
 }
 
 function image(el: Element, base: string): string {
@@ -164,7 +173,7 @@ function parseItem(item: Element, show: Show, base: string): Episode | null {
   };
   const chapters = safeUrl(attr(child(item, 'podcast', 'chapters'), 'url'), base);
   if (chapters) episode.chaptersUrl = chapters;
-  const value = lightningValue(item);
+  const value = lightningValue(item, true);
   if (value) episode.value = value;
   const season = number(text(child(item, 'itunes', 'season')) || attr(child(item, 'podcast', 'season'), 'number') || text(child(item, 'podcast', 'season')));
   const ep = number(text(child(item, 'itunes', 'episode')) || text(child(item, 'podcast', 'episode')));

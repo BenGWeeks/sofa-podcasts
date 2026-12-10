@@ -8,6 +8,11 @@ export interface KV {
   list<T>(prefix: string): Promise<Record<string, T>>;
   /** Save and delete together: all of it, or none. */
   change(save: Record<string, unknown>, remove?: string[]): Promise<void>;
+  /**
+   * Save `value` only if what is saved now passes `expected` (read and written in one
+   * transaction, so nothing can come between). Says whether it was saved.
+   */
+  swap(key: string, expected: (now: unknown) => boolean, value: unknown): Promise<boolean>;
 }
 
 export function memoryKV(): KV {
@@ -21,6 +26,11 @@ export function memoryKV(): KV {
       const copy = structuredClone(save);
       for (const key of remove) map.delete(key);
       for (const [key, value] of Object.entries(copy)) map.set(key, value);
+    },
+    swap: async (key, expected, value) => {
+      if (!expected(structuredClone(map.get(key)))) return false;
+      map.set(key, structuredClone(value));
+      return true;
     },
   };
 }
@@ -71,6 +81,27 @@ export function idbKV(name = 'sofa-podcasts', store = 'kv'): KV {
         for (const key of remove) last = s.delete(key);
         for (const [key, value] of entries) last = s.put(value, key);
         return last;
+      });
+    },
+    swap: async (key, expected, value) => {
+      const tx = (await db()).transaction(store, 'readwrite');
+      const s = tx.objectStore(store);
+      return new Promise<boolean>((resolve, reject) => {
+        let queued = false;
+        // Said only once the transaction has committed, with the write in it (or with nothing to write).
+        tx.oncomplete = () => resolve(queued);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error ?? new Error('Not saved'));
+        const now = s.get(key);
+        now.onsuccess = () => {
+          try {
+            // The check and the write in one transaction: nothing can come between them. The
+            // write is queued here, before anything ends the transaction.
+            if (expected(now.result)) { s.put(value, key); queued = true; }
+          } catch (e) { tx.abort(); reject(e); return; }
+          // Every request is queued now: commit (see run, for a page that is closing).
+          tx.commit?.();
+        };
       });
     },
   };

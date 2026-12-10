@@ -13,7 +13,10 @@ ExecStart=/usr/bin/node server/main.ts
 Environment=PORT=5177
 Restart=on-failure
 RestartSec=3
-# The server only reads the project folder. It writes one file: ~/.config/sofa-podcasts/charts.json.
+# The server only reads the project folder. It writes in ~/.config/sofa-podcasts: charts.json and,
+# once payments are unlocked, wallet.json (0600; and wallet.key only if there is no keyring).
+# Payments: the wallet's key goes in the desktop keyring through the session D-Bus, which the
+# user manager passes to this service (DBUS_SESSION_BUS_ADDRESS); `secret-tool` must be installed.
 NoNewPrivileges=true
 PrivateTmp=true
 

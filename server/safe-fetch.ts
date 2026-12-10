@@ -13,7 +13,7 @@ import { isIP, type LookupFunction } from 'node:net';
 import { pipeline, type Readable } from 'node:stream';
 import { createBrotliDecompress, createGunzip } from 'node:zlib';
 import { isPublicAddress } from './address.ts';
-import { decodeText } from './charset.ts';
+import { decodeText, NotUtf8, strictUtf8 } from './charset.ts';
 
 export class FetchRefused extends Error {}
 
@@ -44,7 +44,14 @@ export interface PinnedResponse {
   headers: IncomingHttpHeaders;
   /** The body, decompressed. */
   body: Readable;
+  /** How many Content-Type header fields came (Node's `headers` keeps only the first). */
+  contentTypeFields?: number;
+  /** As many header fields came as Node collects: any after those (a second Content-Type, say) went unseen. */
+  headersCapped?: boolean;
 }
+
+/** The most response header fields collected (Node's default, set here so it is known). */
+export const MAX_HEADER_FIELDS = 2000;
 
 export type PinnedRequest = (target: CheckedUrl, options: { headers: Record<string, string>; signal: AbortSignal }) => Promise<PinnedResponse>;
 
@@ -70,8 +77,10 @@ export const requestPinned: PinnedRequest = ({ url, addresses }, { headers, sign
     const decoder = encoding === 'gzip' || encoding === 'x-gzip' ? createGunzip() : encoding === 'br' ? createBrotliDecompress() : null;
     // A failure on the way (either stream) ends the body with that error, for whoever reads it.
     const body: Readable = decoder ? pipeline(res, decoder, () => undefined) : res;
-    resolve({ status: res.statusCode ?? 0, headers: res.headers, body });
+    const contentTypeFields = res.rawHeaders.filter((_, i) => i % 2 === 0).filter((name) => name.toLowerCase() === 'content-type').length;
+    resolve({ status: res.statusCode ?? 0, headers: res.headers, body, contentTypeFields, headersCapped: res.rawHeaders.length / 2 >= MAX_HEADER_FIELDS });
   });
+  req.maxHeadersCount = MAX_HEADER_FIELDS;
   req.on('error', reject);
   // An answer that is no answer ("101 Switching Protocols", or just hanging up): never wait for more.
   req.on('upgrade', (_res, socket) => { socket.destroy(); reject(new Error('That server did not send a page')); });
@@ -85,6 +94,10 @@ export interface SafeFetchOptions {
   resolve?: Resolver;
   request?: PinnedRequest;
   accept?: string;
+  /** Every request https, redirects included (payment-related fetches): an http hop is refused before it is made. */
+  httpsOnly?: boolean;
+  /** UTF-8 only, decoded strictly (charset.ts strictUtf8): anything else is refused. */
+  utf8Only?: boolean;
 }
 
 export interface FetchedText {
@@ -112,7 +125,15 @@ export async function safeFetchText(raw: string, options: SafeFetchOptions = {})
   const signal = AbortSignal.timeout(options.timeoutMs ?? 20_000);
   let current = raw;
   for (let hop = 0; hop <= 5; hop++) {
+    // https only: the scheme is checked before the name is even looked up (DNS learns nothing).
+    if (options.httpsOnly) {
+      let scheme: string;
+      try { scheme = new URL(current).protocol; } catch { throw new FetchRefused('A bad address'); }
+      if (scheme !== 'https:') throw new FetchRefused('Only https addresses');
+    }
     const target = await orAborted(checkUrl(current, options.resolve), signal);
+    // Checked before each request is made, the first and every redirect.
+    if (options.httpsOnly && target.url.protocol !== 'https:') throw new FetchRefused('Only https addresses');
     const res = await orAborted(request(target, { headers: { 'user-agent': USER_AGENT, accept: options.accept ?? '*/*' }, signal }), signal);
     try {
       if (res.status >= 300 && res.status < 400) {
@@ -134,7 +155,16 @@ export async function safeFetchText(raw: string, options: SafeFetchOptions = {})
       // Cut off by the time limit, a stream can end as if it were complete: half a feed is no feed.
       signal.throwIfAborted();
       const contentType = res.headers['content-type'] ?? 'application/octet-stream';
-      return { status: res.status, contentType, body: decodeText(Buffer.concat(chunks), contentType), finalUrl: target.url.href };
+      const bytes = Buffer.concat(chunks);
+      let body: string;
+      // Two Content-Type fields: which one is meant can't be known.
+      if (options.utf8Only && (res.contentTypeFields ?? 0) > 1) throw new FetchRefused('The feed has two Content-Types');
+      // So many header fields that the rest weren't collected: a second Content-Type could be among them.
+      if (options.utf8Only && res.headersCapped) throw new FetchRefused('The feed sent too many headers');
+      try { body = options.utf8Only ? strictUtf8(bytes, contentType) : decodeText(bytes, contentType); } catch (e) {
+        throw e instanceof NotUtf8 ? new FetchRefused(e.message) : e;
+      }
+      return { status: res.status, contentType, body, finalUrl: target.url.href };
     } finally {
       res.body.destroy();
     }
