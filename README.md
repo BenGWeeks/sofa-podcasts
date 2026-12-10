@@ -1,16 +1,46 @@
-# Sofa Podcasts
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg">
+    <img alt="Sofa Podcasts" src="assets/logo.svg" width="100%">
+  </picture>
+</p>
 
-<img src="assets/brand/logo-512.png" alt="" width="96" align="right">
-
-A [KnowAll AI](https://knowall.ai) app. A podcast app for the living-room TV, driven by a TV remote: arrows, OK, Back and the media
-keys. It runs as a small local web app that Sofa Launcher
-opens full screen, next to Netflix, YouTube and the rest.
+Sofa Podcasts is a **podcast app for the living-room TV, driven by a TV remote**: arrows, OK, Back
+and the media keys. A [KnowAll AI](https://knowall.ai) app, it runs as a small local web app that
+[Sofa Launcher](https://github.com/BenGWeeks/sofa-launcher) opens full screen, next to Netflix,
+YouTube and the rest.
 
 It speaks the open podcast standards (RSS, OPML, and the Podcasting 2.0 namespace: chapters,
 transcripts and value-for-value), so it works with the same feeds as any other podcast app.
 It is its own app with its own design, and is not affiliated with any other podcast app.
 
-> Working name. Version 0.1: the first working version.
+**10-foot podcast app** | **Remote controlled** | **Chapters and transcripts** | **Boosts and zaps by QR code** | **Nostr sign-in by phone** | **Podcasting 2.0** | **Svelte + Node**
+
+![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Sofa%20Launcher-lightgrey.svg)
+![Svelte](https://img.shields.io/badge/svelte-5-ff3e00.svg)
+![TypeScript](https://img.shields.io/badge/typescript-strict-3178c6.svg)
+![License](https://img.shields.io/badge/license-MIT-blue.svg)
+![Podcasting 2.0](https://img.shields.io/badge/podcasting-2.0-e81c24.svg)
+
+> Version 0.1: the first working version.
+
+![Sofa Podcasts home screen: your shows, then Apple's charts](docs/screenshots/home.png)
+
+## Screenshots
+
+Taken from the real app at 1920×1080 on a fresh profile (not signed in), following three public
+podcasts by their feed address.
+
+| A show | Now playing |
+|---|---|
+| ![A show's page: subscribe, play latest, its episodes](docs/screenshots/show.png) | ![Now playing, with chapter marks on the progress bar](docs/screenshots/now-playing.png) |
+| A show's page, with its value-for-value recipients and its episodes. | Now playing: chapter marks on the progress bar, speed, chapters, transcript, Boost and Share. |
+
+| Transcript | Boost |
+|---|---|
+| ![The transcript as a big "lyrics" view of the line being spoken](docs/screenshots/transcript.png) | ![Boost: the recipient from the feed, the amounts, and Show QR code](docs/screenshots/boost.png) |
+| The transcript, as a big "lyrics" view of the line being spoken. | Boost: who the feed names to be paid, the amount, then a QR code paid with the phone's own wallet, never from the TV. |
 
 ## What it does
 
@@ -67,18 +97,24 @@ It is its own app with its own design, and is not affiliated with any other podc
   with artwork.
 - **Value for value (Lightning): boosts by QR code.** Reads `podcast:value` blocks (recipients
   and splits). A boost to a show whose feed names a Lightning address is shown as a **QR code**
-  and paid with your phone's own wallet: the TV itself pays nothing. The wallet kept by the
+  and paid with your phone's own wallet: the TV itself pays nothing. When the Lightning address
+  takes zaps, a Nostr signer is paired with posting allowed, a relay can be named and the phone
+  signs, the boost can go as a NIP-57 **zap**, its zap request signed on your phone; otherwise it
+  can go as a plain boost, as long as the confirmed feed and recipient haven't changed (see [Zaps](#zaps-zaps-on)). The wallet kept by the
   server (Nostr Wallet Connect, keysend splits, one-press boosts, a daily budget; see
   [Payment safety](#payment-safety)) is locked off in this version; see
   [QR boosts on, wallet locked off](#qr-boosts-on-wallet-locked-off). Streaming sats (per minute
   of listening) are not in this version; they come later.
-- **Nostr.** A Share button (a plain kind 1 note with the time you're at), and boost messages can also go to Nostr. Signing only through a NIP-46 remote
+- **Nostr.** A Share button (a plain kind 1 note with the time you're at), and a boost can go as
+  a zap (NIP-57), its message then public through the zap receipt. Boost messages as notes of their
+  own ("Also post on Nostr") come with the wallet. Signing only through a NIP-46 remote
   signer such as Amber: your key stays on your phone (see [Nostr](#nostr)).
 
 ## Quick start (a development PC)
 
 Needs Node.js 22.18 or newer (the small server is TypeScript that Node runs directly, with no
-flags: Node strips the types itself, by default since 22.18).
+flags: Node strips the types itself, by default since 22.18). For development, use Node.js 24.15.0
+or newer in the 24.x line: the tests' jsdom needs it.
 
 ```bash
 npm install
@@ -448,7 +484,8 @@ uv run --with fonttools --with brotli --with uharfbuzz python assets/brand/build
 
 ## QR boosts on, wallet locked off
 
-Two constants in `shared/features.ts`: `QR_BOOSTS` is `true` and `WALLET` is `false`. They are
+Two constants in `shared/features.ts`: `QR_BOOSTS` is `true` and `WALLET` is `false` (a third,
+`ZAPS`, is `true`: see [Zaps](#zaps-zaps-on)). They are
 constants in the source on purpose: nothing in `.env`, in the browser's saved settings or in a
 link can change them.
 
@@ -471,7 +508,7 @@ zaps' (`/api/qr/zap-target`, `sign_event:9734`) must be there, and no wallet str
 (`nostr+walletconnect`, `/api/wallet`, `/api/boost`, the add-wallet screen, the wallet's steps)
 may be.
 
-They stay off until Ben has approved a first real payment. For trying the screens there is a
+The wallet stays off until Ben has approved a first real payment. For trying the screens there is a
 test build, `npm run build:unlocked` (into `dist-unlocked/`, with `shared/features.unlocked.ts`,
 both on); `npm start` never serves it, and its server must be made with
 `createApi({ features: { qrBoosts: true, wallet: true } })` and fakes, as the tests do.
@@ -825,7 +862,8 @@ Not yet:
   Podcasting 2.0 "funding" links.
 - Downloads for offline listening; a sleep timer; per-show speed; skip-silence.
 - OPML export (the code exists, `toOpml`, but no button yet).
-- Nostr: showing other people's boosts and comments; zaps (NIP-57) instead of keysend.
+- Nostr: watching zap receipts (kind 9735), so the screen can say "Zapped"; zaps from the wallet
+  instead of keysend.
 - A balance display for the wallet (`get_balance` is allowed but not shown).
 
 ### Known issues
@@ -842,7 +880,13 @@ All rare, and left for later:
 - An episode marked played by hand in an early version (commit 14f3243 or before) starts near where
   it was left when played again, not at the beginning.
 
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute. This is a public repository, so **never commit secrets or personal details**. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 ## Licence
 
-MIT. See [LICENSE](LICENSE). The KnowAll AI name and robot logo (`public/brand/knowall*.png`)
-belong to KnowAll AI and are not covered by the MIT licence.
+Sofa Podcasts is released under the [MIT License](LICENSE). The KnowAll AI name and robot logo
+(`public/brand/knowall*.png`) belong to KnowAll AI and are not covered by the MIT licence.
+
+Podcast names and artwork shown in the screenshots belong to their publishers.
