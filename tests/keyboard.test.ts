@@ -34,6 +34,14 @@ describe('typing into the on-screen keyboard (Sofa’s keyboard sends real keys,
     expect(onsubmit).not.toHaveBeenCalled();
   });
 
+  it('what cannot be seen is not typed or pasted', () => {
+    const paste = Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData: { getData: () => ' rome\n\tand\u0000greece\u001b ' } });
+    for (const c of ['a', '\u0008', '\u001b', 'b', ' ']) press(c);
+    window.dispatchEvent(paste);
+    press('Enter');
+    expect(onsubmit).toHaveBeenCalledExactlyOnceWith('ab rome and greece ');
+  });
+
   it('leaves the keys to a dialog on top', () => {
     document.body.insertAdjacentHTML('beforeend', '<div data-focus-scope></div>');
     expect(press('a').defaultPrevented).toBe(false);

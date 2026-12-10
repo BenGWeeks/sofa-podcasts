@@ -14,7 +14,7 @@ import { forgetSavedWallet, storageStateStore } from './payments/state.ts';
 import type { BoostRequest, PaymentMeta, PaymentResult, PreparedPayment, WalletStatus } from './payments/types.ts';
 import { WalletSource } from './payments/wallet-source.ts';
 import { Player } from './player/player.svelte.ts';
-import { publicGuid, publicLink } from './public-links.ts';
+import { publicGuid, publicLink, publicShowGuid } from './public-links.ts';
 import type { Episode, Show } from './types.ts';
 import { effectiveValue } from './value.ts';
 
@@ -29,6 +29,9 @@ export interface Toast {
 
 /** Streaming sats are sent in batches: every five minutes of listening, and when playback stops. */
 export const STREAM_BATCH_SECONDS = 300;
+
+export const FEED_RETRY_MS = 60_000;
+const FEED_RETRIES = 5;
 
 const DEFAULT_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net'];
 
@@ -52,6 +55,7 @@ class App {
   player: Player;
 
   #toastId = 0;
+  #retryTimer: ReturnType<typeof setTimeout> | undefined;
   /** Seconds listened per show since the last stream payment. */
   #streamSeconds = new Map<string, number>();
   #lastTickAt = 0;
@@ -69,7 +73,7 @@ class App {
     this.nostr = new NostrClient(localNostrStorage(localStorage), new RelayPublisher(), () => this.config.nostrRelays);
     this.status = new StatusController({
       enabled: () => this.nostr.statusAllowed,
-      publish: async (event) => { await this.nostr.publish(event); },
+      publish: async (event, signal) => { await this.nostr.publish(event, { signal }); },
       onError: () => { /* a missed status is not worth a toast */ },
     });
     this.player = new Player(this.library, {
@@ -101,7 +105,8 @@ class App {
     await this.library.load();
     if (Object.keys(this.library.shows).length) void this.refreshLibrary();
     setInterval(() => void this.refreshLibrary(), 30 * 60_000);
-    addEventListener('pagehide', () => void this.status.stopped());
+    addEventListener('pagehide', () => { this.player.saveNow(); void this.status.stopped(); });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') this.player.saveNow(); });
   }
 
   /** Is voice search there now? (Sofa may have started after this page asked.) */
@@ -109,15 +114,30 @@ class App {
     try { this.config.dictation = (await api.config()).dictation; } catch { /* keep what we knew */ }
   }
 
-  /** Look for new episodes, and say so when a show's feed has stopped answering (once, not every half hour). */
+  /**
+   * Look for new episodes, and say so when a show's feed has stopped answering (once, not every
+   * half hour). Those are asked again after one minute, then two, four and so on: at start-up the
+   * TV is often on before its network is.
+   */
   async refreshLibrary(): Promise<void> {
     const known = new Set(Object.keys(this.library.stale));
     await this.library.refreshAll();
     const failed = Object.keys(this.library.stale), fresh = failed.filter((key) => !known.has(key));
     if (!fresh.length) return;
+    this.#retryFeeds(fresh);
     const title = this.library.shows[fresh[0]!]?.title ?? 'One show';
     if (failed.length > 1 && failed.length === this.library.subscribedKeys.length) this.toast('Couldn’t check your shows for new episodes. Is the TV online?', 'error');
     else this.toast(`Couldn’t check ${title}${fresh.length > 1 ? ` and ${fresh.length - 1} more` : ''} for new episodes`, 'error');
+  }
+
+  #retryFeeds(keys: string[], attempt = 0): void {
+    clearTimeout(this.#retryTimer);
+    if (attempt >= FEED_RETRIES) return; // the half-hourly look goes on
+    this.#retryTimer = setTimeout(async () => {
+      await this.library.refreshAll(keys);
+      const left = keys.filter((key) => this.library.stale[key]);
+      if (left.length) this.#retryFeeds(left, attempt + 1);
+    }, FEED_RETRY_MS * 2 ** attempt);
   }
 
   toast(text: string, tone: Toast['tone'] = 'info'): void {
@@ -203,15 +223,22 @@ class App {
     this.#syncNostr();
   }
 
+  /** Off stops a status that is still waiting to be signed, then clears the one that is showing. */
+  shareListening(on: boolean): void {
+    this.nostr.setShareStatus(on);
+    if (!on) void this.status.stopped(); // the signer may be slow to answer, or away
+    this.#syncNostr();
+  }
+
   nostrChanged(): void {
     this.#syncNostr();
   }
 
   sharedItem(episode: Episode, show: Show | undefined, withTime: boolean): SharedItem {
     const item: SharedItem = { title: episode.title, by: show?.title ?? '', link: publicLink(episode, show) };
-    const itemGuid = publicGuid(episode);
+    const itemGuid = publicGuid(episode, show), showGuid = publicShowGuid(episode, show);
     if (itemGuid) item.itemGuid = itemGuid;
-    if (show?.podcastGuid) item.showGuid = show.podcastGuid;
+    if (showGuid) item.showGuid = showGuid;
     if (withTime && this.player.episode?.id === episode.id) item.position = this.player.position;
     return item;
   }

@@ -2,6 +2,7 @@
   /** The "lyrics" view: the line being spoken, big, with the lines around it. */
   import { app } from '../../lib/app.svelte.ts';
   import { formatClock } from '../../lib/library/core.ts';
+  import { isArrow } from '../../lib/nav/keys.ts';
   import { SKIP_BACK, SKIP_FORWARD } from '../../lib/player/player.svelte.ts';
   const p = app.player;
   const i = $derived(p.cueIndex);
@@ -11,6 +12,7 @@
   const speaker = $derived(current?.speaker);
 
   function key(e: KeyboardEvent) {
+    if (!isArrow(e)) return; // Alt+Left is Back
     if (e.key === 'ArrowLeft') { e.preventDefault(); p.skip(-SKIP_BACK); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); p.skip(SKIP_FORWARD); }
   }

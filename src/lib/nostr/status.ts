@@ -57,8 +57,9 @@ export function clearedStatus(nowSeconds: number, slot: StatusSlot = 'music'): E
 }
 
 export interface StatusControllerDeps {
-  publish: (event: EventTemplate) => Promise<void>;
-  /** Sharing switched on (and the first post approved). Checked before every publish. */
+  /** Aborted as soon as the status is no longer wanted: it must then not be posted, signed or not. */
+  publish: (event: EventTemplate, signal?: AbortSignal) => Promise<void>;
+  /** Sharing switched on (and the first post approved). Checked again when its turn comes. */
   enabled: () => boolean;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
@@ -79,6 +80,8 @@ export class StatusController {
   #live: { key: string; expires: number } | null = null;
   #pauseTimer: unknown = null;
   #busy: Promise<void> = Promise.resolve();
+  /** The statuses naming an episode that have not been posted yet. */
+  #pending = new AbortController();
 
   constructor(deps: StatusControllerDeps) {
     this.#deps = deps;
@@ -88,10 +91,20 @@ export class StatusController {
     return Math.floor((this.#deps.now ?? Date.now)() / 1000);
   }
 
-  #send(event: EventTemplate): Promise<void> {
-    // One post at a time, in order.
-    this.#busy = this.#busy.then(() => this.#deps.publish(event)).catch((e) => this.#deps.onError?.(e));
+  /** One post at a time, in order. `signal`: for one that names an episode; a clear has none. */
+  #send(event: EventTemplate, signal?: AbortSignal): Promise<void> {
+    this.#busy = this.#busy.then(async () => {
+      if (signal && (signal.aborted || !this.#deps.enabled())) return;
+      await this.#deps.publish(event, signal);
+    }).catch((e) => { if (!signal?.aborted) this.#deps.onError?.(e); });
     return this.#busy;
+  }
+
+  /** Whatever names an episode and is not posted yet never will be. */
+  #cancelPending(): AbortSignal {
+    this.#pending.abort();
+    this.#pending = new AbortController();
+    return this.#pending.signal;
   }
 
   #cancelPause(): void {
@@ -108,7 +121,7 @@ export class StatusController {
     if (this.#live && this.#live.key === key && this.#live.expires - now > RENEW_WITHIN) return Promise.resolve();
     const event = listeningStatus(item, now, this.#deps.slot);
     this.#live = { key, expires: expiryFor(item, now) };
-    return this.#send(event);
+    return this.#send(event, this.#cancelPending());
   }
 
   /** Paused: clear the status if still paused after the grace period. */
@@ -129,6 +142,7 @@ export class StatusController {
   /** Forget the live status, and return the post that clears it (null: there is none). */
   drop(): EventTemplate | null {
     this.#cancelPause();
+    this.#cancelPending();
     if (!this.#live) return null;
     this.#live = null;
     return clearedStatus(this.#now(), this.#deps.slot);

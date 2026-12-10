@@ -3,6 +3,7 @@
   import { PAYMENTS } from '../../../shared/features.ts';
   import { app } from '../../lib/app.svelte.ts';
   import type { ParsedFeed } from '../../lib/feed/parse.ts';
+  import { focusAdded } from '../../lib/nav/focus.ts';
   import { suggestedSatsPerMinute } from '../../lib/value.ts';
   import { playEpisode, sats } from '../actions.ts';
   import Artwork from '../parts/Artwork.svelte';
@@ -21,6 +22,7 @@
   let error = $state('');
   let shown = $state(20);
   let busy = $state(false);
+  let list: HTMLElement | undefined = $state();
 
   async function load() {
     error = '';
@@ -87,10 +89,10 @@
       {/if}
       {#if error}
         <p class="err">{error}</p>
-        <button class="btn" data-focusable data-autofocus onclick={load}>Try again</button>
+        <button class="btn" data-focusable data-autofocus data-key="show-retry" onclick={load}>Try again</button>
       {:else if show}
         <div class="row actions" data-focus-row>
-          <button class="btn" class:primary={!subscribed} data-focusable data-autofocus={subscribed && episodes[0] ? undefined : ''} data-key="show-sub" onclick={toggleSubscribe} disabled={busy}>
+          <button class="btn" class:primary={!subscribed} data-focusable data-autofocus={subscribed && episodes[0] ? undefined : ''} data-key="show-sub" onclick={toggleSubscribe} aria-disabled={busy}>
             <Icon name={subscribed ? 'check' : 'plus'} />{subscribed ? 'Subscribed' : 'Subscribe'}
           </button>
           {#if episodes[0]}
@@ -107,11 +109,11 @@
   {#if episodes.length}
     <div class="section">
       <h2>Episodes</h2>
-      <div class="list">
+      <div class="list" bind:this={list}>
         {#each episodes.slice(0, shown) as episode (episode.id)}<EpisodeRow {episode} {show} />{/each}
       </div>
       {#if episodes.length > shown}
-        <button class="btn more" data-focusable onclick={() => (shown += 20)}>Show more ({episodes.length - shown} left)</button>
+        <button class="btn more" data-focusable data-key="show-more" onclick={() => { const from = shown; shown += 20; void focusAdded(list!, from); }}>Show more ({episodes.length - shown} left)</button>
       {/if}
     </div>
   {/if}

@@ -14,14 +14,18 @@
 
   onMount(() => {
     const stop = new AbortController();
+    // From Back, Cancel or an answer on, nothing more is listened to.
     let open = true;
+    const leave = () => { open = false; stop.abort(); };
+    const settled = app.router.whenLeaving(leave);
     api.dictate(stop.signal).then(
       (reply) => {
         if (!open) return;
-        app.router.closeDialog();
-        if (reply.ok) onText(reply.text);
+        // The words go to Search once this has closed: what they open must not meet the closing.
+        app.router.closeDialog(reply.ok ? () => onText(reply.text) : undefined);
+        if (reply.ok) return;
         // Most answers are just "not now", said calmly; only a missing voice search is a fault.
-        else if (reply.message) app.toast(reply.message, reply.error === 'invalid' || reply.error === 'unavailable' ? 'error' : 'info');
+        if (reply.message) app.toast(reply.message, reply.error === 'invalid' || reply.error === 'unavailable' ? 'error' : 'info');
       },
       () => {
         if (!open) return;
@@ -29,7 +33,7 @@
         app.toast('Voice search isn’t answering. Use the keyboard instead.', 'error');
       },
     );
-    return () => { open = false; stop.abort(); };
+    return () => { leave(); settled(); };
   });
 
   /** The OK that opened this is perhaps still held down: its repeats must not press Cancel. */

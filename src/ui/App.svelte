@@ -3,6 +3,7 @@
   import { PAYMENTS } from '../../shared/features.ts';
   import { app } from '../lib/app.svelte.ts';
   import { focusContent, focusEl, focusInitial, focusables, moveFocus, topScope } from '../lib/nav/focus.ts';
+  import { isArrow, isBrowserBack, withModifier } from '../lib/nav/keys.ts';
   import type { Tab } from '../lib/nav/router.svelte.ts';
   import Icon from './parts/Icon.svelte';
   import Logo from './parts/Logo.svelte';
@@ -63,9 +64,9 @@
       } else if (feed) router.push({ name: 'show', feedUrl: feed });
     });
     // Screens that load (a show's feed, search results) get focus when their content arrives.
-    const observer = new MutationObserver(() => { if (pendingKey || router.contentFocus) placeFocus(); });
+    const observer = new MutationObserver(() => { if (pendingKey || router.contentFocus) placeFocus(); else recoverFocus(); });
     observer.observe(mainEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-busy', 'data-autofocus', 'disabled'] });
-    return () => { clearInterval(timer); observer.disconnect(); };
+    return () => { clearInterval(timer); clearTimeout(recovery); observer.disconnect(); };
   });
 
   /** Coming back to a screen: the element to focus again, if the screen is still loading it. */
@@ -87,9 +88,9 @@
       const el = focusables(topScope()).find((e) => e.dataset.key === pendingKey);
       if (el) { pendingKey = null; focusEl(el); return; }
       if (busy()) { blur(); return; }
+      // It is not there any more: what the screen starts with, and never the menu.
       pendingKey = null;
-      focusInitial(topScope());
-      return;
+      router.contentFocus = true;
     }
     if (!router.contentFocus) return;
     if (mainEl.contains(document.activeElement)) { router.contentFocus = false; return; }
@@ -97,6 +98,27 @@
     if (result === 'wait') { blur(); return; }
     router.contentFocus = false;
     if (result === 'none') focusInitial(topScope());
+  }
+
+  /** What had the focus last, on the page itself. */
+  let lastFocus: HTMLElement | null = null;
+  let recovery: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * What had the focus went away by itself (a button replaced by what it was waiting for): focus
+   * the same thing if it is back, else what the screen starts with, so OK always does something.
+   */
+  function recoverFocus(soon = 50) {
+    if (document.activeElement !== document.body || !lastFocus) return;
+    clearTimeout(recovery);
+    // In a moment: whoever took it away may be about to place the focus themselves.
+    recovery = setTimeout(() => {
+      if (document.activeElement !== document.body || !lastFocus || router.dialogs.length || pendingKey || router.contentFocus) return;
+      if (lastFocus.isConnected && !(lastFocus as HTMLButtonElement).disabled) return;
+      pendingKey = lastFocus.dataset.key ?? null;
+      if (!pendingKey) router.contentFocus = true;
+      lastFocus = null;
+      placeFocus();
+    }, soon);
   }
 
   // Place focus after every screen change, and in every newly opened dialog.
@@ -110,27 +132,31 @@
     const opened = router.dialogs.length > lastDialogs;
     const closedAll = router.dialogs.length === 0 && lastDialogs > 0;
     lastDialogs = router.dialogs.length;
-    if (closedAll) return; // the router puts focus back where it was
+    // The router puts the focus back where it was, if that is still there.
+    if (closedAll) { void tick().then(() => recoverFocus(0)); return; }
     void tick().then(() => {
       if (opened || router.dialogs.length) { focusInitial(topScope(), opened ? null : router.restoreKey); return; }
       pendingKey = router.restoreKey;
-      if (pendingKey || router.contentFocus) placeFocus();
-      else focusInitial(topScope());
+      if (!pendingKey) router.contentFocus = true;
+      placeFocus();
     });
   });
 
   function onKey(e: KeyboardEvent) {
     if (e.defaultPrevented) return;
     if (app.player.handleMediaKey(e.key)) { e.preventDefault(); return; }
-    if (e.key.startsWith('Arrow')) {
+    // Sofa's Back reaches web apps as Alt+Left. The browser does the going back, as long as
+    // nothing here cancels the key; a dialog that is waiting for something is told straight away.
+    if (isBrowserBack(e)) { router.leaving(); return; }
+    if (withModifier(e)) return;
+    if (isArrow(e)) {
       e.preventDefault();
       router.contentFocus = false; // the user is moving focus themselves
       pendingKey = null;
       moveFocus(e.key);
       return;
     }
-    // Sofa's Back reaches web apps as Alt+Left (handled by the browser as history back).
-    // Escape and Backspace do the same on a keyboard.
+    // Escape and Backspace do the same as Back, on a keyboard.
     if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'GoBack') {
       e.preventDefault();
       router.back();
@@ -143,7 +169,7 @@
 <!-- One media element for the whole app: it plays audio, and shows video on the Now playing screen. -->
 <video bind:this={media} class="media" class:visible={showVideo} playsinline></video>
 
-<div class="page" data-focus-scope>
+<div class="page" data-focus-scope onfocusin={(e) => { lastFocus = e.target as HTMLElement; }}>
   {#if !fullscreen}
     <header>
       <Logo />

@@ -30,6 +30,11 @@ export function withoutSecret(pointer: BunkerPointer): BunkerPointer {
   return { pubkey: pointer.pubkey, relays: [...pointer.relays], secret: null };
 }
 
+/** Connected: the live signer has no more use for the secret either. */
+function forgetSecret(signer: BunkerSigner): void {
+  signer.bp = withoutSecret(signer.bp);
+}
+
 /** What this app asks the signer for: notes and statuses, nothing else. */
 export const PERMISSIONS = ['get_public_key', 'sign_event:1', 'sign_event:30315'];
 
@@ -76,6 +81,7 @@ export function startPairing(options: PairingOptions): Pairing {
   const timer = setTimeout(() => abort.abort(), options.timeoutMs ?? 5 * 60_000);
   const session = BunkerSigner.fromURI(clientSecret, uri, {}, abort.signal).then(async (signer) => {
     clearTimeout(timer);
+    forgetSecret(signer);
     const userPubkey = await signer.getPublicKey();
     return { signer: signer as Signer, saved: { clientSecret: bytesToHex(clientSecret), bunker: withoutSecret(signer.bp), userPubkey } };
   });
@@ -90,6 +96,7 @@ export async function connectBunker(input: string): Promise<{ signer: Signer; sa
   const clientSecret = generateSecretKey();
   const signer = BunkerSigner.fromBunker(clientSecret, pointer);
   await signer.connect();
+  forgetSecret(signer);
   const userPubkey = await signer.getPublicKey();
   return { signer: signer as Signer, saved: { clientSecret: bytesToHex(clientSecret), bunker: withoutSecret(pointer), userPubkey } };
 }

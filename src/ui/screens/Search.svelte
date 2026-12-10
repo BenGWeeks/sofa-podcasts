@@ -3,19 +3,25 @@
   import { api } from '../../lib/api.ts';
   import { app } from '../../lib/app.svelte.ts';
   import { focusEl } from '../../lib/nav/focus.ts';
+  import { isArrow } from '../../lib/nav/keys.ts';
   import { openShow, openSummary } from '../actions.ts';
   import Grid from '../parts/Grid.svelte';
   import Keyboard from '../parts/Keyboard.svelte';
   import Tile from '../parts/Tile.svelte';
 
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   let { query = '' }: { query?: string } = $props();
   // The screen is rebuilt for each new deep link, so the first query is all it needs.
   const initial = untrack(() => query);
-  let text = $state(initial);
-  let results = $state<PodcastSummary[]>([]);
-  let phase = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
-  let searched = $state('');
+  /** Back from a result: the same words, the same results (and the App focuses the same one). */
+  interface Kept { text: string; searched: string; results: PodcastSummary[]; phase: 'idle' | 'loading' | 'ready' | 'error' }
+  const entry = untrack(() => app.router.current);
+  const kept = untrack(() => entry.kept) as Kept | undefined;
+  let text = $state(kept?.text ?? initial);
+  let results = $state<PodcastSummary[]>(kept?.results ?? []);
+  let phase = $state<Kept['phase']>(kept?.phase ?? 'idle');
+  let searched = $state(kept?.searched ?? '');
+  onDestroy(() => { entry.kept = { text, searched, results, phase } satisfies Kept; });
   let error = $state('');
   let resultsEl: HTMLElement;
   /** The newest search: an older, slower one must not replace its results. */
@@ -47,7 +53,9 @@
     }
   }
   // A deep link (/?q=…) searches straight away.
-  if (initial) void run(initial);
+  // So does coming back to a search that had not finished.
+  if (!kept && initial) void run(initial);
+  else if (kept && (kept.phase === 'loading' || kept.phase === 'error')) void run(kept.searched);
 
   function listen() {
     if (app.router.dialogs.length) return; // already listening
@@ -55,7 +63,7 @@
   }
 </script>
 
-<svelte:window onkeydowncapture={(e) => { if (e.key.startsWith('Arrow')) moved = true; }} />
+<svelte:window onkeydowncapture={(e) => { if (isArrow(e)) moved = true; }} />
 
 <!-- aria-busy while searching: a deep link (/?q=) then lands on the first result. -->
 <section class="search" aria-busy={phase === 'loading'}>

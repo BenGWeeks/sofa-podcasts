@@ -23,6 +23,16 @@ export class NostrNotReady extends Error {}
 /** Given up (or unpaired) before anything was posted. */
 export class NostrCancelled extends Error {}
 
+export interface PublishOptions {
+  /** Give up: nothing is posted unless it is already on its way to the relays. */
+  signal?: AbortSignal;
+  /** Signed, and about to go to the relays: from here on it cannot be called back. */
+  onSending?: () => void;
+}
+
+/** The event and nothing else: whatever more a signer adds is not the person's to have posted. */
+const standard = ({ id, pubkey, created_at, kind, tags, content, sig }: VerifiedEvent): VerifiedEvent => ({ id, pubkey, created_at, kind, tags, content, sig }) as VerifiedEvent;
+
 /** Did the signer sign what it was given, and nothing else? */
 function signedAsAsked(event: VerifiedEvent, asked: EventTemplate): boolean {
   return event.kind === asked.kind && event.content === asked.content && event.created_at === asked.created_at
@@ -95,7 +105,7 @@ export class NostrClient {
     const event = await signer.signEvent(template);
     if (event.pubkey !== session.userPubkey) throw new NostrNotReady('The signer signed as someone else');
     if (!signedAsAsked(event, template)) throw new NostrNotReady('The signer changed the post, so it was not sent');
-    return event;
+    return standard(event);
   }
 
   approve(now = Date.now()): void {
@@ -117,7 +127,7 @@ export class NostrClient {
    * being waited for posts nothing, even if it signs later. Once the post is on its way to the
    * relays it is too late, and the real result is returned.
    */
-  async publish(template: EventTemplate, signal?: AbortSignal): Promise<{ event: VerifiedEvent; result: PublishResult }> {
+  async publish(template: EventTemplate, { signal, onSending }: PublishOptions = {}): Promise<{ event: VerifiedEvent; result: PublishResult }> {
     const session = this.session;
     if (!session) throw new NostrNotReady('Pair a Nostr signer first (Settings → Nostr)');
     if (!this.approved) throw new NostrNotReady('Posting has not been approved yet');
@@ -127,7 +137,10 @@ export class NostrClient {
       signal?.addEventListener('abort', () => reject(new NostrCancelled('Not posted')), { once: true });
       this.#sign(this.#signer!, session, template).then(resolve, reject);
     });
+    // The last moment it can be stopped.
     if (this.session !== session) throw new NostrCancelled('Not posted: the signer was unpaired');
+    if (signal?.aborted) throw new NostrCancelled('Not posted');
+    onSending?.();
     const result = await this.#publisher.publish(event, this.#relays());
     if (!result.ok.length) throw new Error('No relay accepted the post');
     return { event, result };

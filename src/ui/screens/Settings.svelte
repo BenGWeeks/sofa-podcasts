@@ -120,13 +120,10 @@
 
   function toggleStatus() {
     if (app.nostrShareStatus) {
-      app.nostr.setShareStatus(false);
-      app.nostrChanged();
-      void app.status.stopped(); // the signer may be slow to answer, or away
+      app.shareListening(false);
       app.toast('“Now listening” is off');
     } else {
-      app.nostr.setShareStatus(true);
-      app.nostrChanged();
+      app.shareListening(true);
       app.toast('“Now listening” is on: it shows while you play, and clears when you stop', 'ok');
     }
   }

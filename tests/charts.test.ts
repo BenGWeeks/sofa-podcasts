@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -109,6 +109,19 @@ describe('charts', () => {
     expect(JSON.parse(readFileSync(file, 'utf8')).charts['itunes:gb:top'].results).toHaveLength(2);
   });
 
+  it('writes beside the saved file under a name of its own, and leaves nothing behind', async () => {
+    const file = join(dir, 'charts.json');
+    mkdirSync(`${file}.tmp`); // what another server may be in the middle of
+    const onError = vi.fn(), chart = { at: 1, results: fromItunesRss(RSS) };
+    new FileChartStore(file, onError).set('a', chart);
+    expect(onError).not.toHaveBeenCalled();
+    expect(readdirSync(dir).sort()).toEqual(['charts.json', 'charts.json.tmp']);
+    rmSync(file); mkdirSync(join(file, 'x'), { recursive: true }); // can't be replaced
+    new FileChartStore(file, onError).set('a', chart);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(readdirSync(dir).sort()).toEqual(['charts.json', 'charts.json.tmp']);
+  });
+
   it('an old chart is served at once, then replaced', async () => {
     let now = 1000;
     const answers: Answers = { rss: RSS, lookup: LOOKUP };
@@ -157,5 +170,26 @@ describe('the rows on Home', () => {
     load.mockResolvedValue(fromItunesRss(RSS));
     await charts.refresh();
     expect(charts.top.phase).toBe('ready');
+  });
+
+  it('while Home stays open: missing rows are asked for every ten seconds, the rest again after an hour', async () => {
+    vi.useFakeTimers();
+    const load = vi.fn().mockResolvedValue(fromItunesRss(RSS));
+    const charts = new Charts(load);
+    const stop = charts.watch();
+    await vi.advanceTimersByTimeAsync(55 * 60_000);
+    const once = charts.rows.length;
+    expect(load).toHaveBeenCalledTimes(once);
+    load.mockRejectedValue(new Error('down'));
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(load).toHaveBeenCalledTimes(2 * once); // and a failure is not tried every ten seconds
+    expect(charts.top.results).toHaveLength(2);
+    load.mockResolvedValue([fromItunesRss(RSS)[0]!]);
+    await vi.advanceTimersByTimeAsync(61 * 60_000);
+    expect(charts.top.results).toHaveLength(1);
+    stop();
+    await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+    expect(load).toHaveBeenCalledTimes(3 * once);
+    vi.useRealTimers();
   });
 });

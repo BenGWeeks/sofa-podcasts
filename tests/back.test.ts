@@ -1,0 +1,259 @@
+// The whole app, driven as the remote drives it. Sofa sends Back as Alt+Left: the browser goes
+// back, but only if nothing in the app cancels the key. No server, signer, relay or microphone.
+import { flushSync, mount, unmount } from 'svelte';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Signer } from '../src/lib/nostr/index.ts';
+
+vi.mock('../src/lib/kv.ts', async (original) => {
+  const kv = await original<{ memoryKV: () => unknown }>();
+  return { ...kv, idbKV: () => kv.memoryKV() };
+});
+
+const FEED = 'https://example.com/feed';
+const item = (n: number) => `<item><title>Episode ${n}</title><guid>${n}</guid><pubDate>${new Date(Date.now() - n * 3_600_000).toUTCString()}</pubDate><description>Notes</description><podcast:chapters url="https://example.com/${n}.json"/><podcast:transcript url="https://example.com/${n}.vtt" type="text/vtt"/><enclosure url="https://example.com/${n}.mp3" type="audio/mpeg" length="1"/></item>`;
+const RSS = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>The Show</title>${Array.from({ length: 45 }, (_, i) => item(i + 1)).join('')}</channel></rss>`;
+const result = (n: number) => ({ feedUrl: `https://example.com/r${n}`, title: `Result ${n}`, author: 'Host', image: '', source: 'itunes' });
+
+let chartsUp = false;
+let dictated: AbortSignal[] = [];
+const searches: string[] = [];
+const json = (v: unknown) => new Response(JSON.stringify(v));
+vi.stubGlobal('fetch', (path: string, init?: RequestInit) => {
+  const url = new URL(path, 'http://app');
+  const target = url.searchParams.get('url') ?? '';
+  switch (url.pathname) {
+    case '/api/config': return Promise.resolve(json({ discovery: 'itunes', nostrRelays: [], envWallet: false, mockWallet: false, defaultDailyBudgetSats: 0, dictation: true, version: 't' }));
+    case '/api/trending': return Promise.resolve(chartsUp ? json({ results: [1, 2, 3].map(result) }) : new Response('{"error":"x"}', { status: 502 }));
+    case '/api/search': searches.push(url.searchParams.get('q')!); return Promise.resolve(json({ results: [1, 2, 3].map(result) }));
+    case '/api/opml/local': return Promise.resolve(json({ folder: '/f', files: [] }));
+    case '/api/fetch': return Promise.resolve(new Response(target.endsWith('.json') ? JSON.stringify({ chapters: [{ startTime: 0, title: 'A' }, { startTime: 9, title: 'B' }] }) : target.endsWith('.vtt') ? 'WEBVTT\n\n00:00.000 --> 00:09.000\nHello' : RSS));
+    case '/api/dictate': return new Promise((_r, reject) => { dictated.push(init!.signal!); init!.signal!.addEventListener('abort', () => reject(new Error('aborted'))); });
+    default: return Promise.resolve(new Response('{}', { status: 404 }));
+  }
+});
+vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+const rect = { left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10 };
+Element.prototype.getClientRects = () => [rect] as unknown as DOMRectList;
+Element.prototype.scrollTo = Element.prototype.scrollBy = () => undefined;
+HTMLMediaElement.prototype.play = async () => undefined;
+HTMLMediaElement.prototype.pause = HTMLMediaElement.prototype.load = () => undefined;
+
+const { app } = await import('../src/lib/app.svelte.ts');
+const App = (await import('../src/ui/App.svelte')).default;
+let component: Record<string, unknown>;
+
+const settle = async (ms = 80) => { await new Promise((r) => setTimeout(r, ms)); flushSync(); };
+const focused = () => (document.activeElement as HTMLElement | null)?.dataset.key ?? document.activeElement?.tagName;
+const byKey = (key: string) => document.querySelector<HTMLElement>(`[data-key="${key}"]`)!;
+function keydown(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
+  const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+  (document.activeElement ?? document.body).dispatchEvent(e);
+  return e;
+}
+/** OK: a browser presses the focused button unless the key was cancelled. */
+async function ok(repeat = false) {
+  if (!keydown('Enter', { repeat }).defaultPrevented) (document.activeElement as HTMLElement).click();
+  await settle();
+}
+/** The remote's Back. */
+async function back() {
+  keydown('Alt', { altKey: true });
+  expect(keydown('ArrowLeft', { altKey: true }).defaultPrevented, `Alt+Left cancelled on ${app.router.current.screen.name}, ${String(focused())}`).toBe(false);
+  history.back();
+  await settle();
+}
+const where = () => [app.router.current.screen.name, app.router.dialogs.length];
+async function openShow() { app.router.push({ name: 'show', feedUrl: FEED }); await settle(); }
+async function openPlayer() { byKey('show-latest').click(); await settle(); }
+
+beforeAll(async () => {
+  component = mount(App, { target: document.body });
+  await settle(300);
+});
+afterAll(() => unmount(component));
+beforeEach(async () => {
+  if (app.router.current.screen.name !== 'home' || app.router.stack.length > 1 || app.router.dialogs.length) { app.router.openTab({ name: 'home' }); await settle(); }
+  app.toasts = [];
+  dictated = [];
+});
+
+describe('Back (Alt+Left) goes back one step, from everywhere', () => {
+  it('from Settings, Library and Search to Home, and on Home asks Sofa for its home screen', async () => {
+    for (const name of ['settings', 'library', 'search'] as const) {
+      app.router.openTab({ name });
+      await settle();
+      expect(where()).toEqual([name, 0]);
+      await back();
+      expect(where()).toEqual(['home', 0]);
+      expect(document.title).not.toContain('[sofa:home]');
+    }
+    await back();
+    expect(document.title).toContain('[sofa:home]');
+    expect(where()).toEqual(['home', 0]);
+  });
+
+  it('through transcript, chapters, Now playing (also on the progress bar) and the show, without skipping or pausing', async () => {
+    await openShow();
+    await openPlayer();
+    const skip = vi.spyOn(app.player, 'skip');
+    for (const name of ['transcript', 'chapters'] as const) {
+      app.router.push({ name });
+      await settle();
+      expect(where()).toEqual([name, 0]);
+      await back();
+      expect(where()).toEqual(['player', 0]);
+    }
+    byKey('np-scrub').focus();
+    expect(keydown('ArrowLeft').defaultPrevented).toBe(true); // the arrow alone does skip
+    expect(skip).toHaveBeenCalledTimes(1);
+    await back();
+    expect(skip).toHaveBeenCalledTimes(1);
+    expect(where()).toEqual(['show', 0]);
+    await back();
+    expect(where()).toEqual(['home', 0]);
+  });
+
+  it('closes a dialog first: notes, share, confirm, keyboard', async () => {
+    await openShow();
+    const episode = app.library.episodes[FEED]![0]!, show = app.library.show(FEED);
+    const noop = () => undefined;
+    for (const dialog of [{ kind: 'episode', episode, show }, { kind: 'share', episode, show }, { kind: 'confirm', title: 'Sure?', body: '', confirmLabel: 'Yes', onConfirm: noop }, { kind: 'keyboard', title: 'Type', onSubmit: noop }] as const) {
+      app.router.openDialog(dialog);
+      await settle();
+      if (dialog.kind === 'episode') document.querySelector<HTMLElement>('.notes')!.focus();
+      expect(where()).toEqual(['show', 1]);
+      await back();
+      expect(where(), dialog.kind).toEqual(['show', 0]);
+    }
+  });
+
+  it.each([['ArrowLeft', { altKey: true }], ['ArrowRight', { altKey: true }], ['ArrowUp', { ctrlKey: true }], ['ArrowDown', { metaKey: true }]])('%s with %o is left to the browser and Sofa', (key, init) => {
+    const before = focused();
+    expect(keydown(key, init).defaultPrevented).toBe(false);
+    expect(focused()).toBe(before);
+  });
+});
+
+describe('the microphone, with OK held, let go and pressed', () => {
+  it('one request a press; Cancel is not pressed by the same hold; Back tells Sofa at once', async () => {
+    byKey('tab-search').click();
+    await settle();
+    expect(focused()).toBe('search-mic');
+    await ok();
+    for (let i = 0; i < 5; i++) await ok(true);
+    expect(dictated).toHaveLength(1);
+    expect(where()).toEqual(['search', 1]);
+    await ok(); // a fresh press is Cancel
+    expect(dictated[0]!.aborted).toBe(true);
+    expect(where()).toEqual(['search', 0]);
+    await ok();
+    expect(dictated).toHaveLength(2);
+    // The request is stopped by the key itself, before the browser has gone back.
+    keydown('ArrowLeft', { altKey: true });
+    expect(dictated[1]!.aborted).toBe(true);
+    history.back();
+    await settle();
+    expect(where()).toEqual(['search', 0]);
+    expect(app.toasts).toHaveLength(0);
+  });
+});
+
+describe('Share and Back', () => {
+  const saved = { clientSecret: '1'.repeat(64), bunker: { pubkey: '2'.repeat(64), relays: ['wss://relay.example.com'], secret: null }, userPubkey: '3'.repeat(64) };
+  it('Back stops the post the moment it is pressed, not when the browser has gone back', async () => {
+    await openShow();
+    const signEvent = vi.fn<Signer['signEvent']>(() => new Promise(() => undefined));
+    app.nostr.adopt({ getPublicKey: async () => saved.userPubkey, signEvent }, saved);
+    app.nostr.approve();
+    app.nostrChanged();
+    app.router.openDialog({ kind: 'share', episode: app.library.episodes[FEED]![0]!, show: app.library.show(FEED) });
+    await settle();
+    document.querySelector<HTMLElement>('[role=dialog] .primary')!.click();
+    await settle();
+    expect(signEvent).toHaveBeenCalledTimes(1);
+    keydown('ArrowLeft', { altKey: true });
+    await settle(); // the browser has not gone back yet
+    expect(where()).toEqual(['show', 1]);
+    expect(app.toasts).toMatchObject([{ text: 'Not posted' }]);
+    history.back();
+    await settle();
+    expect(where()).toEqual(['show', 0]);
+    app.unpairNostr();
+  });
+});
+
+describe('the focus is never lost', () => {
+  it('Back from a search result: the same words, results and result, without searching again', async () => {
+    app.router.openTab({ name: 'search' });
+    await settle();
+    for (const c of 'rome') keydown(c);
+    keydown('Enter');
+    await settle();
+    expect(focused()).toBe('res-https://example.com/r1');
+    byKey('res-https://example.com/r2').focus();
+    const before = searches.length;
+    await ok();
+    expect(where()).toEqual(['show', 0]);
+    await back();
+    expect(where()).toEqual(['search', 0]);
+    expect(focused()).toBe('res-https://example.com/r2');
+    expect(document.querySelector('.field')!.textContent).toContain('rome');
+    expect(searches).toHaveLength(before);
+  });
+
+  it('Subscribe keeps the focus while it saves', async () => {
+    await openShow();
+    byKey('show-sub').focus();
+    (document.activeElement as HTMLElement).click();
+    flushSync();
+    expect((document.activeElement as HTMLButtonElement).disabled).toBe(false);
+    await settle();
+    expect(focused()).toBe('show-sub');
+    expect(app.library.isSubscribed(FEED)).toBe(true);
+  });
+
+  it('Show more goes to the first of the new episodes, on a show and on Home, also when it was the last time', async () => {
+    await openShow();
+    const id = (n: number) => `ep-play-${FEED}\u0001${n}`;
+    for (const first of [21, 41]) {
+      byKey('show-more').focus();
+      await ok();
+      expect(focused()).toBe(id(first));
+    }
+    expect(byKey('show-more')).toBeNull();
+    await back();
+    byKey('home-more').focus();
+    await ok();
+    expect(focused()).toBe(id(4));
+  });
+
+  it('Back to something that has gone starts on the page, not on the Home tab', async () => {
+    await openShow();
+    (document.activeElement as HTMLElement).blur(); // left with nothing focused
+    app.router.push({ name: 'settings' } as never);
+    await settle();
+    await back();
+    expect(where()).toEqual(['show', 0]);
+    expect(focused()).toBe('show-latest');
+  });
+
+  it('during a chart outage the button stays put while the charts are asked for again; then the first show has the focus', async () => {
+    await app.library.unsubscribe(FEED);
+    app.library.progress = {};
+    const { charts, CHART_RETRY_MS } = await import('../src/lib/charts.svelte.ts');
+    expect(CHART_RETRY_MS).toBe(10_000);
+    app.router.openTab({ name: 'search' });
+    await settle();
+    app.router.openTab({ name: 'home' });
+    await settle();
+    const button = byKey('home-retry');
+    expect(document.activeElement).toBe(button);
+    await charts.refresh(); // what the timer does
+    await settle();
+    expect(document.activeElement).toBe(button);
+    chartsUp = true;
+    await charts.refresh();
+    await settle(150);
+    expect(String(focused())).toMatch(/^home-top-/);
+  });
+});

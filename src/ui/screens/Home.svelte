@@ -3,6 +3,7 @@
   import { api } from '../../lib/api.ts';
   import { app } from '../../lib/app.svelte.ts';
   import { charts } from '../../lib/charts.svelte.ts';
+  import { focusAdded } from '../../lib/nav/focus.ts';
   import { openShow, openSummary } from '../actions.ts';
   import EpisodeCard from '../parts/EpisodeCard.svelte';
   import EpisodeRow from '../parts/EpisodeRow.svelte';
@@ -10,6 +11,7 @@
   import Tile from '../parts/Tile.svelte';
   const lib = app.library;
   let more = $state(3);
+  let list: HTMLElement | undefined = $state();
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   const subscribed = $derived(lib.subscribedKeys.length > 0);
@@ -48,11 +50,11 @@
         {#if lib.refreshing}<span class="muted small">Checking your shows…</span>{/if}
       </div>
       {#if lib.newEpisodes.length}
-        <div class="list">
+        <div class="list" bind:this={list}>
           {#each lib.newEpisodes.slice(0, more) as episode (episode.id)}<EpisodeRow {episode} showTitle />{/each}
         </div>
         {#if lib.newEpisodes.length > more}
-          <button class="btn more" data-focusable data-key="home-more" onclick={() => (more += 10)}>Show more</button>
+          <button class="btn more" data-focusable data-key="home-more" onclick={() => { const from = more; more += 10; void focusAdded(list!, from); }}>Show more</button>
         {/if}
       {:else}
         <p class="muted">You’re all caught up: nothing new in the last 30 days.</p>

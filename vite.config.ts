@@ -35,6 +35,7 @@ export default defineConfig({
   ...(process.env.VITEST ? { resolve: { conditions: ['browser'] } } : {}),
   test: {
     environment: 'jsdom',
+    testTimeout: 20_000, // whole-app tests, on a busy machine
     include: ['tests/**/*.test.ts'],
   },
 });

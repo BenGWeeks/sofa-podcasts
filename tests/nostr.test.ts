@@ -192,13 +192,64 @@ describe('NostrClient posting rules', () => {
     const client = new NostrClient(memoryStorage(), pub, () => ['wss://r.example']);
     client.adopt(slow.signer, saved);
     client.approve();
-    const posting = client.publish(shareNote(item, 1), stop.signal);
+    const posting = client.publish(shareNote(item, 1), { signal: stop.signal });
     stop.abort();
     await expect(posting).rejects.toThrow(NostrCancelled);
     slow.sign();
     await flush();
     expect(pub.sent).toHaveLength(0);
-    await expect(client.publish(shareNote(item, 1), stop.signal)).rejects.toThrow(NostrCancelled);
+    await expect(client.publish(shareNote(item, 1), { signal: stop.signal })).rejects.toThrow(NostrCancelled);
+  });
+
+  it('is asked once more right before the relays, and says when it is too late to stop', async () => {
+    const pub = new MockPublisher(), stop = new AbortController(), onSending = vi.fn();
+    // Given up in the very moment the signature arrives.
+    const signer: Signer = { getPublicKey: async () => userPubkey, signEvent: async (t) => { const e = finalizeEvent(t, userSk); queueMicrotask(() => queueMicrotask(() => stop.abort())); return e; } };
+    const client = new NostrClient(memoryStorage(), pub, () => ['wss://r.example']);
+    client.adopt(signer, saved);
+    client.approve();
+    await expect(client.publish(shareNote(item, 1), { signal: stop.signal, onSending })).rejects.toThrow(NostrCancelled);
+    expect(onSending).not.toHaveBeenCalled();
+    expect(pub.sent).toHaveLength(0);
+    client.adopt(fakeSigner(), saved);
+    const late = new AbortController();
+    await client.publish(shareNote(item, 1), { signal: late.signal, onSending: () => { expect(pub.sent).toHaveLength(0); late.abort(); } });
+    expect(pub.sent).toHaveLength(1);
+  });
+
+  it('sends the relays the standard fields only, whatever the signer adds', async () => {
+    const pub = new MockPublisher();
+    const signer: Signer = { getPublicKey: async () => userPubkey, signEvent: async (t) => Object.assign(finalizeEvent(t, userSk), { device: 'my phone' }) };
+    const client = new NostrClient(memoryStorage(), pub, () => ['wss://r.example']);
+    client.adopt(signer, saved);
+    client.approve();
+    await client.publish(shareNote(item, 1));
+    expect(Object.keys(pub.sent[0]!.event).sort()).toEqual(['content', 'created_at', 'id', 'kind', 'pubkey', 'sig', 'tags']);
+    expect(verifyEvent(JSON.parse(JSON.stringify(pub.sent[0]!.event)))).toBe(true);
+  });
+
+  it('a listening status still waiting for the signer is never posted once sharing is off or the phone unpaired; only the clear is', async () => {
+    for (const how of ['off', 'unpaired'] as const) {
+      const pub = new MockPublisher(), waiting: (() => void)[] = [];
+      const signer: Signer = { getPublicKey: async () => userPubkey, signEvent: (t) => new Promise((resolve) => { waiting.push(() => resolve(finalizeEvent(t, userSk))); }) };
+      const client = new NostrClient(memoryStorage(), pub, () => ['wss://r.example']);
+      client.adopt(signer, saved);
+      client.approve();
+      client.setShareStatus(true);
+      const status = new StatusController({ enabled: () => client.statusAllowed, publish: async (e, signal) => { await client.publish(e, { signal }); } });
+      void status.playing(item); // with the signer
+      void status.playing({ ...item, title: 'Secret' }); // behind it
+      await flush();
+      if (how === 'off') { client.setShareStatus(false); void status.stopped(); } else void client.unpair(status.drop());
+      for (let i = 0; i < 5; i++) { for (const sign of waiting.splice(0)) sign(); await flush(); }
+      expect(pub.sent.map((s) => s.event.content), how).toEqual(['']);
+      // A phone paired next gets none of it either.
+      client.adopt(fakeSigner(), saved);
+      client.approve();
+      client.setShareStatus(true);
+      await flush();
+      expect(pub.sent).toHaveLength(1);
+    }
   });
 
   it('unpairing is immediate; the status is cleared afterwards with the old signer, and nothing else is posted', async () => {
@@ -238,14 +289,17 @@ describe('NostrClient posting rules', () => {
   it('the bunker’s secret is not kept after connecting', async () => {
     const pointer = { pubkey: '2'.repeat(64), relays: ['wss://relay.example.com'], secret: 'hush' };
     const connect = vi.fn(async () => {});
-    const fake = { bp: pointer, connect, getPublicKey: async () => userPubkey } as unknown as BunkerSigner;
-    const fromBunker = vi.spyOn(BunkerSigner, 'fromBunker').mockReturnValue(fake);
-    const fromURI = vi.spyOn(BunkerSigner, 'fromURI').mockResolvedValue(fake);
+    const fake = () => ({ bp: { ...pointer }, connect, getPublicKey: async () => userPubkey }) as unknown as BunkerSigner;
+    const fromBunker = vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(fake);
+    const fromURI = vi.spyOn(BunkerSigner, 'fromURI').mockImplementation(async () => fake());
     const typed = await connectBunker(`bunker://${pointer.pubkey}?relay=wss%3A%2F%2Frelay.example.com&secret=hush`);
     expect(fromBunker.mock.calls[0]![1].secret).toBe('hush'); // needed to connect
     expect(connect).toHaveBeenCalled();
     const scanned = await startPairing({ relays: pointer.relays, appName: 'x' }).session;
-    for (const { saved: s } of [typed, scanned]) expect(s.bunker).toEqual({ ...pointer, secret: null });
+    for (const { saved: s, signer } of [typed, scanned]) {
+      expect(s.bunker).toEqual({ ...pointer, secret: null });
+      expect((signer as unknown as BunkerSigner).bp).toEqual({ ...pointer, secret: null });
+    }
     fromBunker.mockRestore();
     fromURI.mockRestore();
   });

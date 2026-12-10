@@ -3,6 +3,7 @@
   import { app } from '../../lib/app.svelte.ts';
   import { tocChapters } from '../../lib/feed/chapters.ts';
   import { formatClock } from '../../lib/library/core.ts';
+  import { isArrow } from '../../lib/nav/keys.ts';
   import { SKIP_BACK, SKIP_FORWARD } from '../../lib/player/player.svelte.ts';
   import { effectiveValue } from '../../lib/value.ts';
   import Artwork from '../parts/Artwork.svelte';
@@ -31,6 +32,7 @@
   });
 
   function scrubKey(e: KeyboardEvent) {
+    if (!isArrow(e)) return; // Alt+Left is Back
     if (e.key === 'ArrowLeft') { e.preventDefault(); p.skip(-SKIP_BACK); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); p.skip(SKIP_FORWARD); }
   }
@@ -67,7 +69,8 @@
         <span class="times small"><span>{formatClock(p.position)}</span><span class="hint">◀ {SKIP_BACK} s · OK play/pause · {SKIP_FORWARD} s ▶</span><span>-{formatClock(Math.max(0, p.duration - p.position))}</span></span>
       </button>
 
-      <div class="row transport">
+      <!-- One row for the focus too: Down leaves it, Left and Right run along it. -->
+      <div class="row transport" data-focus-row>
         <button class="btn round" data-focusable data-key="np-prev" onclick={() => p.previous()} aria-label="Previous chapter"><Icon name="prev" /></button>
         <button class="btn round" data-focusable data-key="np-back" onclick={() => p.skip(-SKIP_BACK)} aria-label="Back {SKIP_BACK} seconds"><Icon name="back15" /><span>{SKIP_BACK}</span></button>
         <button class="btn round big" data-focusable data-autofocus data-key="np-play" onclick={() => p.toggle()} aria-label={p.playing ? 'Pause' : 'Play'}><Icon name={p.playing ? 'pause' : 'play'} /></button>
@@ -108,8 +111,8 @@
   .times { display: flex; justify-content: space-between; color: var(--muted); }
   .hint { opacity: 0; transition: opacity 150ms; }
   .scrub:focus .hint { opacity: 1; color: var(--fg); }
-  .transport { gap: 1.4rem; }
-  .round { min-width: 5.6rem; justify-content: center; }
+  .transport { gap: 1rem; flex-wrap: nowrap; }
+  .round { min-width: 5.6rem; padding-inline: 1.6rem; justify-content: center; }
   .big { min-width: 8rem; min-height: 6.4rem; }
   .big :global(.icon) { width: 3rem; height: 3rem; }
   .extras .btn { font-size: 1.45rem; }

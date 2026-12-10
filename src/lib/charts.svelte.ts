@@ -7,6 +7,8 @@ import { CHARTS, type ChartId, type PodcastSummary } from '../../shared/api.ts';
 import { api } from './api.ts';
 
 const CACHE_MS = 10 * 60_000;
+/** While Home stays open, its charts are looked at again this often. */
+export const CHART_STALE_MS = 60 * 60_000;
 export const CHART_RETRY_MS = 10_000;
 
 export interface ChartRow {
@@ -20,6 +22,7 @@ export class Charts {
   rows = $state<ChartRow[]>(CHARTS.map(({ id, title }) => ({ id, title, results: [], phase: 'idle' })));
   top = $derived(this.rows[0]!);
   #at = new Map<ChartId, number>();
+  #busy = new Set<ChartId>();
   #load: (id: ChartId) => Promise<PodcastSummary[]>;
 
   constructor(load: (id: ChartId) => Promise<PodcastSummary[]> = api.chart) { this.#load = load; }
@@ -27,20 +30,24 @@ export class Charts {
   /** Load what is missing or old. A row that already shows something keeps showing it meanwhile. */
   async refresh(now = Date.now()): Promise<void> {
     await Promise.all(this.rows.map(async (row) => {
-      if (row.phase === 'loading' || (row.results.length && now - (this.#at.get(row.id) ?? 0) < CACHE_MS)) return;
-      row.phase = 'loading';
+      if (this.#busy.has(row.id) || (row.results.length && now - (this.#at.get(row.id) ?? 0) < CACHE_MS)) return;
+      this.#busy.add(row.id);
+      // Trying again behind an error keeps saying so: what is on the screen (and has the focus) stays.
+      if (row.phase === 'idle') row.phase = 'loading';
       try {
         const results = await this.#load(row.id);
-        if (results.length) { row.results = results; this.#at.set(row.id, now); }
+        if (results.length) row.results = results;
         row.phase = row.results.length ? 'ready' : 'error';
       } catch { row.phase = row.results.length ? 'ready' : 'error'; }
+      if (row.results.length) this.#at.set(row.id, now);
+      this.#busy.delete(row.id);
     }));
   }
 
-  /** While Home is open: load, and try again every few seconds while a row is missing. */
+  /** While Home is open: load, try again every few seconds while a row is missing, and look again now and then. */
   watch(): () => void {
     void this.refresh();
-    const timer = setInterval(() => { if (this.rows.some((r) => !r.results.length)) void this.refresh(); }, CHART_RETRY_MS);
+    const timer = setInterval(() => { if (this.rows.some((r) => !r.results.length || Date.now() - (this.#at.get(r.id) ?? 0) > CHART_STALE_MS)) void this.refresh(); }, CHART_RETRY_MS);
     return () => clearInterval(timer);
   }
 }

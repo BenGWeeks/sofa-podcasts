@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { withModifier } from '../../lib/nav/keys.ts';
   import Icon from './Icon.svelte';
   /**
    * On-screen keyboard for the remote: arrows and OK. A real keyboard works too (typing, Delete,
@@ -26,7 +27,9 @@
   const symbols = ['1234567890', '@:/?=&+_#%', '!\'"()*~,;$', '<>[]{}|\\^`'];
   const rows = $derived((page === 'abc' ? letters : symbols).map((r) => [...r].map((c) => (shift && page === 'abc' ? c.toUpperCase() : c))));
 
-  function type(text: string) {
+  function type(raw: string) {
+    // Pasted line breaks and the like would be invisible in the box.
+    const text = raw.replace(/\p{Cc}+/gu, ' ');
     value = (value + text).slice(0, 4096);
     if (shift && page === 'abc') shift = false;
   }
@@ -38,7 +41,7 @@
 
   $effect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (withModifier(e)) return;
       // A dialog opened over this keyboard takes the keys.
       const scopes = document.querySelectorAll('[data-focus-scope]');
       if (!scopes[scopes.length - 1]?.contains(root)) return;
@@ -51,7 +54,7 @@
         return;
       }
       if (e.key === 'Backspace') { e.preventDefault(); typing = true; del(); return; }
-      if (e.key.length === 1) {
+      if (e.key.length === 1 && !/\p{Cc}/u.test(e.key)) {
         e.preventDefault();
         typing = true;
         type(e.key);

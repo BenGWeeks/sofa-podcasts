@@ -3,6 +3,7 @@
   import { PAYMENTS } from '../../../shared/features.ts';
   import { app } from '../../lib/app.svelte.ts';
   import { formatDate, formatDuration } from '../../lib/library/core.ts';
+  import { isArrow } from '../../lib/nav/keys.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import { effectiveValue } from '../../lib/value.ts';
   import { openShow, playEpisode } from '../actions.ts';
@@ -29,6 +30,7 @@
 
   /** Up/Down scroll the notes until they reach an end, then move focus as usual. */
   function scrollNotes(e: KeyboardEvent) {
+    if (!isArrow(e)) return;
     const step = notes.clientHeight * 0.6;
     if (e.key === 'ArrowDown' && moreBelow) { e.preventDefault(); notes.scrollBy({ top: step, behavior: 'smooth' }); }
     else if (e.key === 'ArrowUp' && moreAbove) { e.preventDefault(); notes.scrollBy({ top: -step, behavior: 'smooth' }); }

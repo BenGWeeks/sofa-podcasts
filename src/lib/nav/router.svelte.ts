@@ -38,6 +38,8 @@ interface Entry {
   screen: Screen;
   /** data-key of the element focused when we left it, to restore on return. */
   focusKey?: string | null;
+  /** What the screen wants back when it is returned to (Search: the words and the results). */
+  kept?: unknown;
 }
 
 export const HOME_MARKER = '[sofa:home]';
@@ -59,6 +61,8 @@ export class Router {
   #baseTitle = 'Sofa Podcasts';
   #titleTimer: ReturnType<typeof setTimeout> | null = null;
   #skipPops = 0;
+  #onLeaving: (() => void) | null = null;
+  #afterClose: (() => void) | null = null;
 
   start(win: Window = window): void {
     win.history.replaceState({ [GUARD]: true }, '');
@@ -92,9 +96,28 @@ export class Router {
     history.pushState({ depth: this.stack.length, dialogs: this.dialogs.length }, '');
   }
 
-  /** Close the top dialog (as Back would). */
-  closeDialog(): void {
-    if (this.dialogs.length) history.back();
+  /**
+   * Close the top dialog (as Back would). The browser does that a moment later: `after` runs
+   * once the dialog has gone and the focus is back.
+   */
+  closeDialog(after?: () => void): void {
+    if (!this.dialogs.length) { after?.(); return; }
+    this.#afterClose = after ?? null;
+    this.back();
+  }
+
+  /**
+   * For a dialog that waits for something (a signature, speech): `stop` is called as soon as Back
+   * is asked for, before the browser has gone back. Returns a function that takes it off again.
+   */
+  whenLeaving(stop: () => void): () => void {
+    this.#onLeaving = stop;
+    return () => { if (this.#onLeaving === stop) this.#onLeaving = null; };
+  }
+
+  /** Back has been asked for. */
+  leaving(): void {
+    this.#onLeaving?.();
   }
 
   /** Go to a top-level tab, clearing anything stacked above. */
@@ -123,6 +146,7 @@ export class Router {
   }
 
   back(): void {
+    this.leaving();
     history.back();
   }
 
@@ -147,7 +171,9 @@ export class Router {
       this.dialogs = this.dialogs.slice(0, dialogs);
       if (depth >= this.stack.length) {
         const back = closing?.returnFocus;
-        queueMicrotask(() => { if (back?.isConnected) back.focus({ preventScroll: true }); });
+        const after = this.#afterClose;
+        this.#afterClose = null;
+        queueMicrotask(() => { if (back?.isConnected) back.focus({ preventScroll: true }); after?.(); });
         return;
       }
     }

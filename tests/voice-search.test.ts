@@ -1,4 +1,5 @@
-// The microphone button, as a remote meets it. The server is a fake: no microphone, no Sofa.
+// The microphone button and what it answers. The server is a fake: no microphone, no Sofa.
+// Held, released and pressed for real, with Back: tests/back.test.ts.
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DictationReply } from '../shared/api.ts';
@@ -14,6 +15,7 @@ const ListenDialog = (await import('../src/ui/dialogs/ListenDialog.svelte')).def
 
 let answer: (reply: DictationReply) => void, fail: (e: Error) => void;
 let signals: AbortSignal[];
+let afterClose: (() => void) | undefined;
 const mounted: Record<string, unknown>[] = [];
 const onText = vi.fn();
 const config = { discovery: 'itunes' as const, nostrRelays: [], envWallet: false, mockWallet: false, defaultDailyBudgetSats: 0, version: 't' };
@@ -26,7 +28,7 @@ beforeEach(() => {
   app.router.dialogs = [];
   app.toasts = [];
   vi.spyOn(api, 'dictate').mockImplementation((signal) => { signals.push(signal); return new Promise((res, rej) => { answer = res; fail = rej; }); });
-  vi.spyOn(app.router, 'closeDialog').mockImplementation(() => { app.router.dialogs = []; });
+  vi.spyOn(app.router, 'closeDialog').mockImplementation((after) => { app.router.dialogs = []; afterClose = after; });
 });
 afterEach(() => { for (const c of mounted.splice(0)) void unmount(c); });
 
@@ -70,16 +72,19 @@ describe('listening', () => {
     flushSync();
   }
 
-  it('asks once and hands over the words', async () => {
+  it('asks once, and hands over the words when it has closed', async () => {
     listen();
     expect(api.dictate).toHaveBeenCalledTimes(1);
     answer({ ok: true, text: 'history of rome' });
     await settle();
+    expect(app.router.closeDialog).toHaveBeenCalledTimes(1);
+    expect(onText).not.toHaveBeenCalled(); // the browser has still to go back
+    afterClose!();
     expect(onText).toHaveBeenCalledExactlyOnceWith('history of rome');
     expect(app.toasts).toHaveLength(0);
   });
 
-  it.each([['busy', 'info'], ['rate_limited', 'info'], ['locked', 'info'], ['failed', 'info'], ['invalid', 'error']] as const)('%s is said once, as "%s", and not tried again', async (error, tone) => {
+  it.each([['busy', 'info'], ['rate_limited', 'info'], ['locked', 'info'], ['failed', 'info'], ['invalid', 'error'], ['unavailable', 'error']] as const)('%s is said once, as "%s", and not tried again', async (error, tone) => {
     listen();
     answer({ ok: false, error, message: 'Short words' });
     await settle();
@@ -107,17 +112,20 @@ describe('listening', () => {
     expect(app.toasts).toHaveLength(0);
   });
 
+  it('an answer that arrives after Back was asked for, but before it has closed, is ignored', async () => {
+    listen();
+    app.router.leaving();
+    expect(signals[0]!.aborted).toBe(true);
+    answer({ ok: true, text: 'late' });
+    await settle();
+    expect(app.router.closeDialog).not.toHaveBeenCalled();
+    expect(onText).not.toHaveBeenCalled();
+  });
+
   it('says so if the app’s own server is gone', async () => {
     listen();
     fail(new Error('down'));
     await settle();
     expect(app.toasts).toHaveLength(1);
-  });
-
-  it('the OK still held from opening it does not press Cancel; a new press does', () => {
-    listen();
-    const cancel = document.querySelector('button')!;
-    expect(key(cancel, true).defaultPrevented).toBe(true);
-    expect(key(cancel, false).defaultPrevented).toBe(false);
   });
 });

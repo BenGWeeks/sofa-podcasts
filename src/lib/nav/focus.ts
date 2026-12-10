@@ -136,6 +136,12 @@ export function moveFocus(key: string): boolean {
   return focusEl(others.filter((el) => rowOf(el) === target).reduce((a, b) => (away(b) < away(a) ? b : a)));
 }
 
+/** After "Show more": focus the first of the rows that were added (the button has moved, or gone). */
+export async function focusAdded(list: HTMLElement, from: number): Promise<void> {
+  await tick();
+  focusEl(list.children[Math.min(from, list.children.length - 1)]?.querySelector<HTMLElement>('[data-focusable]'));
+}
+
 /**
  * Call before a change that may remove `row` (a list item) with the focus in it; call the
  * result after. If the row went, the focus moves to the same button of the row that took its
