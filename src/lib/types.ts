@@ -12,19 +12,13 @@ export interface Show {
   link: string;
   podcastGuid?: string;
   /**
-   * The feed's own identity when this copy was fetched: the https address it was finally read
-   * from (after redirects) and its `podcast:guid`, if it has one. A boost pays only from a feed
-   * read again from that same address (and with that guid): never another show's.
+   * What this read of the feed said of its identity: the https address it was finally read from
+   * (after redirects) and its strict `podcast:guid`, if it has one. The show's identity itself is
+   * pinned apart from this, in the library (Library.pins): a read only adds to it or marks it moved.
    */
   finalUrl?: string;
   feedGuid?: string;
-  /**
-   * The feed's identity when the show was first read (or first read by this version), never
-   * changed by a refresh: every episode copy takes its identity from this.
-   */
-  pinned?: SavedFeed;
-  /** A later read came from another address, or with another podcast:guid: tips are off for it. */
-  moved?: true;
+
   /** podcast:medium (podcast, music, video, audiobook…). */
   medium?: string;
   value?: ValueBlock;
@@ -57,10 +51,7 @@ export interface Episode {
   season?: number;
   episode?: number;
   isVideo: boolean;
-  /**
-   * The feed this copy was read from (its show's finalUrl and feedGuid then). Kept with the
-   * episode, so a copy in the queue or the player still knows it after the show has moved.
-   */
+  /** Saved by earlier test versions: what this copy's read said of the feed. Only an upgrade reads it. */
   feed?: SavedFeed;
 }
 

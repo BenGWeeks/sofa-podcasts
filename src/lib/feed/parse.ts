@@ -4,7 +4,8 @@
  */
 import type { Episode, Show, TranscriptLink } from '../types.ts';
 import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../value.ts';
-import { attr, child, children, parseXml, plainText, safeUrl, text } from './xml.ts';
+import { attr, child, children, parsedAsWritten, parseXml, plainText, safeUrl, text } from './xml.ts';
+import { channelGuidOf, rssChannel } from './strict.ts';
 
 export class FeedError extends Error {}
 
@@ -182,6 +183,10 @@ export function parseFeed(xml: string, feedUrl: string): ParsedFeed {
   };
   const guid = text(child(channel, 'podcast', 'guid'));
   if (guid) show.podcastGuid = guid;
+  // The strict one (the show's identity), from this same parse: only of XML as written, and only
+  // the one channel of an rss root. The feed is never parsed a second time, in full, for it.
+  const strict = parsedAsWritten(doc) && rssChannel(doc) === channel ? channelGuidOf(channel) : undefined;
+  if (strict) show.feedGuid = strict;
   const medium = text(child(channel, 'podcast', 'medium')).toLowerCase();
   if (medium) show.medium = medium;
   const value = lightningValue(channel);

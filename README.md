@@ -45,7 +45,7 @@ It is its own app with its own design, and is not affiliated with any other podc
   Nostr Wallet Connect, kept by the server, adds keysend splits and one-press boosts, off by
   default and with a daily budget (see [Payment safety](#payment-safety)). Streaming sats (per
   minute of listening) are not in this version; they come later.
-- **Nostr.** A Share button (a plain kind 1 note with the episode, the show and the time), and boost messages can also go to Nostr. Signing only through a NIP-46 remote
+- **Nostr.** A Share button (a plain kind 1 note with the time you're at), and boost messages can also go to Nostr. Signing only through a NIP-46 remote
   signer such as Amber: your key stays on your phone (see [Nostr](#nostr)).
 
 ## Quick start (a development PC)
@@ -97,18 +97,25 @@ there is no budget for this: every payment is approved on the phone.
   takes recipients from another feed, pays nothing when it can't tell which item is meant, and
   shows who will be paid before anything is. What a publisher contradicts in their own feed
   (two items sharing an audio file, an XHTML guid beside a real one) is accepted as theirs.
-- **Each show's feed identity is pinned once.** The first time the library reads a show (for a
-  show saved by an older version: the first time this version reads it), it pins the https
-  address the feed was finally read from (after redirects) and the channel's `podcast:guid`
-  (exactly one, in the podcast namespace, directly in the channel: one strict reader, shared
-  with the boost). No refresh changes that. Every episode copy (in the library, Up next, the
-  player) carries the pinned identity, never a later read's. A later read from another address,
-  or with a different `podcast:guid` (where both have one), marks the show **moved**, for good:
-  Boost then says "This show's feed has moved, so tips are off for it." Otherwise Boost reads
-  the feed again and pays only if it was finally read from exactly the pinned address (and,
-  where both have one, with the same `podcast:guid`), for an episode copy carrying that same
-  identity, naming the show as the library has it. An episode saved before this says "This
-  episode can't be tipped from here" until its show is read again.
+- **Each show's feed identity is pinned once, and kept apart from the show.** The library keeps
+  a pin per show (`pins`: the https address its feed was finally read from after redirects, its
+  `podcast:guid`, whether it has moved, and when it was first seen), for as long as the show is
+  subscribed or any saved episode (Up next, Continue listening, progress) is one of its; a
+  refresh replaces the show but never the pin.
+  - The first read of a show pins it. The guid is read strictly (exactly one, in the podcast
+    namespace, directly in the channel), inside the library's one size-bounded parse of the feed.
+  - A pin with no guid takes the first strict guid read at its address.
+  - A read from another address, or with a different guid, marks the show **moved**, for good,
+    whether a refresh sees it or Boost's own read of the feed. Boost then says "This show's feed
+    has moved, so tips are off for it", at once, even while it is open (a code on screen goes).
+  - A read of a moved feed rewrites no saved episode (Up next, Continue listening).
+  - **Upgrading** pins from what was saved, never from a fresh read: the address a show or a
+    saved episode was finally read from (an earlier copy's guid isn't trusted: the guid is then
+    not known yet). A show saved with no such address (any show saved by an earlier release) has
+    tips off until you unsubscribe and subscribe to it again: subscribing is your choice of feed.
+
+  Boost reads the feed again and pays only if it was finally read from exactly the pinned address
+  (and, where both have one, with the same `podcast:guid`).
 - **Who to pay comes only from the feed, read again when Boost opens.** The TV fetches the feed
   through its own route (`/api/payment-details`: https on every hop, a redirect to http refused
   before it is followed) and reads it there and then, and both the QR code and the wallet use
@@ -533,15 +540,16 @@ music player.
   an episode starts or resumes, renewed in its last minute (never more than once every two minutes), never claims more than 30 minutes
   ahead (so a crashed player's status soon disappears), cleared with an empty status on stop,
   and after two minutes paused.
-- **Share**: a kind 1 note, "Listening to “Episode” from Show (at 12:34)": no link, no tags. It
+- **Share**: a kind 1 note, "Listening to a podcast episode (at 12:34)": no link, no tags. It
   shows you the note first.
-- **Titles only from public feeds**: if either title has a web address in it, or the feed's
-  address (as subscribed, as pinned or as last read) has a login, anything after a `?` or `#`,
-  or a long random-looking piece, a post names no episode or show ("Listening to a podcast
-  episode"). No address of any kind is posted.
+- **No titles in posts, for now**: a paid feed's titles can carry the listener's own link, and
+  whether a show is public can't yet be told reliably, so posts name no episode or show. Titles
+  can come back for shows found through Search, the charts or the Lightning row once that is
+  recorded (feat/comments). No address of any kind is posted.
 - **Every post is shown before it is sent, exactly, and nothing else is posted.**
 - **Boosts to Nostr**: on the boost screen, "Also post on Nostr" (after posting is allowed). The
-  note holds only the amount, your message and the titles (by the rule above): no link, no tags. The review shows its exact text above "Send … and post"; that text is what is posted,
+  note holds only the amount and your message ("Boosted a podcast episode with 1,000 sats"): no
+  titles, no link, no tags. The review shows its exact text above "Send … and post"; that text is what is posted,
   and only if all of the boost was paid (otherwise nothing is posted, and it says why).
 - Tests use a mock publisher and fake signers: they never reach a relay.
 

@@ -25,7 +25,7 @@ export function shareNote(item: SharedItem, nowSeconds: number): EventTemplate {
   return { kind: 1, created_at: nowSeconds, tags: [], content: `Listening to ${named(item)}${at}` };
 }
 
-/** A boost's note: only the amount, the owner's message, and the titles (none for a private feed: see publicTitles). */
+/** A boost's note: only the amount, the owner's message, and the titles if given (for now, never: see App.sharedItem). */
 export function boostNote(titles: { title: string; by: string } | undefined, sats: number, message: string, nowSeconds: number): EventTemplate {
   const lines = [`Boosted ${named({ title: titles?.title ?? '', by: titles?.by ?? '' })} with ${sats.toLocaleString('en')} sats`];
   if (message.trim()) lines.push(`“${message.trim()}”`);

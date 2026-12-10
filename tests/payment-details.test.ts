@@ -4,7 +4,7 @@
 // The reviewers' cases.
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_EPISODES, MAX_GUID, parseFeed } from '../src/lib/feed/parse.ts';
-import { boostDetails, feedGuidOf, paymentDetails, paymentDetailsFrom } from '../src/lib/feed/payment-details.ts';
+import { boostDetails, paymentDetails, paymentDetailsFrom } from '../src/lib/feed/payment-details.ts';
 
 const FEED_URL = 'https://example.com/feed';
 const NS = 'https://podcastindex.org/namespace/1.0';
@@ -190,102 +190,31 @@ describe('only from the feed the episode was opened from', () => {
     expect(guidOf(feed(item('interview', guidTag('in-item'))))).toBeUndefined();
   });
 
-  it('a read says where it came from and its strict podcast:guid; the library pins them once', async () => {
-    const { api } = await import('../src/lib/api.ts');
-    const { loadFeedViaServer, Library } = await import('../src/lib/library/library.svelte.ts');
-    const { memoryKV } = await import('../src/lib/kv.ts');
-    const answer = { text: showA, finalUrl: A };
-    const spy = vi.spyOn(api, 'fetchFeed').mockImplementation(async () => answer);
-    const read = await loadFeedViaServer('https://subscribe.example.com/show');
-    expect(read.show).toMatchObject({ finalUrl: A, feedGuid: 'guid-a' });
-    expect(read.show.pinned).toBeUndefined(); // the library pins, not a read
-
-    const lib = new Library(memoryKV());
-    const SUB = 'https://subscribe.example.com/show';
-    await lib.subscribe(await lib.openShow(SUB));
-    expect(lib.show(SUB)).toMatchObject({ pinned: { finalUrl: A, feedGuid: 'guid-a' } });
-    expect(lib.show(SUB)!.moved).toBeUndefined();
-    expect(lib.episodes[SUB]!.map((e) => e.feed)).toEqual([{ finalUrl: A, feedGuid: 'guid-a' }]);
-    // The same feed again: nothing changes.
-    await lib.refreshAll();
-    expect(lib.show(SUB)!.moved).toBeUndefined();
-
-    // The reviewer's case: A's episode queued, the subscription now leads to B, a refresh.
-    const queued = lib.episodes[SUB]![0]!;
-    lib.addToQueue(queued);
-    Object.assign(answer, { text: showB.replace('Episode 1', 'Episode 1 (B)'), finalUrl: B });
-    await lib.refreshAll();
-    const show = lib.show(SUB)!;
-    expect(show.moved).toBe(true);
-    expect(show.pinned).toEqual({ finalUrl: A, feedGuid: 'guid-a' }); // never changed by a refresh
-    expect(show.finalUrl).toBe(B); // what the last read said
-    // Every copy keeps the pinned identity: the library's, the queue's.
-    expect(lib.episodes[SUB]!.map((e) => e.feed)).toEqual([{ finalUrl: A, feedGuid: 'guid-a' }]);
-    expect(lib.queue.map((e) => e.feed)).toEqual([{ finalUrl: A, feedGuid: 'guid-a' }]);
-    // Boost from A's details (or the queue), against B read again: refused, the show has moved.
-    for (const episode of [queued, lib.queue[0]!]) expect(addresses(boostDetails({ xml: showB, finalUrl: B }, show, episode))).toBe('moved');
-    // Back at A's address: still moved, for good.
-    Object.assign(answer, { text: showA, finalUrl: A });
-    await lib.refreshAll();
-    expect(lib.show(SUB)!.moved).toBe(true);
-
-    // A show saved by an older version (nothing pinned, episodes unstamped) is pinned at its first read now.
-    const old = new Library(memoryKV());
-    await old.subscribe(await old.openShow(SUB));
-    const saved = old.show(SUB)!;
-    delete saved.pinned; delete saved.finalUrl; delete saved.feedGuid;
-    for (const e of old.episodes[SUB]!) delete e.feed;
-    await old.refreshAll();
-    expect(old.show(SUB)!.pinned).toEqual({ finalUrl: A, feedGuid: 'guid-a' });
-    expect(old.show(SUB)!.moved).toBeUndefined();
-    expect(old.episodes[SUB]!.map((e) => e.feed)).toEqual([{ finalUrl: A, feedGuid: 'guid-a' }]);
-    spy.mockRestore();
-  });
-
-  it('only the same guid differing marks a move: one appearing or going (a feed briefly not well-formed) does not', async () => {
-    const { api } = await import('../src/lib/api.ts');
-    const { Library } = await import('../src/lib/library/library.svelte.ts');
-    const { memoryKV } = await import('../src/lib/kv.ts');
-    const answer = { text: feed(item('interview'), { show: block('Alice') }), finalUrl: A };
-    const spy = vi.spyOn(api, 'fetchFeed').mockImplementation(async () => answer);
-    const lib = new Library(memoryKV());
-    const SUB = 'https://subscribe.example.com/show';
-    await lib.subscribe(await lib.openShow(SUB));
-    answer.text = showA; // a guid appears
-    await lib.refreshAll();
-    expect(lib.show(SUB)!.moved).toBeUndefined();
-    expect(lib.show(SUB)!.pinned).toEqual({ finalUrl: A });
-    spy.mockRestore();
-  });
-
-  it('a boost checks the episode copy against the pinned show', () => {
-    const pinned = { pinned: { finalUrl: A, feedGuid: 'guid-a' } };
-    const ep = (feed?: { finalUrl?: string; feedGuid?: string }) => ({ guid: 'interview', enclosure: { url: audio(1), type: 'audio/mpeg', length: 1 }, ...(feed ? { feed } : {}) });
-    expect(addresses(boostDetails({ xml: showA, finalUrl: A }, pinned, ep({ finalUrl: A, feedGuid: 'guid-a' })))).toEqual(['alice@pay.example.com']);
-    // A copy stamped otherwise (an older version's, from B), or with nothing: refused.
-    expect(addresses(boostDetails({ xml: showA, finalUrl: A }, pinned, ep({ finalUrl: B, feedGuid: 'guid-b' })))).toBe('other-feed');
-    expect(addresses(boostDetails({ xml: showA, finalUrl: A }, pinned, ep()))).toBe('other-feed');
-    // No pinned show: refused.
-    expect(addresses(boostDetails({ xml: showA, finalUrl: A }, undefined, ep({ finalUrl: A, feedGuid: 'guid-a' })))).toBe('other-feed');
-    expect(addresses(boostDetails({ xml: showA, finalUrl: A }, {}, ep({ finalUrl: A, feedGuid: 'guid-a' })))).toBe('other-feed');
+  it('a boost needs a pin that knows its address, and one that hasn’t moved', () => {
+    const ep = { guid: 'interview', enclosure: { url: audio(1), type: 'audio/mpeg', length: 1 } };
+    expect(addresses(boostDetails({ xml: showA, finalUrl: A }, { finalUrl: A, feedGuid: 'guid-a', firstSeen: 1 }, ep))).toEqual(['alice@pay.example.com']);
+    expect(addresses(boostDetails({ xml: showA, finalUrl: A }, { finalUrl: A, feedGuid: 'guid-a', moved: true, firstSeen: 1 }, ep))).toBe('moved');
+    expect(addresses(boostDetails({ xml: showA, finalUrl: A }, { firstSeen: 1 }, ep))).toBe('not-pinned');
+    expect(addresses(boostDetails({ xml: showA, finalUrl: A }, undefined, ep))).toBe('not-pinned');
+    expect(addresses(boostDetails({ xml: showB, finalUrl: B }, { finalUrl: A, firstSeen: 1 }, ep))).toBe('other-feed');
   });
 
   it('one strict channel-guid reader for the library and the boost: an extension element beside the real guid is tippable', async () => {
     const ext = feed(item('interview'), { show: `<ext:guid xmlns:ext="https://example.com/ext">extension-id</ext:guid>${guidTag('real-guid')}${block('Alice')}` });
-    expect(feedGuidOf(ext)).toBe('real-guid');
     const { api } = await import('../src/lib/api.ts');
     const { Library } = await import('../src/lib/library/library.svelte.ts');
     const { memoryKV } = await import('../src/lib/kv.ts');
     const spy = vi.spyOn(api, 'fetchFeed').mockResolvedValue({ text: ext, finalUrl: A });
     const lib = new Library(memoryKV());
     const parsed = await lib.openShow('https://subscribe.example.com/show');
-    expect(parsed.show.pinned).toEqual({ finalUrl: A, feedGuid: 'real-guid' });
-    expect(addresses(boostDetails({ xml: ext, finalUrl: A }, parsed.show, parsed.episodes[0]!))).toEqual(['alice@pay.example.com']);
+    expect(lib.pin(parsed.show.key)).toMatchObject({ finalUrl: A, feedGuid: 'real-guid' });
+    expect(addresses(boostDetails({ xml: ext, finalUrl: A }, lib.pin(parsed.show.key), parsed.episodes[0]!))).toEqual(['alice@pay.example.com']);
     // Two of them, or one only in another namespace under the podcast prefix: no guid is pinned (the parser's own reading may differ).
     for (const odd of [feed(item('interview'), { show: `${guidTag('first')}${guidTag('second')}${block('Alice')}` }), feed(item('interview'), { show: `<podcast:guid xmlns:podcast="https://example.com/not-podcast">fake</podcast:guid>${block('Alice')}` })]) {
       spy.mockResolvedValue({ text: odd, finalUrl: A });
-      const read = await new Library(memoryKV()).openShow('https://subscribe.example.com/odd');
-      expect(read.show.pinned).toEqual({ finalUrl: A });
+      const other = new Library(memoryKV());
+      const read = await other.openShow('https://subscribe.example.com/odd');
+      expect(other.pin(read.show.key)!.feedGuid).toBeUndefined();
     }
     spy.mockRestore();
   });

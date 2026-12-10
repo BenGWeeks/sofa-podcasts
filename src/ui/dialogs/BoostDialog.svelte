@@ -15,6 +15,7 @@
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost } from '../../../shared/payments.ts';
   import { boostDetails } from '../../lib/feed/payment-details.ts';
+  import { channelGuidOf, rssChannel } from '../../lib/feed/strict.ts';
   import { qrRecipient, UNUSABLE_MESSAGE, type ValueBlock } from '../../lib/value.ts';
   import type { EventTemplate } from 'nostr-tools/pure';
   import { sats } from '../actions.ts';
@@ -25,11 +26,14 @@
   let { dialog }: { dialog: Extract<Dialog, { kind: 'boost' }> } = $props();
   // A dialog is made for one episode and never re-targeted.
   const { episode } = untrack(() => dialog);
-  /**
-   * The show as the library has it now (its pinned identity, and whether its feed has moved),
-   * else the one the dialog was opened with. Its name, the check and the payment all use it.
-   */
+  /** The show as the library has it now, else the one the dialog was opened with: its name. */
   const show = untrack(() => app.library.show(episode.showKey) ?? dialog.show);
+  /**
+   * The show's pinned feed identity, followed live: if it is found to have moved while this is
+   * open (a refresh, or this dialog's own read), every way to pay goes at once.
+   */
+  const pin = $derived(app.library.pin(episode.showKey));
+  const moved = $derived(!!pin?.moved);
   /**
    * Who to pay comes only from the feed, read and parsed afresh (by this version) when the dialog
    * opens: never from saved data (the library, the queue, history), whichever version saved it.
@@ -37,7 +41,7 @@
    */
   let check = $state<'checking' | 'failed' | 'untippable' | 'done'>('checking');
   /** Why it is untippable, when the reason is the feed's identity. */
-  let why = $state<'other-feed' | 'moved' | ''>('');
+  let why = $state<'other-feed' | 'moved' | 'not-pinned' | ''>('');
   let value = $state<ValueBlock | undefined>(undefined);
   let checks = 0;
   // Each way to pay only when it is unlocked in the build. The QR choice is named from the same
@@ -161,11 +165,14 @@
     try {
       const fetched = await payApi.paymentFeed(episode.showKey);
       if (gone || mine !== checks) return;
-      // The same feed the show was opened from, and in it the episode as it was opened: its saved
-      // guid, unique, with its saved audio address.
-      const found = boostDetails(fetched, show, episode);
+      // What this read says of the feed goes into the pin first: another address or guid marks the
+      // show moved (for good), wherever it is seen.
+      app.library.observe(episode.showKey, { finalUrl: fetched.finalUrl, feedGuid: strictGuid(fetched.xml) });
+      // The pinned feed, and in it the episode as it was opened: its saved guid, unique, with its
+      // saved audio address.
+      const found = boostDetails(fetched, untrack(() => pin), episode);
       if (!found.found) {
-        why = found.reason === 'other-feed' || found.reason === 'moved' ? found.reason : '';
+        why = found.reason === 'other-feed' || found.reason === 'moved' || found.reason === 'not-pinned' ? found.reason : '';
         check = found.reason === 'not-xml' || found.reason === 'not-a-feed' ? 'failed' : 'untippable';
         return;
       }
@@ -175,6 +182,36 @@
       if (!gone && mine === checks) check = 'failed';
     }
   }
+
+  /** The feed's strict podcast:guid (only of XML as written: the payment check parses it so too). */
+  function strictGuid(xml: string): string | undefined {
+    try {
+      const doc = new DOMParser().parseFromString(xml, 'application/xml');
+      if (doc.getElementsByTagName('parsererror').length) return undefined;
+      const channel = rssChannel(doc);
+      return channel ? channelGuidOf(channel) : undefined;
+    } catch { return undefined; }
+  }
+
+  /**
+   * Moved while open: nothing more can be paid. A code on screen goes, a review is cancelled, and
+   * it says why. A payment already sent is left to finish and be reported.
+   */
+  $effect(() => {
+    if (!moved) return;
+    untrack(() => {
+      if (step === 'sending' || step === 'done' || step === 'paid') return;
+      checks++; // a check under way is not used
+      hideCode();
+      if (prepared) void payApi.cancelBoost(prepared.confirmId).catch(() => undefined);
+      prepared = null;
+      note = null;
+      value = undefined;
+      why = 'moved';
+      check = 'untippable';
+      step = 'choose';
+    });
+  });
 
   async function review() {
     error = '';
@@ -315,7 +352,7 @@
       <p class="muted small">Its address now leads to a different feed from the one this show was first read from.</p>
     {:else}
       <p>This episode can’t be tipped from here.</p>
-      <p class="muted small">{why === 'other-feed' ? 'Its feed now comes from somewhere other than where this show was first read from (or this copy is too old to tell). Open the show again to refresh it.' : 'Its feed has no single item with both its id and its audio address, or that item’s payment details are given more than once.'}</p>
+      <p class="muted small">{why === 'not-pinned' ? 'Sofa doesn’t know which feed this show was first read from (an earlier version didn’t keep it). Unsubscribe and subscribe to it again to tip it.' : why === 'other-feed' ? 'Its feed was read from somewhere other than where this show was first read from.' : 'Its feed has no single item with both its id and its audio address, or that item’s payment details are given more than once.'}</p>
     {/if}
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if check === 'failed'}

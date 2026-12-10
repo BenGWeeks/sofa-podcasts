@@ -19,8 +19,8 @@ let statuses: Record<string, number> = {};
 let finalUrl = FEED_URL;
 /** Where the library's own reads of a feed (/api/fetch) were finally read from. */
 let libraryFinalUrl = FEED_URL;
-/** The show as first read: its identity pinned at the feed's address. */
-const OPENED_SHOW = { key: FEED_URL, feedUrl: FEED_URL, title: 'Show', author: '', image: '', description: '', link: '', pinned: { finalUrl: FEED_URL } } as Show;
+/** The show as opened (its identity is pinned in the library: see beforeEach). */
+const OPENED_SHOW = { key: FEED_URL, feedUrl: FEED_URL, title: 'Show', author: '', image: '', description: '', link: '' } as Show;
 const asked: string[] = [];
 vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
   const key = `${init?.method ?? 'GET'} ${path.split('?')[0]}`;
@@ -89,6 +89,8 @@ beforeEach(() => {
   replies = { 'GET /api/wallet': () => app.wallet, 'POST /api/wallet/pairing/renew': () => ({ ...NOT_ADDED, pairing: true }) };
   statuses = {};
   finalUrl = FEED_URL;
+  // The show's identity, pinned when it was first read: at the feed's own address.
+  app.library.pins = { [FEED_URL]: { finalUrl: FEED_URL, firstSeen: 1 } };
 });
 afterEach(async () => {
   if (component) await unmount(component);
@@ -411,8 +413,9 @@ describe('boost by QR code', () => {
     app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…' };
     finalUrl = 'https://other.example.com/feed';
     await open('boost');
-    expect(text()).toContain('This episode can’t be tipped from here.');
-    expect(text()).toContain('Open the show again');
+    // The dialog's own read found another feed: the show is marked moved, for good.
+    expect(text()).toContain('This show’s feed has moved, so tips are off for it.');
+    expect(app.library.pin(FEED_URL)!.moved).toBe(true);
     expect(byKey('boost-qr')).toBeNull();
     expect(byKey('boost-wallet')).toBeNull();
     expect(text()).not.toContain('alice@pay.example.com');
@@ -435,7 +438,7 @@ describe('boost by QR code', () => {
       const bob = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Bob B', type: 'lnaddress', address: 'bob-b@pay.example.com', split: 100, fee: false }] } as ValueBlock;
       replies['GET /api/fetch'] = () => ({ raw: withGuid(feedXml(bob), 'guid-b') });
       await app.library.refreshAll();
-      expect(app.library.show(SUB)!.moved).toBe(true);
+      expect(app.library.pin(SUB)!.moved).toBe(true);
       // Boost from A's details: the episode and the show as they were opened.
       await openSaved(fromA, showA, withGuid(feedXml(bob), 'guid-b'));
       expect(text()).toContain('This show’s feed has moved, so tips are off for it.');
@@ -450,9 +453,42 @@ describe('boost by QR code', () => {
     }
   });
 
-  it('an episode saved before its feed’s address was kept: no way to pay until the show is read again', async () => {
-    await openSaved({ ...episode(lnaddress), feed: undefined }, undefined, feedXml(lnaddress));
+  it('a show an older version saved without its address: no way to pay, and it says how to fix that', async () => {
+    app.library.pins = { [FEED_URL]: { firstSeen: 1 } };
+    await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
     expect(text()).toContain('This episode can’t be tipped from here.');
+    expect(text()).toContain('Unsubscribe and subscribe to it again to tip it.');
+    expect(byKey('boost-qr')).toBeNull();
+  });
+
+  for (const mode of ['qr', 'wallet'] as const) {
+    it(`moved while the dialog is open (${mode}): every way to pay goes, a code on screen too, and it says why`, async () => {
+      if (mode === 'wallet') app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…' };
+      replies['POST /api/qr/invoice'] = () => ({ id: 'q1', invoice: 'lnbc1u1pfake', recipient: 'Alice', address: 'alice@pay.example.com', sats: 1000, expiresAt: Date.now() + 300_000, expiresInMs: 300_000, showForMs: 300_000, verifiable: false });
+      await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
+      const button = byKey(mode === 'qr' ? 'boost-qr' : 'boost-wallet');
+      expect(button).not.toBeNull();
+      if (mode === 'qr') { button!.click(); await settle(); expect(byKey('boost-qr-done')).not.toBeNull(); }
+      // A refresh elsewhere finds the subscription leads to another feed.
+      app.library.observe(FEED_URL, { finalUrl: 'https://b.example.com/feed' });
+      flushSync();
+      expect(text()).toContain('This show’s feed has moved, so tips are off for it.');
+      expect(byKey('boost-qr')).toBeNull();
+      expect(byKey('boost-wallet')).toBeNull();
+      expect(byKey('boost-qr-done')).toBeNull(); // the code is gone
+    });
+  }
+
+  it('a move seen only by the dialog’s own read is kept: the show stays moved when its address comes back', async () => {
+    finalUrl = 'https://b.example.com/feed';
+    await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
+    expect(text()).toContain('This show’s feed has moved, so tips are off for it.');
+    expect(app.library.pin(FEED_URL)!.moved).toBe(true);
+    await unmount(component!);
+    component = null;
+    finalUrl = FEED_URL;
+    await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
+    expect(text()).toContain('This show’s feed has moved, so tips are off for it.');
     expect(byKey('boost-qr')).toBeNull();
   });
 
@@ -484,7 +520,7 @@ describe('boost by QR code', () => {
       const built = vi.spyOn(app, 'boostTemplate');
       const publish = await reviewWithNote();
       const shown = byKey('boost-note')!.textContent;
-      expect(shown).toBe('Boosted “One” from The Show with 1,000 sats');
+      expect(shown).toBe('Boosted a podcast episode with 1,000 sats'); // no titles in posts, for now
       expect(sendButton().textContent).toContain('and post');
       expect(publish).not.toHaveBeenCalled();
       replies['POST /api/boost/confirm'] = paid(1000);

@@ -12,7 +12,6 @@ import { NostrClient, RelayPublisher, StatusController, localNostrStorage, share
 import { forgetBrowserPayments } from './payments/legacy.ts';
 import type { BoostRequest, PaymentMeta, PaymentResult, PreparedPayment, WalletStatus } from '../../shared/payments.ts';
 import { Player } from './player/player.svelte.ts';
-import { publicTitles } from './public-links.ts';
 import type { Episode, Show } from './types.ts';
 
 declare const __APP_VERSION__: string;
@@ -191,9 +190,13 @@ class App {
     this.#syncNostr();
   }
 
-  sharedItem(episode: Episode, show: Show | undefined, withTime: boolean): SharedItem {
-    const titles = publicTitles(episode, show);
-    const item: SharedItem = { title: titles?.title ?? '', by: titles?.by ?? '' };
+  /**
+   * What a post says of an episode: for now, never its titles ("a podcast episode"). Whether a
+   * show is public can't yet be told reliably (a paid feed's titles can carry the listener's own
+   * link); shows found through a public directory may be named once that is recorded.
+   */
+  sharedItem(episode: Episode, _show: Show | undefined, withTime: boolean): SharedItem {
+    const item: SharedItem = { title: '', by: '' };
     if (withTime && this.player.episode?.id === episode.id) item.position = this.player.position;
     return item;
   }
@@ -202,8 +205,8 @@ class App {
     return shareNote(this.sharedItem(episode, show, true), Math.floor(Date.now() / 1000));
   }
 
-  boostTemplate(episode: Episode, show: Show | undefined, sats: number, message: string) {
-    return boostNote(publicTitles(episode, show), sats, message, Math.floor(Date.now() / 1000));
+  boostTemplate(_episode: Episode, _show: Show | undefined, sats: number, message: string) {
+    return boostNote(undefined, sats, message, Math.floor(Date.now() / 1000));
   }
 }
 

@@ -68,7 +68,7 @@ describe('closing Share', () => {
     const ep = { ...episode, link: 'https://example.com/ep' };
     const template = app.shareTemplate(ep, show);
     expect(template.tags).toEqual([]);
-    expect(template.content).toBe('Listening to “One” from S');
+    expect(template.content).toBe('Listening to a podcast episode'); // no titles in posts, for now
     document.body.innerHTML = '';
     const dialog = mount(ShareDialog, { target: document.body, props: { dialog: { kind: 'share', episode: ep, show } } });
     flushSync();
@@ -82,6 +82,23 @@ describe('what a post may say about a private feed', () => {
   const show = (feedUrl: string, extra = {}) => ({ key: feedUrl, feedUrl, title: 'The Show', author: '', image: '', description: '', link: '', ...extra });
   const ep = (showKey: string, extra = {}) => ({ ...episode, showKey, ...extra }) as Episode;
 
+  it('no post names a show or an episode for now, whatever its titles: the reviewer’s member token in a moved show’s title included', () => {
+    const plain = 'https://example.com/feed.xml';
+    const leaky = ep(plain, { title: 'Interview for member sampleMember42' });
+    for (const s of [show(plain), show(plain, { title: 'Show A', finalUrl: 'https://b.example.com/feed?token=sampleMember42' })]) {
+      expect(app.shareTemplate(leaky, s)).toMatchObject({ content: 'Listening to a podcast episode', tags: [] });
+      expect(app.boostTemplate(leaky, s, 100, '').content).toBe('Boosted a podcast episode with 100 sats');
+    }
+  });
+
+  it('the address matcher (for titles on screen and later in posts) catches a bare host with a query', () => {
+    const plain = 'https://example.com/feed.xml';
+    for (const title of ['Join at members.example?token=sampleMember42', 'members.example.com?u=7', 'cdn.example.org#me', 'host.example.net:8443/x']) {
+      expect(publicTitles(ep(plain, { title }), show(plain))).toBeUndefined();
+    }
+    expect(publicTitles(ep(plain, { title: 'Is it? Yes. A talk.' }), show(plain))).toEqual({ title: 'Is it? Yes. A talk.', by: 'The Show' });
+  });
+
   it('titles only when no feed address has a login, a query or a token-like piece, and neither title quotes one', () => {
     const plain = 'https://example.com/feed.xml';
     expect(publicTitles(ep(plain), show(plain))).toEqual({ title: 'One', by: 'The Show' });
@@ -90,7 +107,6 @@ describe('what a post may say about a private feed', () => {
     }
     // Where it was finally read from counts too.
     expect(publicTitles(ep(plain), show(plain, { finalUrl: 'https://cdn.example.com/feed.xml?token=abc123' }))).toBeUndefined();
-    expect(publicTitles(ep(plain, { feed: { finalUrl: 'https://cdn.example.com/feed.xml?token=abc123' } }), show(plain))).toBeUndefined();
     // A title that quotes the feed's address (the reviewer's private subscription in a show title).
     expect(publicTitles(ep(plain), show(plain, { title: `My feed ${plain}` }))).toBeUndefined();
   });
