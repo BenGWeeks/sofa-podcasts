@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Sofa Podcasts">
+  <title>Sofa Podcasts</title>
+  <defs>
+    <linearGradient id="sp-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a2027"/>
+      <stop offset="1" stop-color="#0f1216"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#sp-bg)"/>
+  <g fill="#9dfe0a">
+    <!-- sofa: arms and seat, two feet, back cushion -->
+    <path d="M120 246a36 36 0 0 1 36 36v18h200v-18a36 36 0 0 1 72 0v64a22 22 0 0 1-22 22H106a22 22 0 0 1-22-22v-64a36 36 0 0 1 36-36z"/>
+    <rect x="118" y="348" width="30" height="36" rx="10"/>
+    <rect x="364" y="348" width="30" height="36" rx="10"/>
+    <rect x="168" y="236" width="176" height="52" rx="26"/>
+  </g>
+  <!-- sound waves rising from the sofa -->
+  <path fill="none" stroke="#9dfe0a" stroke-width="30" stroke-linecap="round" d="M165.9 220.9A110 110 0 0 1 346.1 220.9M125.8 174.7A170 170 0 0 1 386.2 174.7"/>
+</svg>
