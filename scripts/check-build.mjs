@@ -11,7 +11,8 @@ import { dirname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const dist = join(root, 'dist');
+// SOFA_DIST: another build folder (tests/check-build.test.ts only).
+const dist = process.env.SOFA_DIST ?? join(root, 'dist');
 const features = await import(new URL('../shared/features.ts', import.meta.url).href);
 
 /** Strings only the wallet's code holds. */
@@ -30,7 +31,8 @@ function inDist(ref, from) {
   return file.startsWith(dist + sep) && existsSync(file) && statSync(file).isFile() ? file : null;
 }
 
-const html = existsSync(join(dist, 'index.html')) ? readFileSync(join(dist, 'index.html'), 'utf8') : '';
+// Comments taken out first: a commented-out <script> loads nothing.
+const html = (existsSync(join(dist, 'index.html')) ? readFileSync(join(dist, 'index.html'), 'utf8') : '').replace(/<!--[\s\S]*?(?:-->|$)/g, '');
 const entries = [...html.matchAll(/<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["']([^"']+)["'][^>]*>/gi)].map((m) => inDist(m[1], join(dist, 'index.html'))).filter(Boolean);
 if (!entries.length) problems.push('dist/index.html loads no app (no module script found in dist/)');
 const styles = [...html.matchAll(/<link\b[^>]*\brel=["'](?:stylesheet|modulepreload)["'][^>]*\bhref=["']([^"']+)["'][^>]*>/gi)].map((m) => inDist(m[1], join(dist, 'index.html'))).filter(Boolean);

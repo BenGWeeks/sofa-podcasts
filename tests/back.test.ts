@@ -77,9 +77,12 @@ beforeEach(async () => {
     // later). Wait for it: under a busy test run it can come after the next test's own steps, and
     // then their history no longer matches the screens.
     const extra = app.router.stack.length - 1 + app.router.dialogs.length;
-    const popped = new Promise<void>((done) => { addEventListener('popstate', () => done(), { once: true }); setTimeout(done, 5000); });
+    const popped = extra > 0 ? new Promise<void>((done, fail) => {
+      const timer = setTimeout(() => fail(new Error('Going to Home never went back in history')), 5000);
+      addEventListener('popstate', () => { clearTimeout(timer); done(); }, { once: true });
+    }) : null;
     app.router.openTab({ name: 'home' });
-    if (extra > 0) await popped;
+    if (popped) await popped;
     await settle();
   }
   app.toasts = [];
