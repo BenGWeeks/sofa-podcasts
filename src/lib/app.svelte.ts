@@ -8,6 +8,7 @@ import { api } from './api.ts';
 import { idbKV } from './kv.ts';
 import { Library } from './library/library.svelte.ts';
 import { Router } from './nav/router.svelte.ts';
+import { Sources } from './sources.svelte.ts';
 import { NostrClient, RelayPublisher, StatusController, localNostrStorage, shareNote, boostNote, type SharedItem } from './nostr/index.ts';
 import { PaymentService } from './payments/service.ts';
 import { forgetSavedWallet, storageStateStore } from './payments/state.ts';
@@ -36,7 +37,7 @@ const FEED_RETRIES = 5;
 const DEFAULT_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net'];
 
 class App {
-  config = $state<ServerConfig>({ discovery: 'itunes', nostrRelays: DEFAULT_RELAYS, envWallet: false, mockWallet: false, defaultDailyBudgetSats: 1000, dictation: false, version: VERSION });
+  config = $state<ServerConfig>({ discovery: 'itunes', sources: { apple: true, lightning: true }, nostrRelays: DEFAULT_RELAYS, envWallet: false, mockWallet: false, defaultDailyBudgetSats: 1000, dictation: false, version: VERSION });
   toasts = $state<Toast[]>([]);
   wallet = $state<WalletStatus>({ configured: false, source: null, walletLabel: null, enabled: false, mock: false, dailyBudgetSats: 1000, spentTodaySats: 0, satsPerMinute: 10, streamingShows: [] });
   nostrPaired = $state(false);
@@ -47,6 +48,8 @@ class App {
   serverOk = $state(true);
 
   router = new Router();
+  /** Which discovery sources are switched on (Settings → Discovery). */
+  sources = new Sources(globalThis.localStorage ?? null, () => this.config.discovery === 'podcastindex', (change) => api.saveSource(change));
   library = new Library(idbKV());
   walletSource = new WalletSource(storageStateStore(localStorage));
   payments: PaymentService;
@@ -89,6 +92,7 @@ class App {
     this.router.start();
     try {
       this.config = await api.config();
+      this.sources.fromServer(this.config.sources, !!this.config.sourcesUnreadable);
       // Rebuild with the .env budget default now that we know it.
       this.payments = new PaymentService({
         state: storageStateStore(localStorage),
@@ -101,6 +105,7 @@ class App {
       if (PAYMENTS && this.config.envWallet) this.walletSource.setEnvConnection(await api.envWallet());
     } catch {
       this.serverOk = false;
+      this.sources.serverDown();
     }
     this.refreshWallet();
     await this.library.load();
@@ -112,7 +117,28 @@ class App {
 
   /** Is voice search there now? (Sofa may have started after this page asked.) */
   async checkDictation(): Promise<void> {
-    try { this.config.dictation = (await api.config()).dictation; } catch { /* keep what we knew */ }
+    try { this.#useConfig(await api.config()); } catch { /* keep what we knew */ }
+  }
+
+  /**
+   * The config again, if it hasn't loaded yet (the server didn't answer at start): Search and
+   * Settings ask on opening, until it has. Its switches and whether there is a key are used then.
+   */
+  async loadConfig(): Promise<void> {
+    if (this.sources.known) return;
+    try { this.#useConfig(await api.config()); } catch { /* asked again next time */ }
+  }
+
+  #useConfig(config: ServerConfig): void {
+    this.config.dictation = config.dictation;
+    // Not loaded at start: the discovery config now (until then no source is asked for anything).
+    if (!this.sources.known) {
+      this.config.discovery = config.discovery;
+      this.config.sources = config.sources;
+      this.config.sourcesUnreadable = config.sourcesUnreadable;
+      this.sources.fromServer(config.sources, !!config.sourcesUnreadable);
+      this.serverOk = true;
+    }
   }
 
   /**

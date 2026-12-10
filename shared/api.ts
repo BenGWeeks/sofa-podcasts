@@ -16,9 +16,21 @@ export interface PodcastSummary {
   image: string;
   description?: string;
   podcastGuid?: string;
+  /**
+   * The directory says the feed carries a `podcast:value` block (Lightning payment details), so
+   * its shows can be tipped. Only a hint: who gets paid is read from the feed itself.
+   */
+  value?: true;
   /** Where the result came from. */
-  source: 'podcastindex' | 'itunes';
+  source: DiscoverySource;
 }
+
+export type DiscoverySource = 'podcastindex' | 'itunes';
+
+/** Home's row of value-enabled shows from Podcast Index (only with a key). */
+export const LIGHTNING_ROW = { id: 'lightning', title: 'Lightning shows' } as const;
+/** A discovery row on Home: one of Apple's charts, or the Lightning shows. */
+export type RowId = ChartId | typeof LIGHTNING_ROW.id;
 
 /** The charts on Home. `genre` is Apple's genre id, `category` the Podcast Index name for it. */
 export const CHARTS = [
@@ -36,10 +48,23 @@ export type DictationError = 'locked' | 'busy' | 'invalid' | 'rate_limited' | 'f
 /** POST /api/dictate: what the viewer said, or a short message to show. */
 export type DictationReply = { ok: true; text: string } | { ok: false; error: DictationError; message: string };
 
+/** Settings → Discovery's switches, kept by the server: a source switched off is never contacted. */
+export interface SourceSwitches {
+  /** Apple Podcasts: charts and search. */
+  apple: boolean;
+  /** Podcast Index's Lightning shows and search (only with a key). */
+  lightning: boolean;
+}
+
 export interface ServerConfig {
+  /** The discovery switches as the server keeps them. */
+  sources: SourceSwitches;
+  /** The saved switches couldn't be read at start: both are off until the owner changes one. */
+  sourcesUnreadable?: true;
   /** Sofa's control socket is there: voice search can be offered. */
   dictation: boolean;
-  discovery: 'podcastindex' | 'itunes';
+  /** `podcastindex` when a Podcast Index key is set in .env (only that: the key never reaches the page). */
+  discovery: DiscoverySource;
   nostrRelays: string[];
   /** NWC_URL is set in .env: the page may ask for it (GET /api/wallet/env). */
   envWallet: boolean;

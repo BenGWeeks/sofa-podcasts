@@ -1,5 +1,7 @@
 <script lang="ts">
   import { nip19 } from 'nostr-tools';
+  import { tick } from 'svelte';
+  import { focusEl } from '../../lib/nav/focus.ts';
   import { AUTO_STATUS, PAYMENTS } from '../../../shared/features.ts';
   import { api } from '../../lib/api.ts';
   import { app, VERSION } from '../../lib/app.svelte.ts';
@@ -19,6 +21,25 @@
     try { opml = await api.opmlFiles(); } catch { opml = null; }
   }
   void loadOpmlFiles();
+  // The server's config, if it didn't load at start: the switches (and the key) only count once it has.
+  void app.loadConfig();
+  let retrying = $state(false);
+  /** Ask the server for its config again, here and now (it may have started since). */
+  async function retryConfig(e: MouseEvent) {
+    // While asking it stays focusable (never `disabled`: focus would leave it, and the app's focus
+    // recovery could put it on an OPML file); a press meanwhile does nothing.
+    if (retrying) return;
+    const button = e.currentTarget as HTMLElement;
+    retrying = true;
+    try { await app.loadConfig(); } finally { retrying = false; }
+    if (!app.sources.known) return;
+    await tick();
+    // In: the button goes, so focus goes to the first switch (staying in Discovery), but only if the
+    // viewer is still there: focus still on Try again (or on nothing), and no dialog opened meanwhile.
+    const active = document.activeElement;
+    const waiting = active === button || !active || active === document.body;
+    if (waiting && !app.router.dialogs.length) focusEl(document.querySelector<HTMLElement>('[data-key="src-apple"]'));
+  }
 
   async function importText(text: string, label: string) {
     const feeds = parseOpml(text);
@@ -157,6 +178,43 @@
     </div>
   </div>
 
+  <div class="group">
+    <h2>Discovery</h2>
+    <div class="item">
+      <div><h3>Apple Podcasts (charts and search)</h3>
+        <p class="muted small">Trending, News, Comedy and more on Home, and Search while Lightning shows are off.</p>
+      </div>
+      <button class="btn" class:on={app.sources.apple} data-focusable data-key="src-apple" aria-pressed={app.sources.apple} disabled={!app.sources.known} onclick={() => void app.sources.set('apple', !app.sources.apple)}>{app.sources.apple ? 'On' : 'Off'}</button>
+    </div>
+    <div class="item">
+      <div><h3>Lightning shows (Podcast Index)</h3>
+        {#if !app.sources.known}
+          <p class="muted small">Shown once the app’s server answers.</p>
+        {:else if app.sources.lightningAvailable}
+          <p class="muted small">A row of shows whose feeds carry Lightning payment details, so they can be tipped. While this is on, Search uses Podcast Index too.</p>
+        {:else}
+          <p class="muted small">Add <code>PODCASTINDEX_API_KEY</code> and <code>PODCASTINDEX_API_SECRET</code> to <code>.env</code> on the TV PC, then restart.</p>
+        {/if}
+      </div>
+      {#if !app.sources.known}
+        <span class="pill" data-key="src-lightning-waiting">Waiting</span>
+      {:else if app.sources.lightningAvailable}
+        <button class="btn" class:on={app.sources.lightning} data-focusable data-key="src-lightning" aria-pressed={app.sources.lightning} onclick={() => void app.sources.set('lightning', !app.sources.lightning)}>{app.sources.lightning ? 'On' : 'Off'}</button>
+      {:else}
+        <span class="pill needs" data-key="src-lightning-needs">Needs a Podcast Index key</span>
+      {/if}
+    </div>
+    {#if !app.sources.known}
+      <div class="item">
+        <p class="muted small" data-key="src-unknown">The app’s server hasn’t answered yet, so no source is contacted. These switch once it does.</p>
+        <button class="btn" data-focusable data-key="src-retry" aria-disabled={retrying} onclick={retryConfig}>{retrying ? 'Asking…' : 'Try again'}</button>
+      </div>
+    {/if}
+    {#if app.sources.unreadable}<p class="muted small note" data-key="src-unreadable">Couldn’t read saved sources; both are off until you change them.</p>{/if}
+    {#if app.sources.failed}<p class="muted small note" data-key="src-failed">Couldn’t save that setting. Nothing changed.</p>{/if}
+    {#if app.sources.known && !app.sources.apple && !app.sources.lightning}<p class="muted small note">Both off: Home shows only your own shows, and Search only opens a pasted feed address. Neither source is contacted.</p>{/if}
+  </div>
+
   {#if PAYMENTS}
   <div class="group">
     <h2>Value for value <span class="pill">Lightning</span></h2>
@@ -232,7 +290,7 @@
       <div class="app">
         <img class="mark" src="/icon.svg" alt="" />
         <div><h3>Sofa Podcasts {VERSION}</h3>
-          <p class="muted small">Discovery via {app.config.discovery === 'podcastindex' ? 'Podcast Index' : 'iTunes Search (add a Podcast Index key for more)'}{app.serverOk ? '' : ' · the local server is not answering'}</p>
+          <p class="muted small">Search via {app.sources.search === 'podcastindex' ? 'Podcast Index' : app.sources.search === 'itunes' ? 'Apple Podcasts' : 'nothing (both sources are off)'}{app.sources.lightningAvailable ? '' : ' (add a Podcast Index key for Lightning shows)'}{app.serverOk ? '' : ' · the local server is not answering'}</p>
           <p class="muted small">Open standards: RSS, OPML and Podcasting 2.0. MIT licence.</p>
         </div>
       </div>
@@ -255,6 +313,8 @@
   .stepper .btn { width: 4.4rem; padding: 0; justify-content: center; font-size: 2.4rem; font-weight: 800; }
   .stepper .value { min-width: 13rem; text-align: center; font-weight: 650; font-variant-numeric: tabular-nums; }
   .btn:disabled { opacity: 0.4; }
+  .needs { flex: none; color: var(--muted); }
+  .note { padding: 0 2rem; }
   .about { padding: 2rem 2.4rem; }
   .app { display: flex; gap: 2rem; align-items: center; }
   .mark { width: 7rem; height: 7rem; flex: none; }

@@ -1,9 +1,10 @@
 /**
- * Home's chart rows (Trending and a few categories), kept while the app runs so coming back to
- * Home is instant. The server keeps the last good ones on disk, so these nearly always arrive
- * at once; when there are none yet, they are asked for again by themselves.
+ * Home's discovery rows (Apple's Trending and a few categories, and the Lightning shows), kept
+ * while the app runs so coming back to Home is instant. The server keeps the last good ones on
+ * disk, so these nearly always arrive at once; when there are none yet, they are asked for
+ * again by themselves. Only the rows switched on (Settings → Discovery) are shown or asked for.
  */
-import { CHARTS, type ChartId, type PodcastSummary } from '../../shared/api.ts';
+import { CHARTS, LIGHTNING_ROW, type PodcastSummary, type RowId } from '../../shared/api.ts';
 import { api } from './api.ts';
 
 const CACHE_MS = 10 * 60_000;
@@ -14,24 +15,30 @@ export const CHART_RETRY_MS = 10_000;
 export const CHART_RETRY_MAX_MS = 5 * 60_000;
 
 export interface ChartRow {
-  id: ChartId;
+  id: RowId;
   title: string;
   results: PodcastSummary[];
   phase: 'idle' | 'loading' | 'ready' | 'error';
 }
 
 export class Charts {
-  rows = $state<ChartRow[]>(CHARTS.map(({ id, title }) => ({ id, title, results: [], phase: 'idle' })));
+  /** Apple's Trending first, then the Lightning shows, then Apple's categories. */
+  rows = $state<ChartRow[]>([CHARTS[0], LIGHTNING_ROW, ...CHARTS.slice(1)].map(({ id, title }) => ({ id, title, results: [], phase: 'idle' })));
+  /** Apple's Trending. */
   top = $derived(this.rows[0]!);
-  #at = new Map<ChartId, number>();
-  #busy = new Set<ChartId>();
-  #load: (id: ChartId) => Promise<PodcastSummary[]>;
+  /** Which rows are switched on: Home sets it from Settings → Discovery. */
+  enabled = $state.raw<(id: RowId) => boolean>(() => true);
+  /** The rows switched on. */
+  shown = $derived(this.rows.filter((r) => this.enabled(r.id)));
+  #at = new Map<RowId, number>();
+  #busy = new Set<RowId>();
+  #load: (id: RowId) => Promise<PodcastSummary[]>;
 
-  constructor(load: (id: ChartId) => Promise<PodcastSummary[]> = api.chart) { this.#load = load; }
+  constructor(load: (id: RowId) => Promise<PodcastSummary[]> = loadRow) { this.#load = load; }
 
-  /** Load what is missing or old. A row that already shows something keeps showing it meanwhile. */
+  /** Load what is missing or old, of the rows switched on. A row that already shows something keeps showing it meanwhile. */
   async refresh(now = Date.now()): Promise<void> {
-    await Promise.all(this.rows.map(async (row) => {
+    await Promise.all(this.shown.map(async (row) => {
       if (this.#busy.has(row.id) || (row.results.length && now - (this.#at.get(row.id) ?? 0) < CACHE_MS)) return;
       this.#busy.add(row.id);
       // Trying again behind an error keeps saying so: what is on the screen (and has the focus) stays.
@@ -51,8 +58,8 @@ export class Charts {
     void this.refresh();
     let wait = CHART_RETRY_MS, due = Date.now() + wait;
     const timer = setInterval(() => {
-      const now = Date.now(), missing = this.rows.some((r) => !r.results.length);
-      if (missing ? now < due : !this.rows.some((r) => now - (this.#at.get(r.id) ?? 0) > CHART_STALE_MS)) return;
+      const now = Date.now(), missing = this.shown.some((r) => !r.results.length);
+      if (missing ? now < due : !this.shown.some((r) => now - (this.#at.get(r.id) ?? 0) > CHART_STALE_MS)) return;
       wait = missing ? Math.min(wait * 2, CHART_RETRY_MAX_MS) : CHART_RETRY_MS;
       due = now + wait;
       void this.refresh(now);
@@ -61,4 +68,6 @@ export class Charts {
   }
 }
 
-export const charts = new Charts();
+const loadRow = (id: RowId): Promise<PodcastSummary[]> => (id === LIGHTNING_ROW.id ? api.lightning() : api.chart(id));
+
+export const charts = new Charts(loadRow);
