@@ -289,8 +289,9 @@ music player.
 - **Switching Now listening off**, or unpairing, also stops a status that is still waiting to be
   signed. Only the empty one that clears it is posted after that.
 - **Now listening (NIP-38)**: kind 30315 with `d` = `"music"` and a NIP-40 `expiration`. It
-  has the names of the episode and the show, and never a web address, not even one in a title: it
-  is posted with nobody looking, and a paid feed's pages can be the listener's own. Why `music` and not `general`: NIP-38 defines `general` as
+  has the names of the episode and the show, and never a web address: it is posted with nobody
+  looking, and a paid feed's pages can be the listener's own. A name that holds anything like an
+  address, a login or a code is left out whole. Why `music` and not `general`: NIP-38 defines `general` as
   the status a person sets by hand ("Working", "Hiking"), so writing to it would overwrite
   theirs; `music` is defined as "what you are currently listening to", set live by a player and
   expiring when playback stops, and clients already show it as "listening to". (NIP-38 allows

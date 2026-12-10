@@ -35,16 +35,19 @@ export const MIN_STATUS_TTL = 3 * 60;
 /** A live status is renewed when this little of it is left (so never sooner than two minutes after the last post). */
 export const RENEW_WITHIN = 60;
 
-/** "https://…", "www.…" and "example.com/…" (a name alone, such as "Booking.com", is only a name). */
-const ADDRESS = /:\/\/|\bwww\.|[\p{L}\p{N}-]\.\p{L}{2,}[/?#:]\S/iu;
+/**
+ * What an address, a login or a code looks like: "https://…", "www.…", "example.com/…", "me@example.com",
+ * "192.0.2.1", "token=…", and a long run of letters and digits together. A name alone ("Booking.com") is only a name.
+ */
+const PRIVATE_LOOKING = /:\/\/|\bwww\.|\S@\S|[\p{L}\p{N}-]\.\p{L}{2,}\.?(?:\/|[?#]\S|:\d)|\b\d{1,3}(?:\.\d{1,3}){3}\b|\w=\w|(?=[\w-]*\d)(?=[\w-]*[a-z])[\w-]{20,}/iu;
 
-/** The text without the words that are, or hold, a web address. */
-function withoutAddresses(text: string): string {
-  return text.trim().split(/\s+/).filter((word) => !ADDRESS.test(word)).join(' ');
+/** The name, or nothing at all when any of it could be private: cutting pieces out would leave others behind. */
+function publicName(name: string): string {
+  return PRIVATE_LOOKING.test(name) ? '' : name.trim().replace(/\s+/g, ' ');
 }
 
 export function listeningContent(item: NowListening): string {
-  return ([item.title, item.by].map(withoutAddresses).filter(Boolean).join(' – ') || 'A podcast').slice(0, 280);
+  return ([item.title, item.by].map(publicName).filter(Boolean).join(' – ') || 'A podcast').slice(0, 280);
 }
 
 export function expiryFor(item: NowListening, nowSeconds: number): number {

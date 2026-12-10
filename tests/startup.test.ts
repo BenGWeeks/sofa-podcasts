@@ -57,7 +57,7 @@ it('feeds that fail at start-up are asked for again after a minute, then less of
   media.paused = true;
   await vi.advanceTimersByTimeAsync(0);
   expect(posted).toHaveBeenCalledTimes(1);
-  expect(posted.mock.calls[0]![0]).toMatchObject({ kind: 30315, content: 'One – The Show' });
+  expect(posted.mock.calls[0]![0]).toMatchObject({ kind: 30315, content: 'A podcast' });
   expect(posted.mock.calls[0]![0].tags.map(([name]) => name)).toEqual(['d', 'expiration']);
   app.nostr.setShareStatus(false);
   const saved = async () => (await kv.get<{ position: number }>(`progress:${episodes[0]!.id}`))?.position;

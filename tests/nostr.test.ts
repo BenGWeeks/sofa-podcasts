@@ -20,9 +20,9 @@ describe('NIP-38 now listening', () => {
   });
 
   it('never carries a web address, whatever the titles hold', () => {
-    const addresses = ['https://paid.example/u/abc', 'HTTP://paid.example', 'feed://paid.example/abc', '(https://me:pw@paid.example/x?token=abc)', 'www.paid.example', 'paid.example/u/abc', 'me:pw@paid.example/abc', 'paid.example?token=abc', 'paid.example:8080/abc', 'see:https://paid.example/abc'];
+    const addresses = ['https://paid.example/u/abc', 'HTTP://paid.example', 'feed://paid.example/abc', '(https://me:pw@paid.example/x?token=abc)', 'www.paid.example', 'paid.example/u/abc', 'me:pw@paid.example/abc', 'paid.example?token=abc', 'paid.example:8080/abc', 'see:https://paid.example/abc', 'abc@paid.example', '192.168.1.8/listen/abc', 'abc.paid.example/', 'token=abc', 'abc4f9d27e61b8035d2ca7'];
     for (const address of addresses) {
-      for (const [title, by, text] of [[`One ${address} two`, 'Show', 'One two – Show'], ['One', `Show ${address}`, 'One – Show'], [address, 'Show', 'Show'], [`One\n${address}`, '', 'One'], [address, address, 'A podcast']] as const) {
+      for (const [title, by, text] of [[`One ${address} two`, 'Show', 'Show'], ['One', `Show ${address}`, 'One'], [address, 'Show', 'Show'], [`One\n${address}`, '', 'A podcast'], [address, address, 'A podcast']] as const) {
         const e = listeningStatus({ title, by, remainingSeconds: 600 }, 1000);
         expect(e.content, address).toBe(text);
         expect(JSON.stringify(e), address).not.toMatch(/paid\.example|abc/i);
@@ -30,6 +30,8 @@ describe('NIP-38 now listening', () => {
       }
     }
     expect(listeningStatus({ title: '9/11, and/or 3.5/10: Booking.com & Node.js', by: 'U.S. News', remainingSeconds: 1 }, 1).content).toBe('9/11, and/or 3.5/10: Booking.com & Node.js – U.S. News');
+    for (const title of ['AC/DC and Booking.com: the story', 'Who owns Booking.com?', 'Live @ the Apollo', 'Episode 730: Watergate (Part 2)', 'S02E14 - Antidisestablishmentarianism', '2026-12-10 | Q&A'])
+      expect(listeningStatus({ title, by: 'Show', remainingSeconds: 1 }, 1).content).toBe(`${title} – Show`);
   });
 
   it('never claims more than 30 minutes ahead', () => {
