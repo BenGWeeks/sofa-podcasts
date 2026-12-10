@@ -97,9 +97,20 @@ class App {
     }
     this.refreshWallet();
     await this.library.load();
-    if (Object.keys(this.library.shows).length) void this.library.refreshAll();
-    setInterval(() => void this.library.refreshAll(), 30 * 60_000);
+    if (Object.keys(this.library.shows).length) void this.refreshLibrary();
+    setInterval(() => void this.refreshLibrary(), 30 * 60_000);
     addEventListener('pagehide', () => void this.status.stopped());
+  }
+
+  /** Look for new episodes, and say so when a show's feed has stopped answering (once, not every half hour). */
+  async refreshLibrary(): Promise<void> {
+    const known = new Set(Object.keys(this.library.stale));
+    await this.library.refreshAll();
+    const failed = Object.keys(this.library.stale), fresh = failed.filter((key) => !known.has(key));
+    if (!fresh.length) return;
+    const title = this.library.shows[fresh[0]!]?.title ?? 'One show';
+    if (failed.length > 1 && failed.length === this.library.subscribedKeys.length) this.toast('Couldn’t check your shows for new episodes. Is the TV online?', 'error');
+    else this.toast(`Couldn’t check ${title}${fresh.length > 1 ? ` and ${fresh.length - 1} more` : ''} for new episodes`, 'error');
   }
 
   toast(text: string, tone: Toast['tone'] = 'info'): void {

@@ -28,6 +28,8 @@ export class Library {
   queue = $state<Episode[]>([]);
   refreshing = $state(false);
   loaded = $state(false);
+  /** Shows whose feed did not answer (or was not a feed) last time, for the Library to say so. */
+  stale = $state<Record<string, true>>({});
 
   /** Shows seen while browsing (not subscribed): kept for this session only. */
   #browsed = new Map<string, Show>();
@@ -94,16 +96,19 @@ export class Library {
     const { [key]: removed, ...rest } = this.shows;
     if (removed) this.#browsed.set(key, removed);
     this.shows = rest;
+    delete this.stale[key];
     await this.#kv.set('shows', $state.snapshot(this.shows));
     await this.#kv.del(`episodes:${key}`);
   }
 
   async #store(parsed: ParsedFeed): Promise<void> {
     this.episodes = { ...this.episodes, [parsed.show.key]: parsed.episodes };
+    delete this.stale[parsed.show.key];
     if (this.isSubscribed(parsed.show.key)) {
       this.shows = { ...this.shows, [parsed.show.key]: parsed.show };
       await this.#kv.set('shows', $state.snapshot(this.shows));
-      await this.#kv.set(`episodes:${parsed.show.key}`, parsed.episodes);
+      // A show page hands over reactive state, which IndexedDB cannot store: save plain data.
+      await this.#kv.set(`episodes:${parsed.show.key}`, $state.snapshot(parsed.episodes));
     }
   }
 
@@ -114,7 +119,7 @@ export class Library {
     const failed: string[] = [];
     try {
       await pool(Object.keys(this.shows), 4, async (key) => {
-        try { await this.#store(await this.#load(key)); } catch { failed.push(this.shows[key]?.title ?? key); }
+        try { await this.#store(await this.#load(key)); } catch { failed.push(this.shows[key]?.title ?? key); this.stale[key] = true; }
       });
     } finally {
       this.refreshing = false;

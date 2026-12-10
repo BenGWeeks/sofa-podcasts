@@ -37,7 +37,9 @@ export function pickNext(from: Rect, candidates: Rect[], dir: Direction): number
     const offAxis = overlap > 0 ? 0 : -overlap;
     // Lined-up candidates first; among them, nearest; then closest centre across the axis.
     const across = horizontal ? Math.abs(c.y - c0.y) : Math.abs(c.x - c0.x);
-    const score = (overlap > 0 ? 0 : 1e6) + gap + offAxis * 2 + across * 0.01;
+    // Just beside (under the gap between two tiles) counts as lined up.
+    const near = offAxis <= Math.min(r.right - r.left, from.right - from.left) * 0.25;
+    const score = (overlap > 0 || near ? 0 : 1e6) + gap + offAxis * 2 + across * 0.01;
     if (score < bestScore) { bestScore = score; best = i; }
   });
   return best;

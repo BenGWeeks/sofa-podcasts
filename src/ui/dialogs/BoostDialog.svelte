@@ -85,7 +85,7 @@
     <p class="muted">{blocked}</p>
     <div class="row">
       <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
-      {#if value}<button class="btn primary" data-focusable onclick={() => app.router.tabTo({ name: 'settings' })}>Open Settings</button>{/if}
+      {#if value}<button class="btn primary" data-focusable onclick={() => app.router.openTab({ name: 'settings' })}>Open Settings</button>{/if}
     </div>
   {:else if step === 'choose'}
     <p class="muted">A one-off thank-you in sats, split between {value!.recipients.length} recipient{value!.recipients.length === 1 ? '' : 's'} as the show asks. Left today: {sats(Math.max(0, app.wallet.dailyBudgetSats - app.wallet.spentTodaySats))}.</p>
@@ -132,7 +132,7 @@
 <style>
   .amounts { gap: 1rem; }
   .amount { min-width: 9rem; justify-content: center; font-variant-numeric: tabular-nums; }
-  .amt { color: var(--accent); font-size: 2.4rem; }
+  .amt { font-size: 2.4rem; }
   .splits { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
   .splits li { display: flex; justify-content: space-between; gap: 2rem; padding: 0.8rem 1.4rem; border-radius: 0.8rem; background: var(--bg); }
   .bad { color: var(--danger); }

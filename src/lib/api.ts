@@ -1,5 +1,5 @@
 /** Calls to the app's small local server (server/api.ts). */
-import { CLIENT_HEADER, type PodcastSummary, type ServerConfig } from '../../shared/api.ts';
+import { CLIENT_HEADER, type ChartId, type PodcastSummary, type ServerConfig } from '../../shared/api.ts';
 
 export class ApiError extends Error {}
 
@@ -17,7 +17,9 @@ async function get(path: string): Promise<Response> {
 export const api = {
   config: async (): Promise<ServerConfig> => (await get('/api/config')).json(),
   search: async (q: string): Promise<PodcastSummary[]> => ((await (await get(`/api/search?q=${encodeURIComponent(q)}`)).json()) as { results: PodcastSummary[] }).results,
-  trending: async (): Promise<PodcastSummary[]> => ((await (await get('/api/trending')).json()) as { results: PodcastSummary[] }).results,
+  chart: async (id: ChartId): Promise<PodcastSummary[]> => ((await (await get(`/api/trending?chart=${id}`)).json()) as { results: PodcastSummary[] }).results,
+  /** The feed of a chart entry that came without one. */
+  feedUrl: async (itunesId: string): Promise<string> => ((await (await get(`/api/feed-url?id=${itunesId}`)).json()) as { feedUrl: string }).feedUrl,
   /** Anything public on the internet, through the server (podcast hosts rarely allow CORS). */
   fetchText: async (url: string): Promise<string> => (await get(`/api/fetch?url=${encodeURIComponent(url)}`)).text(),
   fetchJson: async (url: string): Promise<unknown> => JSON.parse(await (await get(`/api/fetch?url=${encodeURIComponent(url)}`)).text()),

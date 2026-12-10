@@ -28,7 +28,7 @@
     <p class="muted">Pair your signer app first, in Settings → Nostr. Your key stays on your phone.</p>
     <div class="row">
       <button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>Close</button>
-      <button class="btn primary" data-focusable onclick={() => app.router.tabTo({ name: 'settings' })}>Open Settings</button>
+      <button class="btn primary" data-focusable onclick={() => app.router.openTab({ name: 'settings' })}>Open Settings</button>
     </div>
   {:else}
     <pre class="note">{template.content}</pre>
@@ -52,6 +52,6 @@
 </Frame>
 
 <style>
-  .note { white-space: pre-wrap; font-family: var(--sans); font-size: 1.6rem; padding: 1.4rem 1.8rem; margin: 0; border-radius: var(--radius); background: var(--bg); border-left: 0.4rem solid var(--accent); }
+  .note { white-space: pre-wrap; font-family: var(--sans); font-size: 1.6rem; padding: 1.4rem 1.8rem; margin: 0; border-radius: var(--radius); background: var(--bg); }
   .warn { color: var(--danger); }
 </style>

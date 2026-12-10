@@ -5,13 +5,14 @@
  * /api request must name this server in its Host header (no DNS rebinding), come from its
  * own origin when the browser says where it came from, and carry the x-sofa-podcasts header
  * (which a page on another site cannot add without a CORS preflight that is never answered).
- * Only GET is accepted: nothing here changes anything on the machine.
+ * Only GET is accepted, and nothing it does changes anything but this app's own saved charts.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { CLIENT_HEADER, type ServerConfig } from '../shared/api.ts';
+import { CHARTS, CLIENT_HEADER, type ServerConfig } from '../shared/api.ts';
 import { PAYMENTS } from '../shared/features.ts';
+import { FileChartStore } from './charts.ts';
 import { Discovery } from './discovery.ts';
 import type { Env } from './env.ts';
 import { log } from './log.ts';
@@ -49,16 +50,17 @@ const OPML_NAME = /^[A-Za-z0-9 _.-]{1,100}\.(opml|xml)$/;
 export function createApi(deps: ApiDeps) {
   const payments = deps.payments ?? PAYMENTS;
   const fetchText = deps.fetchText ?? safeFetchText;
-  const getJson = async (url: string, headers?: Record<string, string>) => {
-    const res = await fetch(url, { headers: headers ?? {}, signal: AbortSignal.timeout(15_000) });
+  const getJson = async (url: string, headers?: Record<string, string>, timeoutMs = 15_000) => {
+    const res = await fetch(url, { headers: headers ?? {}, signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) throw new Error(`Directory answered ${res.status}`);
     return res.json() as Promise<unknown>;
   };
-  const discovery = new Discovery({ key: deps.env.podcastIndexKey, secret: deps.env.podcastIndexSecret, country: deps.env.country }, getJson);
+  const discovery = new Discovery({ key: deps.env.podcastIndexKey, secret: deps.env.podcastIndexSecret, country: deps.env.country }, getJson, undefined,
+    new FileChartStore(join(deps.env.dataDir, 'charts.json'), (e) => log.warn('charts not saved:', e)));
   const importDir = join(deps.env.dataDir, 'import');
 
   /** Handle /api/*. Returns false for any other path (the caller serves files). */
-  return async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const url = new URL(req.url ?? '/', 'http://local');
     if (!url.pathname.startsWith('/api/')) return false;
     if (req.method !== 'GET') { send(res, 405, { error: 'GET only' }); return true; }
@@ -80,9 +82,19 @@ export function createApi(deps: ApiDeps) {
         case '/api/search':
           send(res, 200, { results: await discovery.search(url.searchParams.get('q') ?? '') });
           return true;
-        case '/api/trending':
-          send(res, 200, { results: await discovery.trending() });
+        case '/api/trending': {
+          const wanted = url.searchParams.get('chart') ?? 'top';
+          const chart = CHARTS.find((c) => c.id === wanted);
+          if (!chart) { send(res, 400, { error: 'Unknown chart' }); return true; }
+          send(res, 200, { results: await discovery.chart(chart.id) });
           return true;
+        }
+        case '/api/feed-url': {
+          // A chart entry whose feed address wasn't known when the chart was sent.
+          const feedUrl = await discovery.feedFor(url.searchParams.get('id') ?? '');
+          if (feedUrl) send(res, 200, { feedUrl }); else send(res, 404, { error: 'That show has no public feed' });
+          return true;
+        }
         case '/api/fetch': {
           const target = url.searchParams.get('url') ?? '';
           const got = await fetchText(target);
@@ -119,5 +131,6 @@ export function createApi(deps: ApiDeps) {
       send(res, refused ? 400 : 502, { error: refused ? (e as Error).message : 'Could not fetch that' });
       return true;
     }
-  };
+  }
+  return Object.assign(handle, { warm: () => discovery.warm() });
 }

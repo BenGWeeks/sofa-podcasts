@@ -53,12 +53,14 @@
     <div class="panel">
       <p class="muted show">{p.show?.title ?? ''}</p>
       <h1 class="clamp2">{p.episode.title}</h1>
-      {#if p.error}<p class="err">{p.error}</p>{:else if p.buffering}<p class="muted">Loading…</p>{/if}
+      {#if p.error}
+        <div class="row"><p class="err">{p.error}</p>{#if app.library.queue.length}<button class="btn" data-focusable data-key="np-skip" onclick={() => void p.playNextInQueue()}><Icon name="next" />Play next in Up next</button>{/if}</div>
+      {:else if p.buffering}<p class="muted">Loading…</p>{/if}
 
       <button class="scrub" data-focusable data-key="np-scrub" onkeydown={scrubKey} onclick={() => p.toggle()} aria-label="Position: left goes back {SKIP_BACK} seconds, right forward {SKIP_FORWARD}">
         <span class="bar">
           <i style:width="{fraction * 100}%"></i>
-          {#each toc as { chapter } (chapter.startTime)}
+          {#each toc as { chapter, index } (index)}
             {#if p.duration && chapter.startTime > 0}<b style:left="{(chapter.startTime / p.duration) * 100}%"></b>{/if}
           {/each}
         </span>
@@ -71,13 +73,13 @@
         <button class="btn round big" data-focusable data-autofocus data-key="np-play" onclick={() => p.toggle()} aria-label={p.playing ? 'Pause' : 'Play'}><Icon name={p.playing ? 'pause' : 'play'} /></button>
         <button class="btn round" data-focusable data-key="np-fwd" onclick={() => p.skip(SKIP_FORWARD)} aria-label="Forward {SKIP_FORWARD} seconds"><span>{SKIP_FORWARD}</span><Icon name="fwd30" /></button>
         <button class="btn round" data-focusable data-key="np-next" onclick={() => void p.next()} aria-label={toc.length ? 'Next chapter' : 'Next in Up next'}><Icon name="next" /></button>
-        <button class="btn" data-focusable data-key="np-speed" onclick={() => p.cycleRate()}><Icon name="speed" />{p.rate}×</button>
       </div>
 
       <div class="row extras">
+        <button class="btn" data-focusable data-key="np-speed" onclick={() => p.cycleRate()}><Icon name="speed" />{p.rate}×</button>
         <button class="btn" data-focusable data-key="np-chapters" disabled={!toc.length} onclick={() => router.push({ name: 'chapters' })}><Icon name="chapters" />Chapters{toc.length ? ` (${toc.length})` : ''}</button>
         <button class="btn" data-focusable data-key="np-transcript" disabled={p.transcript === 'none' || p.transcript === 'error'} onclick={() => router.push({ name: 'transcript' })}><Icon name="transcript" />Transcript</button>
-        <button class="btn" data-focusable data-key="np-queue" onclick={() => router.tabTo({ name: 'queue' })}><Icon name="queue" />Up next ({app.library.queue.length})</button>
+        <button class="btn" data-focusable data-key="np-queue" onclick={() => router.openTab({ name: 'library' })}><Icon name="queue" />Up next ({app.library.queue.length})</button>
         {#if PAYMENTS}<button class="btn" data-focusable data-key="np-boost" disabled={!value} onclick={() => router.openDialog({ kind: 'boost', episode: p.episode!, show: p.show })}><Icon name="bolt" />Boost</button>{/if}
         <button class="btn" data-focusable data-key="np-share" onclick={() => router.openDialog({ kind: 'share', episode: p.episode!, show: p.show })}><Icon name="share" />Share</button>
       </div>
@@ -92,14 +94,15 @@
   .np::before { content: ''; position: absolute; inset: 0; z-index: -1; background: radial-gradient(80% 80% at 30% 40%, transparent, rgba(15, 18, 22, 0.82)); }
   .cover { display: grid; gap: 1.4rem; }
   .cover :global(.art) { box-shadow: 0 3rem 8rem rgba(0, 0, 0, 0.6); border-radius: 1.6rem; }
-  .chapter-tag { font-family: var(--display); font-size: 2rem; color: var(--accent); }
+  .chapter-tag { font-family: var(--display); font-size: 2rem; color: var(--muted); }
   .panel { display: grid; gap: 1.8rem; align-content: center; min-width: 0; }
   .show { font-size: 2rem; }
-  h1 { font-size: 4rem; }
+  h1 { font-size: 3.6rem; }
   .err { color: var(--danger); }
+  .panel > .row { gap: 1.2rem 1.4rem; }
   .scrub { display: grid; gap: 0.8rem; padding: 1.2rem; margin: 0 -1.2rem; border-radius: var(--radius); }
   .bar { position: relative; height: 0.8rem; border-radius: 1rem; background: rgba(255, 255, 255, 0.18); }
-  .bar i { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: inherit; }
+  .bar i { position: absolute; inset: 0 auto 0 0; background: var(--lime); border-radius: inherit; }
   .bar b { position: absolute; top: -0.3rem; width: 0.3rem; height: 1.4rem; background: var(--fg); opacity: 0.55; }
   .scrub:focus .bar { height: 1.2rem; }
   .times { display: flex; justify-content: space-between; color: var(--muted); }
@@ -107,7 +110,7 @@
   .scrub:focus .hint { opacity: 1; color: var(--fg); }
   .transport { gap: 1.4rem; }
   .round { min-width: 5.6rem; justify-content: center; }
-  .big { min-width: 8rem; min-height: 6.4rem; background: var(--fg); color: var(--bg); }
+  .big { min-width: 8rem; min-height: 6.4rem; }
   .big :global(.icon) { width: 3rem; height: 3rem; }
   .extras .btn { font-size: 1.45rem; }
   .btn:disabled { opacity: 0.4; }

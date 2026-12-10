@@ -3,6 +3,10 @@
    * On-screen keyboard for the remote: arrows and OK. A real keyboard works too (typing, Delete,
    * paste), for long strings such as a wallet connection. With `secret`, the text is shown
    * masked and is never logged.
+   *
+   * Sofa's own on-screen keyboard types into this one with real key presses, then Enter. So after
+   * typed characters Enter means "done", not "press the highlighted key"; moving with the arrows
+   * makes it OK again.
    */
   let {
     value = $bindable(''),
@@ -26,19 +30,35 @@
   }
   const del = () => { value = value.slice(0, -1); };
 
+  /** Characters came from a keyboard since the last arrow: Enter belongs to them. */
+  let typing = false;
+  let root: HTMLElement;
+
   $effect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === 'Backspace') { e.preventDefault(); del(); return; }
+      // A dialog opened over this keyboard takes the keys.
+      const scopes = document.querySelectorAll('[data-focus-scope]');
+      if (!scopes[scopes.length - 1]?.contains(root)) return;
+      if (e.key.startsWith('Arrow')) { typing = false; return; }
+      if (e.key === 'Enter' && typing) {
+        e.preventDefault();
+        e.stopPropagation();
+        typing = false;
+        if (!e.repeat) onsubmit(value);
+        return;
+      }
+      if (e.key === 'Backspace') { e.preventDefault(); typing = true; del(); return; }
       if (e.key.length === 1) {
         e.preventDefault();
+        typing = true;
         type(e.key);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => { if (e.key === ' ') e.preventDefault(); };
     const onPaste = (e: ClipboardEvent) => {
       const text = e.clipboardData?.getData('text') ?? '';
-      if (text) { e.preventDefault(); type(text.trim()); }
+      if (text) { e.preventDefault(); typing = true; type(text.trim()); }
     };
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('keyup', onKeyUp, true);
@@ -53,7 +73,7 @@
   const shown = $derived(secret ? (value.length > 8 ? `${'•'.repeat(Math.min(24, value.length - 4))}${value.slice(-4)}` : '•'.repeat(value.length)) : value);
 </script>
 
-<div class="kb">
+<div class="kb" bind:this={root}>
   <div class="field" aria-live="polite">{shown}<span class="caret"></span></div>
   {#each rows as row, r (r)}
     <div class="keys">
@@ -75,17 +95,16 @@
 
 <style>
   .kb { display: grid; gap: 0.8rem; }
-  .field { min-height: 5rem; padding: 1rem 1.6rem; border-radius: var(--radius); background: var(--charcoal); border: 0.15rem solid var(--line); font-size: 2.2rem; overflow-wrap: anywhere; user-select: text; }
-  .caret { display: inline-block; width: 0.2rem; height: 2.4rem; margin-left: 0.2rem; vertical-align: -0.3rem; background: var(--accent); animation: blink 1s steps(1) infinite; }
+  .field { min-height: 5rem; margin-bottom: 0.4rem; padding: 1rem 1.6rem; border-radius: var(--radius); background: var(--surface); font-size: 2.2rem; overflow-wrap: anywhere; user-select: text; }
+  .caret { display: inline-block; width: 0.2rem; height: 2.4rem; margin-left: 0.2rem; vertical-align: -0.3rem; background: var(--fg); animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   .keys { display: flex; gap: 0.6rem; }
   .key { flex: 1; min-height: 4.4rem; border-radius: 0.8rem; background: var(--surface-2); font-size: 1.8rem; font-weight: 600; text-align: center; }
-  .key:focus { background: var(--accent); color: var(--accent-ink); transform: scale(1.08); }
   .key:disabled { opacity: 0.4; }
-  .key.on { box-shadow: inset 0 0 0 0.2rem var(--accent); }
+  .key.on { background: var(--fg); color: var(--bg); }
   .bottom .key { font-size: 1.5rem; }
   .wide { flex: 1.4; }
   .space { flex: 3; }
-  .go { flex: 2; background: var(--accent); color: var(--accent-ink); font-weight: 800; }
+  .go { flex: 2; background: var(--surface-3); font-weight: 800; }
   .hint { margin-top: 0.4rem; }
 </style>

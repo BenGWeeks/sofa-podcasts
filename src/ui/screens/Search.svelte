@@ -1,12 +1,14 @@
 <script lang="ts">
   import type { PodcastSummary } from '../../../shared/api.ts';
   import { api } from '../../lib/api.ts';
-  import { openShow } from '../actions.ts';
+  import { app } from '../../lib/app.svelte.ts';
+  import { focusEl } from '../../lib/nav/focus.ts';
+  import { openShow, openSummary } from '../actions.ts';
   import Grid from '../parts/Grid.svelte';
   import Keyboard from '../parts/Keyboard.svelte';
   import Tile from '../parts/Tile.svelte';
 
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   let { query = '' }: { query?: string } = $props();
   // The screen is rebuilt for each new deep link, so the first query is all it needs.
   const initial = untrack(() => query);
@@ -15,18 +17,30 @@
   let phase = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
   let searched = $state('');
   let error = $state('');
+  let resultsEl: HTMLElement;
+  /** The newest search: an older, slower one must not replace its results. */
+  let latest = 0;
+  /** The arrows were used since the search began: the focus is the viewer's. */
+  let moved = false;
 
   async function run(q: string) {
     const term = q.trim();
     if (!term) return;
+    const mine = ++latest;
+    moved = false;
     searched = term;
     phase = 'loading';
     try {
       // A pasted feed address opens that feed directly.
       if (/^https?:\/\//i.test(term)) { openShow(term); phase = 'idle'; return; }
-      results = await api.search(term);
+      const found = await api.search(term);
+      if (mine !== latest) return;
+      results = found;
       phase = 'ready';
+      await tick();
+      if (found.length && !moved && !app.router.dialogs.length) focusEl(resultsEl?.querySelector<HTMLElement>('[data-focusable]'));
     } catch (e) {
+      if (mine !== latest) return;
       error = (e as Error).message;
       phase = 'error';
     }
@@ -35,13 +49,15 @@
   if (initial) void run(initial);
 </script>
 
+<svelte:window onkeydowncapture={(e) => { if (e.key.startsWith('Arrow')) moved = true; }} />
+
 <!-- aria-busy while searching: a deep link (/?q=) then lands on the first result. -->
 <section class="search" aria-busy={phase === 'loading'}>
   <div class="kb">
     <h1>Search</h1>
     <Keyboard bind:value={text} submitLabel="Search" onsubmit={run} keyPrefix="search" autofocus={!results.length} />
   </div>
-  <div class="results">
+  <div class="results" bind:this={resultsEl}>
     {#if phase === 'loading'}
       <p class="muted">Searching for “{searched}”…</p>
     {:else if phase === 'error'}
@@ -49,8 +65,8 @@
     {:else if phase === 'ready'}
       <h2>{results.length ? `Shows for “${searched}”` : `Nothing found for “${searched}”`}</h2>
       <Grid columns={3}>
-        {#each results as r, i (r.feedUrl)}
-          <Tile key="res-{r.feedUrl}" autofocus={i === 0} title={r.title} subtitle={r.author} image={r.image} onclick={() => openShow(r.feedUrl, r.title, r.image)} />
+        {#each results as r, i (i)}
+          <Tile key="res-{r.feedUrl}" autofocus={i === 0} title={r.title} subtitle={r.author} image={r.image} onclick={() => void openSummary(r)} />
         {/each}
       </Grid>
     {:else}

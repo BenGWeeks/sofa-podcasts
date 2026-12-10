@@ -67,6 +67,12 @@ describe('who may call the API', () => {
     expect(loadEnv('/nonexistent', vars, true)).toMatchObject({ nwcUrl: vars.NWC_URL, nwcMock: true });
   });
 
+  it('answers 400 for a chart it does not have', async () => {
+    const { res, out } = fakeRes();
+    await createApi({ env, version: 't', allowedHosts: () => HOSTS })(req({ host: '127.0.0.1:5177', 'x-sofa-podcasts': '1' }, 'GET', '/api/trending?chart=nope'), res);
+    expect(out.status).toBe(400);
+  });
+
   it('passes fetched text on, never as HTML', async () => {
     const fetchText = vi.fn().mockResolvedValue({ status: 200, contentType: 'text/html', body: '<script>x</script>', finalUrl: 'https://example.com/' });
     const api = createApi({ env, version: '1', allowedHosts: () => HOSTS, fetchText });
@@ -96,14 +102,6 @@ describe('discovery', () => {
     const results = await d.search('bitcoin');
     expect(results).toEqual([{ feedUrl: 'https://example.com/feed', title: 'Show', author: 'Host', image: 'https://example.com/a.jpg', source: 'itunes' }]);
     expect(getJson.mock.calls[0]![0]).toContain('itunes.apple.com/search');
-  });
-
-  it('builds trending from the chart plus one lookup', async () => {
-    const getJson = vi.fn()
-      .mockResolvedValueOnce({ feed: { results: [{ id: '123' }, { id: 'bad id' }, { id: '456' }] } })
-      .mockResolvedValueOnce({ results: [] });
-    await new Discovery({ country: 'gb' }, getJson).trending();
-    expect(getJson.mock.calls[1]![0]).toContain('lookup?id=123,456');
   });
 
   it('uses Podcast Index with a key', async () => {
