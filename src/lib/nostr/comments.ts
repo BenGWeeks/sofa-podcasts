@@ -88,6 +88,8 @@ export interface QueryOptions {
   signal?: AbortSignal;
   maxEventsPerRelay?: number;
   maxChars?: number;
+  /** The longest message read (MAX_MESSAGE_CHARS unless said): a follow list is longer than a comment. */
+  maxMessageChars?: number;
 }
 
 /**
@@ -144,7 +146,7 @@ export class SocketReader implements RelayReader {
     this.#WS = WS;
   }
 
-  query(relays: string[], filters: Filter[], { maxWaitMs, signal, maxEventsPerRelay = MAX_EVENTS_PER_RELAY, maxChars = MAX_RECEIVED_CHARS }: QueryOptions): Promise<QueryResult> {
+  query(relays: string[], filters: Filter[], { maxWaitMs, signal, maxEventsPerRelay = MAX_EVENTS_PER_RELAY, maxChars = MAX_RECEIVED_CHARS, maxMessageChars = MAX_MESSAGE_CHARS }: QueryOptions): Promise<QueryResult> {
     return new Promise<QueryResult>((resolve, reject) => {
       if (signal?.aborted) { reject(abortError(signal)); return; }
       const WS = this.#WS ?? globalThis.WebSocket;
@@ -192,7 +194,7 @@ export class SocketReader implements RelayReader {
           chars += Math.max(MESSAGE_COST, m.data.length);
           if (chars > maxChars) { finish(); return; }
           if (++messages > maxMessages) { end(); return; }
-          if (m.data.length > MAX_MESSAGE_CHARS) return;
+          if (m.data.length > maxMessageChars) return;
           let msg: unknown;
           try { msg = JSON.parse(m.data); } catch { return; }
           if (!Array.isArray(msg) || msg[1] !== sub) return;
@@ -465,8 +467,11 @@ export async function fetchComments(target: CommentTarget, { relays, reader, pro
   return { comments, complete };
 }
 
-/** Fill in names and pictures from kind 0 profiles, asking only for the ones not known yet. */
-async function addAuthors(comments: Comment[], { relays, reader, profiles, maxWaitMs, now, signal }: Required<Pick<FetchOptions, 'relays' | 'reader' | 'profiles' | 'maxWaitMs' | 'now'>> & { signal?: AbortSignal }): Promise<void> {
+/**
+ * Fill in names and pictures from kind 0 profiles, asking only for the ones not known yet. Also
+ * for anything else that names a person the same way (Home's rows from Nostr).
+ */
+export async function addAuthors(comments: { pubkey: string; author: Author }[], { relays, reader, profiles, maxWaitMs, now, signal }: Required<Pick<FetchOptions, 'relays' | 'reader' | 'profiles' | 'maxWaitMs' | 'now'>> & { signal?: AbortSignal }): Promise<void> {
   const wanted = [...new Set(comments.map((c) => c.pubkey))].filter((p) => HEX64.test(p) && !profiles.has(p));
   if (wanted.length) {
     throwIfAborted(signal);

@@ -72,7 +72,7 @@ class App {
 
   #toastId = 0;
   /** The server's config has loaded: its relays are the ones to ask (never the built-in ones). */
-  #relaysKnown = false;
+  #relaysKnown = $state(false);
   #accounts = localAccountStore(globalThis.localStorage);
   /**
    * What this session's profile lookups came to, per key: the profile (or the kept one, if newer),
@@ -241,6 +241,11 @@ class App {
     if (!session) return null;
     if (!this.#pairingIds.has(session)) this.#pairingIds.set(session, `pairing-${++this.#pairingCount}`);
     return this.#pairingIds.get(session)!;
+  }
+
+  /** The server's config has loaded: `config.nostrRelays` are the configured relays (else not known yet). */
+  get relaysKnown(): boolean {
+    return this.#relaysKnown;
   }
 
   #reloadNostr(): void {

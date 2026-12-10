@@ -1,5 +1,5 @@
 /** Calls to the app's small local server (server/api.ts). */
-import { CLIENT_HEADER, type ChartId, type DictationReply, type DiscoverySource, type PodcastSummary, type ServerConfig, type SourceSwitches } from '../../shared/api.ts';
+import { CLIENT_HEADER, type ChartId, type DictationReply, type DiscoverySource, type GuidEpisode, type PodcastSummary, type ServerConfig, type SourceSwitches } from '../../shared/api.ts';
 import type { BoostRequest, PairingReply, PaymentMeta, RecentBoost, PaymentResult, PreparedPayment, QrBoostRequest, QrInvoice, WalletSettingsUpdate, WalletStatus } from '../../shared/payments.ts';
 
 export class ApiError extends Error {
@@ -45,6 +45,13 @@ export const api = {
   },
   search: async (q: string, source: DiscoverySource): Promise<PodcastSummary[]> => ((await (await get(`/api/search?q=${encodeURIComponent(q)}&source=${source}`)).json()) as { results: PodcastSummary[] }).results,
   /** Home's Lightning shows (the server has a Podcast Index key). */
+  /** A show and episode by their guids (Podcast Index); null if it has none. */
+  episodeByGuid: async (guid: string, item: string): Promise<GuidEpisode | null> => {
+    const res = await fetch(`/api/episode-by-guid?guid=${encodeURIComponent(guid)}&item=${encodeURIComponent(item)}`, { headers: { [CLIENT_HEADER]: '1' } });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error('Podcast Index didn’t answer');
+    return (await res.json()) as GuidEpisode;
+  },
   lightning: async (): Promise<PodcastSummary[]> => ((await (await get('/api/lightning')).json()) as { results: PodcastSummary[] }).results,
   chart: async (id: ChartId): Promise<PodcastSummary[]> => ((await (await get(`/api/trending?chart=${id}`)).json()) as { results: PodcastSummary[] }).results,
   /** The feed of a chart entry that came without one. */

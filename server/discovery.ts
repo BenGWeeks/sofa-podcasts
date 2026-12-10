@@ -10,7 +10,7 @@
  * short time limit.
  */
 import { createHash } from 'node:crypto';
-import { CHARTS, type ChartId, type DiscoverySource, type PodcastSummary } from '../shared/api.ts';
+import { CHARTS, type ChartId, type DiscoverySource, type GuidEpisode, type PodcastSummary } from '../shared/api.ts';
 import { MemoryChartStore, type ChartStore } from './charts.ts';
 import { USER_AGENT } from './safe-fetch.ts';
 import { OPEN_GATE, SourceOff, type SourceGate } from './sources.ts';
@@ -37,6 +37,13 @@ const FOUND_KEPT = 5000;
 /** A date further ahead than this (clocks a little apart) is wrong, not recent. */
 const FUTURE_SLACK_S = 10 * 60;
 const LIGHTNING_KEY = 'podcastindex:lightning';
+/** Shows and episodes found by guid, kept in memory: how many, and how long (found, not found). */
+const BY_GUID_KEPT = 500;
+const BY_GUID_FOUND_S = 6 * 60 * 60;
+const BY_GUID_MISSING_S = 60 * 60;
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+/** An episode guid asked about: any text, as feeds have them, but short and plain. */
+export const validItemGuid = (item: string): boolean => item.length > 0 && item.length <= 2048 && !/\p{Cc}/u.test(item);
 
 /** Asked for the Lightning shows without a Podcast Index key. */
 export class NoPodcastIndexKey extends Error {
@@ -198,6 +205,8 @@ export class Discovery {
   /** Chart fills under way. */
   #fills = 0;
   #gate: SourceGate;
+  /** Found by guid (episodeByGuid): the answer, or null for none, with when it was found. */
+  #byGuid = new Map<string, { at: number; found: GuidEpisode | null }>();
 
   constructor(config: DiscoveryConfig, getJson: GetJson, now: () => number = () => Math.floor(Date.now() / 1000), charts: ChartStore = new MemoryChartStore(), gate: SourceGate = OPEN_GATE) {
     this.#gate = gate;
@@ -398,6 +407,33 @@ export class Discovery {
     if (!found && failed.has(id)) { if (saved()) return saved(); throw failed.get(id); }
     // None found: one another chart's lookup saved meanwhile, if any.
     return found || saved();
+  }
+
+  // --- shows and episodes by guid (Home's rows from Nostr) ---
+
+  /**
+   * A show by its podcast:guid and one of its episodes by its guid, from Podcast Index (with a
+   * key; Apple can't look up either). Null if it has no such show, or that show no such episode.
+   */
+  async episodeByGuid(guid: string, item: string): Promise<GuidEpisode | null> {
+    if (this.mode !== 'podcastindex') throw new NoPodcastIndexKey();
+    if (!UUID.test(guid) || !validItemGuid(item)) return null;
+    const key = `${guid.toLowerCase()}\n${item}`, now = this.#now();
+    const kept = this.#byGuid.get(key);
+    if (kept && now - kept.at < (kept.found ? BY_GUID_FOUND_S : BY_GUID_MISSING_S)) return kept.found;
+    const feed = (await this.#pi(`/podcasts/byguid?guid=${encodeURIComponent(guid.toLowerCase())}`) as { feed?: Record<string, unknown> } | null)?.feed;
+    const show = feed && !Array.isArray(feed) ? fromPodcastIndex({ feeds: [feed] })[0] : undefined;
+    let found: GuidEpisode | null = null;
+    if (show && typeof feed!.id === 'number') {
+      const episode = (await this.#pi(`/episodes/byguid?guid=${encodeURIComponent(item)}&feedid=${feed!.id}`) as { episode?: Record<string, unknown> } | null)?.episode;
+      if (episode && !Array.isArray(episode) && str(episode.guid) === item.trim()) {
+        found = { show: { ...show, podcastGuid: show.podcastGuid ?? guid.toLowerCase() }, episode: { guid: item, title: str(episode.title).slice(0, 300) || 'Untitled episode' } };
+      }
+    }
+    this.#byGuid.delete(key);
+    this.#byGuid.set(key, { at: now, found });
+    for (const k of this.#byGuid.keys()) { if (this.#byGuid.size <= BY_GUID_KEPT) break; this.#byGuid.delete(k); }
+    return found;
   }
 
   // --- the Lightning shows ---

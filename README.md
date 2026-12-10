@@ -326,6 +326,21 @@ Comments on episodes are read from those relays and also from Fountain's, `wss:/
 where most podcast comments are. That relay is only read from, for comments: nothing is posted
 to it, and it is never asked about your account or your "now listening" status.
 
+Comments show where you listen: the newest three under Now playing and on an episode's page,
+with **All comments (n)** for the rest. Home has two rows from Nostr, when comments are on and
+Podcast Index can be asked (a key, and its switch on in Settings → Discovery):
+
+- **On Nostr now**: episodes people wrote about in the last two weeks (kind 1 and kind 1111
+  notes tagged `k=podcast:item:guid`), newest first, each with how many notes. Each is looked
+  up in Podcast Index by its show's `podcast:guid` and its own guid; one it can't name, or whose
+  publisher said no to comments, is left out. OK opens the episode.
+- **From people you follow** (signed in only): the same, by the people on your follow list
+  (kind 3), with who wrote it. Your key is sent only to read that list, and only to the
+  configured relays; the relays are then asked about the people you follow.
+
+Everything is read only, within the comments' limits (relays, events, characters, time), every
+note signature-checked, and shown as plain text.
+
 A show whose feed has no `podcast:guid` is matched by the guid the Podcasting 2.0 spec derives
 from its feed address (or Podcast Index's guid for it), but only for shows opened from a public
 directory (Apple or Podcast Index). A show added by its address never is: the derived guid is a

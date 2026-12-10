@@ -5,7 +5,10 @@
   import { LIGHTNING_ROW } from '../../../shared/api.ts';
   import { charts } from '../../lib/charts.svelte.ts';
   import { focusAdded } from '../../lib/nav/focus.ts';
-  import { openShow, openSummary } from '../actions.ts';
+  import { openNostrEpisode, openShow, openSummary } from '../actions.ts';
+  import { comments } from '../comments.ts';
+  import { nostrHome } from '../nostr-home.ts';
+  import NostrTile from '../parts/NostrTile.svelte';
   import EpisodeCard from '../parts/EpisodeCard.svelte';
   import EpisodeRow from '../parts/EpisodeRow.svelte';
   import Shelf from '../parts/Shelf.svelte';
@@ -39,6 +42,15 @@
     void api.opmlFiles().then((o) => { opmlFiles = o.files.length; }, () => undefined);
     return charts.watch();
   });
+  // The rows from Nostr: asked for on opening (at most every few minutes), again when the
+  // account, the switch or Podcast Index changes; stopped when Home goes.
+  $effect(() => {
+    void app.nostrPubkey; void app.sources.lightning; void app.relaysKnown; void comments.enabled;
+    untrack(() => void nostrHome.refresh());
+  });
+  onMount(() => () => nostrHome.stop());
+  const onNostr = $derived(nostrHome.shownEveryone);
+  const fromFollows = $derived(nostrHome.shownFriends);
 </script>
 
 <!-- aria-busy until there is something to focus: the App then goes to the first show or episode. -->
@@ -88,6 +100,19 @@
           <Tile key="home-show-{key}" title={show.title} subtitle={`${unplayed(key)} unplayed`} image={show.image} onclick={() => openShow(key, show.title, show.image)} />
         {/each}
       </Shelf>
+    </div>
+  {/if}
+
+  {#if fromFollows.length}
+    <div class="section" data-row="nostr-follows">
+      <h2>From people you follow</h2>
+      <Shelf>{#each fromFollows as e (e.key)}<NostrTile episode={e} person key="home-follows-{e.key}" onclick={() => void openNostrEpisode(e)} />{/each}</Shelf>
+    </div>
+  {/if}
+  {#if onNostr.length}
+    <div class="section" data-row="nostr-now">
+      <h2>On Nostr now</h2>
+      <Shelf>{#each onNostr as e (e.key)}<NostrTile episode={e} key="home-nostr-{e.key}" onclick={() => void openNostrEpisode(e)} />{/each}</Shelf>
     </div>
   {/if}
 

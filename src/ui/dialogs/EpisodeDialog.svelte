@@ -58,7 +58,8 @@
     <span class="fade bottom" class:on={moreBelow} aria-hidden="true"></span>
     {#if moreBelow || moreAbove}<span class="hint small" aria-hidden="true">{moreBelow ? '▼' : '▲'} Scroll</span>{/if}
   </div>
-  <Comments {episode} {show} focus={dialog.focus === 'comments'} />
+  <!-- The newest three; opened to read them (All comments on Now playing), all of them. -->
+  <Comments {episode} {show} focus={dialog.focus === 'comments'} limit={dialog.focus === 'comments' ? undefined : 3} />
 </Frame>
 
 <style>

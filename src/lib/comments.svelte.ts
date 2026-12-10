@@ -357,6 +357,11 @@ export class Comments {
     return !!this.publisherOff[showKey] || this.#heldDenials.has(showKey) || this.#read(PUBLISHER_OFF_KEY + showKey) !== null;
   }
 
+  /** Has this show's publisher said no to comments (its feed, as last read)? */
+  publisherSaysNo(showKey: string): boolean {
+    return this.#isPublisherOff(showKey);
+  }
+
   isListed(showKey: string): boolean {
     return !!this.listed[showKey];
   }

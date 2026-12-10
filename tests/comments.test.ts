@@ -1261,11 +1261,11 @@ describe('on screen', () => {
     return store;
   }
 
-  async function render(reader: RelayReader, options: { enabled?: boolean; listed?: boolean; focus?: boolean; episode?: Episode; denied?: boolean } = {}) {
+  async function render(reader: RelayReader, options: { enabled?: boolean; listed?: boolean; focus?: boolean; episode?: Episode; denied?: boolean; limit?: number } = {}) {
     const store = useStore(reader, options);
     if (options.denied) store.notePublisher(SHOW.key, true); // a read of the feed said no
     const Part = (await import('../src/ui/parts/Comments.svelte')).default;
-    component = mount(Part, { target: document.body, props: { episode: options.episode ?? ep(), show: SHOW, focus: options.focus ?? false } });
+    component = mount(Part, { target: document.body, props: { episode: options.episode ?? ep(), show: SHOW, focus: options.focus ?? false, limit: options.limit } });
     flushSync();
     await settle();
   }
@@ -1285,6 +1285,26 @@ describe('on screen', () => {
     expect(rows[0]!.textContent).toContain('2 min ago');
     expect(rows[0]!.querySelector('b, a')).toBeNull();
     expect(rows[0]!.textContent).toContain('<b>bold?</b> https://example.com');
+  });
+
+  it('inline (the episode page): the newest three, then All comments (n) shows the rest, the focus on the fourth', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    await render(new FakeReader(['One', 'Two', 'Three', 'Four', 'Five'].map((text, i) => sign(i % 2 ? bob : alice, 1, about, text, now - 60 * (i + 1)))), { limit: 3 });
+    const rows = () => [...document.querySelectorAll<HTMLElement>('[data-key^="comment-"]')].map((r) => r.querySelector('.text')!.textContent);
+    expect(rows()).toEqual(['One', 'Two', 'Three']);
+    const all = document.querySelector<HTMLElement>('[data-key="comments-all"]')!;
+    expect(all.textContent).toBe('All comments (5)');
+    all.click();
+    await settle();
+    expect(rows()).toEqual(['One', 'Two', 'Three', 'Four', 'Five']);
+    expect((document.activeElement as HTMLElement).dataset.key).toBe('comment-3');
+    expect(document.querySelector('[data-key="comments-all"]')).toBeNull();
+  });
+
+  it('inline, with three or fewer: no All comments', async () => {
+    await render(new FakeReader([sign(alice, 1, about, 'Only one')]), { limit: 3 });
+    expect(document.querySelectorAll('[data-key^="comment-"]')).toHaveLength(1);
+    expect(document.querySelector('[data-key="comments-all"]')).toBeNull();
   });
 
   it('says when there are none, and fails quietly', async () => {
@@ -1404,7 +1424,11 @@ describe('on screen', () => {
     reader.calls[1]?.answer([]);
     await settle();
     expect(button().disabled).toBe(false);
-    expect(button().textContent).toContain('Comments (1)');
+    expect(button().textContent).toContain('All comments (1)');
+    // The newest (up to three) are shown under the buttons, to glance at: not stops for the remote.
+    const said = document.querySelector('[data-key="np-said"]')!;
+    expect(said.textContent).toContain('Hi');
+    expect(said.querySelectorAll('[data-focusable]')).toHaveLength(0);
     app.player.episode = null;
   });
 
