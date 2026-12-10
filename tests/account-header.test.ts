@@ -462,6 +462,33 @@ describe('a dialog for the signed-in account, when the account changes', () => {
       publish.mockRestore();
     });
 
+    for (const [ending, said] of [['posted', 'Posted to 1 relay.'], ['failed', 'No relay accepted the post']] as const) {
+      it(`Share already handed to the relays when the account changes: how it ended is said (${ending})`, async () => {
+        await signIn();
+        app.nostr.approve(); app.nostrChanged();
+        let answer!: () => void;
+        const publish = vi.spyOn(app.nostr, 'publish').mockImplementation(async (_t, o) => {
+          o?.onSending?.(); // signed, and on its way: can't be called back
+          await new Promise<void>((r) => { answer = r; });
+          if (ending === 'failed') throw new Error('No relay accepted the post');
+          return { event: {} as never, result: { ok: ['a'], failed: [] } };
+        });
+        const episode = { id: 'e', showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false };
+        app.router.openDialog({ kind: 'share', episode, pairing: app.pairing });
+        await settle();
+        press('Post');
+        await settle();
+        quietly(OTHER, 1);
+        dispatchEvent(new StorageEvent('storage', { key: NOSTR_KEY, newValue: localStorage.getItem(NOSTR_KEY) }));
+        await settle();
+        expect(app.router.dialogs).toHaveLength(0);
+        answer();
+        await settle();
+        expect(app.toasts.map((t) => t.text)).toEqual(['Signed-in account changed', said]);
+        publish.mockRestore();
+      });
+    }
+
     it('Share left with Back while the signer is asked: says Not posted', async () => {
       await signIn();
       app.nostr.approve(); app.nostrChanged();

@@ -12,10 +12,12 @@
   // Back while waiting for the signer gives up, the moment it is pressed: nothing is posted, even
   // if the phone signs later. Once it is on its way to the relays it can't be called back.
   const closed = new AbortController();
-  // Closed by App because the account changed (here, or in another window): App has said so.
+  // Closed by App because the account changed (here, or in another window) while the signer was
+  // still asked: App has said so, and "Not posted" would say it twice. Once handed to the relays,
+  // how it ended (posted, or not) is always said.
   let appSays = false;
   app.router.whenLeaving(() => {
-    if (app.pairing !== dialog.pairing) appSays = true;
+    if (app.pairing !== dialog.pairing && phase === 'signing') appSays = true;
     closed.abort();
   });
   onDestroy(() => closed.abort());
