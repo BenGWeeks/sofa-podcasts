@@ -108,6 +108,18 @@ export class NostrClient {
     return standard(event);
   }
 
+  /**
+   * Another window changed what is saved (paired, unpaired, allowed posting): take it as it is
+   * now. A signer for a pairing that is no longer the saved one is let go.
+   */
+  reload(): void {
+    const loaded = this.#storage.load(), was = this.session, now = loaded.session;
+    const same = !!was && !!now && was.clientSecret === now.clientSecret && was.userPubkey === now.userPubkey && was.bunker.pubkey === now.bunker.pubkey;
+    if (!same && this.#signer) { const old = this.#signer; this.#signer = null; void old.close?.().catch(() => undefined); }
+    this.session = now;
+    this.settings = loaded.settings;
+  }
+
   approve(now = Date.now()): void {
     this.settings = { ...this.settings, approvedAt: now };
     this.#save();
@@ -147,8 +159,10 @@ export class NostrClient {
   }
 }
 
+export const NOSTR_KEY = 'sofa-podcasts:nostr';
+
 /** Keep the session and settings in localStorage (this app's browser profile). */
-export function localNostrStorage(storage: Pick<Storage, 'getItem' | 'setItem'>, key = 'sofa-podcasts:nostr'): NostrStorage {
+export function localNostrStorage(storage: Pick<Storage, 'getItem' | 'setItem'>, key = NOSTR_KEY): NostrStorage {
   return {
     load() {
       try {

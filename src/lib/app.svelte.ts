@@ -10,7 +10,9 @@ import { TipFeeds } from './feed/tip-feeds.ts';
 import { Library } from './library/library.svelte.ts';
 import { Router } from './nav/router.svelte.ts';
 import { Sources } from './sources.svelte.ts';
-import { NostrClient, RelayPublisher, StatusController, localNostrStorage, shareNote, boostNote, type SharedItem } from './nostr/index.ts';
+import { NOSTR_KEY, NostrClient, RelayPublisher, SocketReader, StatusController, localNostrStorage, shareNote, boostNote, type SharedItem } from './nostr/index.ts';
+import { fetchAccount, isProfile, localAccountStore, NO_PROFILE, type AccountProfile, type Kept } from './nostr/account.ts';
+import type { RelayReader } from './nostr/comments.ts';
 import { forgetBrowserPayments } from './payments/legacy.ts';
 import type { BoostRequest, PaymentMeta, PaymentResult, PreparedPayment, WalletStatus } from '../../shared/payments.ts';
 import { Player } from './player/player.svelte.ts';
@@ -29,6 +31,10 @@ export const FEED_RETRY_MS = 60_000;
 const FEED_RETRIES = 5;
 
 const DEFAULT_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net'];
+/** Relays asked for the signed-in profile, at most. */
+const MAX_PROFILE_RELAYS = 6;
+/** How many keys' profile lookups a session remembers (so a key isn't asked about twice). */
+const MAX_ACCOUNT_OUTCOMES = 16;
 
 class App {
   config = $state<ServerConfig>({ discovery: 'itunes', sources: { apple: true, lightning: true }, nostrRelays: DEFAULT_RELAYS, dictation: false, version: VERSION });
@@ -39,6 +45,10 @@ class App {
   nostrApproved = $state(false);
   nostrShareStatus = $state(false);
   nostrPubkey = $state<string | null>(null);
+  /** The signed-in key's own profile (kind 0): its name and picture, for the header. */
+  account = $state.raw<AccountProfile | null>(null);
+  /** Reads the profile from the relays (tests put a pretend one here). */
+  accountReader: RelayReader = new SocketReader();
   /** The video layer is showing (now-playing screen with a video episode). */
   serverOk = $state(true);
 
@@ -53,6 +63,15 @@ class App {
   player: Player;
 
   #toastId = 0;
+  #started = false;
+  #accounts = localAccountStore(globalThis.localStorage);
+  /**
+   * What this session's profile lookups came to, per key: the profile (or the kept one, if newer),
+   * NO_PROFILE, or failed (no relay answered) with the profile shown then. A key in here, or being
+   * looked up, is not asked about again this session. Only the newest few are remembered.
+   */
+  #accountOutcomes = new Map<string, Kept | { failed: true; profile: AccountProfile | null }>();
+  #accountAsking = new Set<string>();
   #retryTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
@@ -82,6 +101,10 @@ class App {
       this.serverOk = false;
       this.sources.serverDown();
     }
+    this.#started = true;
+    this.#knowAccount();
+    // Paired or unpaired in another window (or tab) of this app: the header follows.
+    addEventListener('storage', (e) => { if (e.key === NOSTR_KEY || e.key === null) { this.nostr.reload(); this.#syncNostr(); } });
     await this.refreshWallet();
     await this.library.load();
     if (Object.keys(this.library.shows).length) void this.refreshLibrary();
@@ -200,6 +223,43 @@ class App {
     this.nostrApproved = this.nostr.approved;
     this.nostrShareStatus = this.nostr.settings.shareStatus;
     this.nostrPubkey = this.nostr.session?.userPubkey ?? null;
+    this.#knowAccount();
+  }
+
+  #knowAccount(): void {
+    const pubkey = this.nostrPubkey;
+    if (!pubkey) { this.account = null; return; }
+    const outcome = this.#accountOutcomes.get(pubkey), kept = this.#accounts.load(pubkey);
+    const known = outcome && 'failed' in outcome ? outcome.profile : outcome;
+    this.account = isProfile(known) ? known : isProfile(kept) ? kept : null;
+    // Asked once the relays to ask are known (the server's config), once a session per key.
+    if (!this.#started || outcome || this.#accountAsking.has(pubkey)) return;
+    this.#accountAsking.add(pubkey);
+    void this.#askAccount(pubkey).finally(() => this.#accountAsking.delete(pubkey));
+  }
+
+  #accountOutcome(pubkey: string, outcome: Kept | { failed: true; profile: AccountProfile | null }): void {
+    this.#accountOutcomes.delete(pubkey);
+    this.#accountOutcomes.set(pubkey, outcome);
+    for (const k of this.#accountOutcomes.keys()) { if (this.#accountOutcomes.size <= MAX_ACCOUNT_OUTCOMES) break; this.#accountOutcomes.delete(k); }
+  }
+
+  async #askAccount(pubkey: string): Promise<void> {
+    const relays = (this.config.nostrRelays.length ? this.config.nostrRelays : DEFAULT_RELAYS).slice(0, MAX_PROFILE_RELAYS);
+    let newest: AccountProfile | null;
+    try {
+      newest = await fetchAccount(pubkey, { relays, reader: this.accountReader });
+    } catch {
+      // Nobody answered: what was shown stays shown, for the rest of the session.
+      const kept = this.#accounts.load(pubkey);
+      this.#accountOutcome(pubkey, { failed: true, profile: this.nostrPubkey === pubkey ? this.account : isProfile(kept) ? kept : null });
+      return;
+    }
+    const had = this.#accounts.load(pubkey);
+    const now: Kept = isProfile(had) && (!newest || had.at >= newest.at) ? had : newest ?? had ?? NO_PROFILE;
+    this.#accountOutcome(pubkey, now);
+    if (now !== had) this.#accounts.save(pubkey, now);
+    if (this.nostrPubkey === pubkey) this.account = isProfile(now) ? now : null;
   }
 
   /** Forget the signer straight away. Clearing a live status is tried behind the scenes. */
