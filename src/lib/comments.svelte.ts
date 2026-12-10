@@ -24,6 +24,13 @@ import type { Episode, Show } from './types.ts';
 
 /** Used only when no relays are set (NOSTR_RELAYS): two well-known public ones. */
 export const FALLBACK_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol'];
+/**
+ * Read from for comments too, whatever is configured: Fountain's relay, where most podcast
+ * comments are (Fountain's listeners write them there). Comments are only ever read from it;
+ * nothing is posted there, and it is never asked about the signed-in account or its status
+ * (those use the configured relays alone).
+ */
+export const COMMENT_RELAYS = ['wss://relay.fountain.fm'];
 const MAX_RELAYS = 6;
 /** The whole lookup (comments, then names) is stopped after this. */
 export const COMMENTS_DEADLINE_MS = 12_000;
@@ -67,11 +74,14 @@ export interface CommentsHandle {
 
 export type CommentsStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
 
-/** The relays to read from: the app's wss ones, else a couple of well-known public relays. */
+/**
+ * The relays to read comments from: the app's wss ones (at most MAX_RELAYS), else a couple of
+ * well-known public relays; and Fountain's (COMMENT_RELAYS) either way.
+ */
 export function readRelays(configured: readonly string[]): string[] {
   const wss = configured.filter((r) => { try { return new URL(r).protocol === 'wss:'; } catch { return false; } });
   const list = [...new Set(wss)].slice(0, MAX_RELAYS);
-  return list.length ? list : [...FALLBACK_RELAYS];
+  return [...new Set([...(list.length ? list : FALLBACK_RELAYS), ...COMMENT_RELAYS])];
 }
 
 /**

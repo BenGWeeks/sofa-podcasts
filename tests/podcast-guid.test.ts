@@ -37,10 +37,12 @@ class MemoryStorage implements CommentsStorage {
 }
 class FakeReader implements RelayReader {
   asked: Filter[][] = [];
+  relays: string[][] = [];
   events: ReturnType<typeof finalizeEvent>[];
   constructor(events: ReturnType<typeof finalizeEvent>[] = []) { this.events = events; }
-  async query(_relays: string[], filters: Filter[], _options: QueryOptions): Promise<QueryResult> {
+  async query(relays: string[], filters: Filter[], _options: QueryOptions): Promise<QueryResult> {
     this.asked.push(filters);
+    this.relays.push(relays);
     return { events: filters.some((f) => f.kinds?.includes(0)) ? [] : this.events, complete: true };
   }
 }
@@ -64,8 +66,10 @@ describe('comments on a show whose feed has no podcast:guid', () => {
     await settle();
     expect(h.state.status).toBe('ready');
     expect(h.state.comments.map((x) => x.text)).toEqual(['Great episode']);
-    // What is asked is the episode's id, as ever; the show's id is matched here.
+    // What is asked is the episode's id, as ever; the show's id is matched here. Fountain's
+    // relay (where most such comments are) is read from as well as the configured one.
     expect(reader.asked[0]![0]!['#i']).toEqual([`podcast:item:guid:${ITEM_GUID}`]);
+    expect(reader.relays[0]).toEqual(['wss://relay.example.com', 'wss://relay.fountain.fm']);
   });
 
   it('from Podcast Index with its own podcastGuid: that one, not the derived', async () => {

@@ -596,10 +596,17 @@ describe('fetching', () => {
     expect(reader.calls).toHaveLength(1);
   });
 
-  it('reads from the app’s wss relays, else two public ones', () => {
-    expect(readRelays(['wss://relay.example.com', 'ws://insecure.example.com', 'https://example.com', 'nonsense', 'wss://relay.example.com'])).toEqual(['wss://relay.example.com']);
-    expect(readRelays([])).toEqual(FALLBACK_RELAYS);
+  it('reads from the app’s wss relays, else two public ones, and Fountain’s either way', () => {
+    expect(readRelays(['wss://relay.example.com', 'ws://insecure.example.com', 'https://example.com', 'nonsense', 'wss://relay.example.com'])).toEqual(['wss://relay.example.com', 'wss://relay.fountain.fm']);
+    expect(readRelays([])).toEqual([...FALLBACK_RELAYS, 'wss://relay.fountain.fm']);
     expect(FALLBACK_RELAYS.length).toBeLessThanOrEqual(2);
+    // Fountain's once, even if configured too; at most six configured ones besides.
+    expect(readRelays(['wss://relay.fountain.fm', 'wss://a.example'])).toEqual(['wss://relay.fountain.fm', 'wss://a.example']);
+    expect(readRelays(Array.from({ length: 9 }, (_, i) => `wss://r${i}.example`))).toHaveLength(7);
+    // Read from only: the configured list itself (posting, status, the account) is left as it is.
+    const configured = ['wss://relay.example.com'];
+    readRelays(configured);
+    expect(configured).toEqual(['wss://relay.example.com']);
   });
 });
 
