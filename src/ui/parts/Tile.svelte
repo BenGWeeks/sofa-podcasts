@@ -4,16 +4,17 @@
 </script>
 
 <button class="tile" data-focusable data-key={key} data-autofocus={autofocus ? '' : undefined} {onclick}>
-  <Artwork src={image} {title} />
+  <Artwork src={image} {title} rounded={false} />
   <span class="t clamp2">{title}</span>
   {#if subtitle}<span class="s">{subtitle}</span>{/if}
-  {#if badge}<span class="pill v4v badge">{badge}</span>{/if}
+  {#if badge}<span class="pill badge">{badge}</span>{/if}
 </button>
 
 <style>
-  .tile { display: grid; gap: 0.7rem; align-content: start; padding: 0.8rem; border-radius: calc(var(--radius) + 0.6rem); position: relative; }
-  .tile:focus { transform: scale(1.05); background: var(--surface); }
-  .t { font-weight: 650; font-size: 1.6rem; line-height: 1.2; }
+  .tile { display: flex; flex-direction: column; gap: 0.5rem; padding-bottom: 1rem; border-radius: var(--radius); background: var(--surface); overflow: hidden; position: relative; }
+  .tile:focus { transform: scale(var(--focus-scale)); }
+  .t, .s { margin: 0 1rem; }
+  .t { margin-top: 0.4rem; font-weight: 650; font-size: 1.6rem; line-height: 1.2; }
   .s { color: var(--muted); font-size: var(--text-min); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .badge { position: absolute; top: 1.4rem; right: 1.4rem; }
+  .badge { position: absolute; top: 0.8rem; right: 0.8rem; background: var(--charcoal); }
 </style>
