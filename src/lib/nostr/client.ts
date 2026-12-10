@@ -28,6 +28,8 @@ export interface PublishOptions {
   signal?: AbortSignal;
   /** Signed, and about to go to the relays: from here on it cannot be called back. */
   onSending?: () => void;
+  /** Asked at the last moment, after signing: false, and it is not posted (the signed-in account changed meanwhile). */
+  stillFor?: () => boolean;
 }
 
 /** The event and nothing else: whatever more a signer adds is not the person's to have posted. */
@@ -140,7 +142,7 @@ export class NostrClient {
    * being waited for posts nothing, even if it signs later. Once the post is on its way to the
    * relays it is too late, and the real result is returned.
    */
-  async publish(template: EventTemplate, { signal, onSending }: PublishOptions = {}): Promise<{ event: VerifiedEvent; result: PublishResult }> {
+  async publish(template: EventTemplate, { signal, onSending, stillFor }: PublishOptions = {}): Promise<{ event: VerifiedEvent; result: PublishResult }> {
     const session = this.session;
     if (!session) throw new NostrNotReady('Pair a Nostr signer first (Settings → Nostr)');
     if (!this.approved) throw new NostrNotReady('Posting has not been approved yet');
@@ -153,6 +155,7 @@ export class NostrClient {
     // The last moment it can be stopped.
     if (this.session !== session) throw new NostrCancelled('Not posted: the signer was unpaired');
     if (signal?.aborted) throw new NostrCancelled('Not posted');
+    if (stillFor && !stillFor()) throw new NostrCancelled('Not posted: the signed-in account changed');
     onSending?.();
     const result = await this.#publisher.publish(event, this.#relays());
     if (!result.ok.length) throw new Error('No relay accepted the post');

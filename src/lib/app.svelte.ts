@@ -325,13 +325,12 @@ class App {
   /**
    * Is this still the pairing a dialog was opened with? Read from storage now, just before acting
    * (another window may have saved another pairing, and its storage event not come yet). If not,
-   * say so: the dialog acts for nobody, and writes nothing over the other window's pairing.
+   * the dialog acts for nobody and writes nothing over the other window's pairing. Saying so, and
+   * closing the dialog, is App's alone (its pairing effect): once, with one Back.
    */
   stillSignedIn(pairing: string | null | undefined): boolean {
     this.#reloadNostr();
-    if (pairing === this.#pairingId()) return true;
-    this.toast('Signed-in account changed');
-    return false;
+    return pairing === this.#pairingId();
   }
 
   /** Off stops a status that is still waiting to be signed, then clears the one that is showing. */

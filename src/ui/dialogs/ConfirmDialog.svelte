@@ -6,8 +6,8 @@
   let busy = $state(false);
   async function confirm() {
     busy = true;
-    // Opened for one signed-in account, and it has changed: acts for nobody (App closes it too).
-    if (dialog.pairing !== undefined && !app.stillSignedIn(dialog.pairing)) { app.router.closeDialog(); return; }
+    // Opened for one signed-in account, and it has changed: acts for nobody. App closes it, and says so.
+    if (dialog.pairing !== undefined && !app.stillSignedIn(dialog.pairing)) return;
     try { await dialog.onConfirm(); } catch (e) { app.toast((e as Error).message, 'error'); }
     app.router.closeDialog();
   }

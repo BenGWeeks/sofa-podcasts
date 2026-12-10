@@ -16,12 +16,20 @@
   onDestroy(() => closed.abort());
 
   async function post() {
-    // Prepared for the account signed in when it opened: another one never posts it.
-    if (!app.stillSignedIn(dialog.pairing)) { app.router.closeDialog(); return; }
+    // Prepared for the account signed in when it opened: another one never posts it (App closes
+    // the dialog, and says so).
+    if (!app.stillSignedIn(dialog.pairing)) return;
     phase = 'signing';
+    // Changed while the signer was asked, with the dialog still open: App closes it and says so.
+    let appSays = false;
+    const stillFor = () => {
+      if (app.stillSignedIn(dialog.pairing)) return true;
+      appSays = !closed.signal.aborted;
+      return false;
+    };
     try {
       if (!app.nostr.approved) { app.nostr.approve(); app.nostrChanged(); }
-      const { result } = await app.nostr.publish(template, { signal: closed.signal, onSending: () => { phase = 'sending'; } });
+      const { result } = await app.nostr.publish(template, { signal: closed.signal, onSending: () => { phase = 'sending'; }, stillFor });
       message = `Posted to ${result.ok.length} relay${result.ok.length === 1 ? '' : 's'}.`;
       phase = 'done';
     } catch (e) {
@@ -29,7 +37,7 @@
       phase = e instanceof NostrCancelled ? 'cancelled' : 'error';
     }
     // The dialog has gone: say how it ended all the same.
-    if (closed.signal.aborted) app.toast(message, phase === 'done' ? 'ok' : phase === 'error' ? 'error' : 'info');
+    if (closed.signal.aborted && !appSays) app.toast(message, phase === 'done' ? 'ok' : phase === 'error' ? 'error' : 'info');
   }
 </script>
 

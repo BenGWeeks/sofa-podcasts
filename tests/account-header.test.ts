@@ -29,7 +29,7 @@ HTMLMediaElement.prototype.play = async () => undefined;
 HTMLMediaElement.prototype.pause = HTMLMediaElement.prototype.load = () => undefined;
 
 const { app } = await import('../src/lib/app.svelte.ts');
-const { NOSTR_KEY } = await import('../src/lib/nostr/index.ts');
+const { NOSTR_KEY, NostrCancelled } = await import('../src/lib/nostr/index.ts');
 const App = (await import('../src/ui/App.svelte')).default;
 let component: Record<string, unknown>;
 
@@ -382,6 +382,48 @@ describe('a dialog for the signed-in account, when the account changes', () => {
       await settle();
       expect(saved().settings.approvedAt).toBeNull();
       expect(saved().session?.userPubkey).toBe(OTHER);
+    });
+
+    it('a stale confirmation is closed once: one toast, one Back', async () => {
+      await signIn();
+      app.router.openTab({ name: 'settings' });
+      await settle();
+      byKey('n-approve')!.click();
+      await settle();
+      quietly(OTHER);
+      const backs = vi.spyOn(history, 'back'), goes = vi.spyOn(history, 'go');
+      press('Allow posting');
+      await settle();
+      expect(app.toasts.filter((t) => t.text === 'Signed-in account changed')).toHaveLength(1);
+      expect(backs.mock.calls.length + goes.mock.calls.length).toBe(1);
+      expect(app.router.dialogs).toHaveLength(0);
+      backs.mockRestore(); goes.mockRestore();
+    });
+
+    it('Share already waiting for the signer: the account changes meanwhile, nothing is posted, said once', async () => {
+      await signIn();
+      app.nostr.approve(); app.nostrChanged();
+      let signed!: () => void;
+      let postedAnyway = false;
+      const publish = vi.spyOn(app.nostr, 'publish').mockImplementation(async (_t, o) => {
+        await new Promise<void>((r) => { signed = r; });
+        if (o?.stillFor && !o.stillFor()) throw new NostrCancelled('Not posted: the signed-in account changed');
+        postedAnyway = true;
+        return { event: {} as never, result: { ok: ['a'], failed: [] } };
+      });
+      const episode = { id: 'e', showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false };
+      app.router.openDialog({ kind: 'share', episode, pairing: app.pairing });
+      await settle();
+      press('Post');
+      await settle();
+      quietly(OTHER, 1); // saved by the other window while the phone was asked
+      signed();
+      await settle();
+      expect(postedAnyway).toBe(false);
+      expect(saved().session?.userPubkey).toBe(OTHER);
+      expect(app.router.dialogs).toHaveLength(0);
+      expect(app.toasts.map((t) => t.text)).toEqual(['Signed-in account changed']);
+      publish.mockRestore();
     });
 
     it('Share posts nothing', async () => {
