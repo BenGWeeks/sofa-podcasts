@@ -20,6 +20,11 @@ export interface WalletStatus {
   pairing?: boolean;
   /** Something stops payments, or needs the owner to know (said on the Settings screen). */
   problem?: string | null;
+  /**
+   * Splits that may or may not have been paid: counted against the budget until the owner
+   * checks their wallet and says (shown when Boost opens).
+   */
+  unresolved?: { id: string; name: string; address: string; sats: number }[];
 }
 
 export interface WalletSettingsUpdate {
@@ -28,8 +33,11 @@ export interface WalletSettingsUpdate {
   maxPaymentSats?: number;
 }
 
-/** POST /api/wallet/pairing: the address of the one-time page the phone opens. */
-export type PairingReply = { ok: true; url: string; expiresAt: number } | { ok: false; message: string };
+/**
+ * POST /api/wallet/pairing: the address of the one-time page the phone opens, and the session
+ * the TV's screen renews and closes (only that one).
+ */
+export type PairingReply = { ok: true; url: string; expiresAt: number; session: string } | { ok: false; message: string };
 
 /** POST /api/qr/invoice: a boost paid by scanning a code with the phone's own wallet. */
 export interface QrBoostRequest {
@@ -84,6 +92,8 @@ export interface PreparedSplit {
   address: string;
   sats: number;
   type: 'node' | 'lnaddress';
+  /** A shared node's account (its routing record's value), shown on the review. */
+  account?: string;
 }
 
 export interface PreparedPayment {

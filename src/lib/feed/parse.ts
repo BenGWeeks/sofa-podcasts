@@ -74,8 +74,10 @@ function parseValue(el: Element | undefined): ValueBlock | undefined {
     address: attr(r, 'address'),
     split: Number(attr(r, 'split')),
     fee: attr(r, 'fee').toLowerCase() === 'true',
-    customKey: attr(r, 'customKey') || undefined,
-    customValue: attr(r, 'customValue') || undefined,
+    // As written (not trimmed), and present-but-empty stays empty: cleanRecipient refuses an
+    // inexact or incomplete routing record rather than paying the node untagged.
+    customKey: r.getAttribute('customKey') ?? undefined,
+    customValue: r.getAttribute('customValue') ?? undefined,
   }));
   return cleanValueBlock({ type: attr(el, 'type'), method: attr(el, 'method'), suggested: attr(el, 'suggested'), recipients }) ?? undefined;
 }

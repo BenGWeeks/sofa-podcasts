@@ -127,15 +127,18 @@ there is no budget for this: every payment is approved on the phone.
 2. On the TV: Settings → Value for value → **Add wallet**. It shows a QR code. Scan it with
    your phone's camera: it opens a one-time page on this PC, over your home Wi-Fi, where you
    paste the `nostr+walletconnect://…` string and press Add. The TV closes the page as soon as
-   the wallet is added, or when you leave the screen.
+   the wallet is added, or when you leave the screen. If the page closes early (the TV's screen
+   stalled for a few seconds, say), the TV offers a new code at once. Each code is its own
+   session: a screen keeps open and closes only the one it shows.
 3. Switch **Payments from the wallet** on (it asks first), and set the **daily budget**
    (`DAILY_BUDGET_SATS` in `.env` is the default, 1,000 sats) and the **largest payment**. Both
    are tips, not counting network fees.
 
 **Remove wallet** in Settings deletes the connection at once, stops payments (including the
-rest of a boost being paid) and deletes its key. If the keyring won't delete the key just then
-(it is locked, say), the TV says so in Settings, remembers it and keeps trying, also after a
-restart. Also delete the connection in your wallet app to be sure.
+rest of a boost being paid) and deletes its key. The key counts as deleted only when the keyring
+positively says it has none (`secret-tool` ran and found nothing); if it won't delete it just
+then, can't be asked, is missing or times out, the TV says so in Settings, remembers it and
+keeps trying, also after a restart. Also delete the connection in your wallet app to be sure.
 
 The phone's page (`WALLET_PAIRING_PORT` in `.env`, default 8766) is copied from Sofa's
 Lightning Piggy and has its rules: it listens on the PC's home-network address only and answers
@@ -335,14 +338,29 @@ screens:
   the budget only when it was certainly not paid (the request never left the PC, or the wallet
   answered with an error that means it didn't pay: not enough balance, over its quota, rate
   limited, restricted, unauthorised, not implemented). Anything else once the request went out
-  (a timeout, a dropped or refusing relay, any other wallet error, the server stopping) may have
-  paid: it stays counted, is never retried, and the TV says "Not sure this went through: check
-  your wallet before trying again". It never says "Nothing was sent" after a request went out.
-  What the TV says is always this app's own words, never a wallet's error text. A cleared
-  browser profile changes nothing: the page keeps no payment state.
-- **One server at a time.** The server that starts first locks the payment folder
-  (`wallet.lock`, naming its process). Another one using the same folder (a dev server, say)
-  shows the wallet but refuses to add, remove or pay, and says why in Settings.
+  (a timeout, a dropped or refusing relay, any other wallet error, an answer that isn't exactly
+  right, the server stopping) may have paid: it stays counted, is never retried, and the TV says
+  "Not sure this went through: check your wallet before trying again". It never says "Nothing
+  was sent" after a request went out. A wallet's answer counts as paid only when it is for the
+  method asked, has a result and no error, and carries a preimage (for an invoice, one that
+  hashes to its payment hash); a "not paid" code counts only in an answer that is otherwise
+  exactly right. What the TV says is always this app's own words, never a wallet's error text.
+  A cleared browser profile changes nothing: the page keeps no payment state.
+- **Not known stays counted until you say.** A payment that may have gone (including one cut off
+  by the server stopping) is saved as unresolved and counts against the budget, past the 24
+  hours, until you decide. The next time Boost opens it is listed first: **It went through**
+  (it counts for 24 hours from then), **I checked my wallet: it didn't go through** (given
+  back), or **Decide later** (where focus lands; it stays counted).
+- **One writer at a time, held by the kernel.** The server that opens the payment folder first
+  binds a Unix socket named after it (in Linux's abstract namespace) and holds it while it runs.
+  The kernel lets only one socket have that name and frees it the moment the process dies, so
+  there is no lock file to go stale and no process id to check. Another server using the same
+  folder (a dev server, say), or a second copy in the same process, shows the wallet but refuses
+  to add, remove or pay, and says why in Settings.
+- **A file it doesn't recognise stops payments.** `wallet.json` is read strictly: anything
+  missing, extra or malformed blocks adding, removing and paying (Settings says the settings
+  could not be read) and the file is left as it was, rather than being emptied. No earlier
+  format was ever deployed, so there is nothing to migrate.
 - **The clock can't reset it.** The 24 hours are counted on the server's payment clock: while
   the PC stays on, it runs on the time since boot, which no clock setting moves, so setting the
   clock back or forward does nothing, even across server restarts. After the PC restarts it takes
@@ -360,7 +378,12 @@ screens:
   or the wallet or the switch changed, Send asks for a new review.
 - **Splits** follow the spec (fee recipients first, as a percentage; the rest by share), are
   rounded down, never exceed the amount, and recipients are checked (66-hex node keys,
-  well-formed Lightning addresses) before anything is paid. The page sends the episode's value
+  well-formed Lightning addresses) before anything is paid. A keysend recipient's routing record
+  (`customKey`/`customValue`, for a wallet behind a shared node) must be whole and exact: a
+  decimal key in the custom range (65536 and up, not one the payment itself uses) with a value
+  of 1 to 256 characters, untrimmed and without control characters. A recipient with half a
+  record, a bad one, or one on a Lightning address is dropped rather than paid to the node
+  alone; the review shows the account it goes to. The page sends the episode's value
   block with each request and the server checks it again.
 - **Lightning addresses** (wallet payments and QR codes): https only, the whole way, through
   the server's guarded fetch; the amount must be one the recipient takes; the invoice is decoded
@@ -368,7 +391,10 @@ screens:
   hash), and say when it expires.
 - **The wallet can do four things**: `pay_keysend`, `pay_invoice`, `get_info`, `get_balance`.
   Any other NWC method is refused before a key is touched. A request that may have reached the
-  wallet is never retried on another relay.
+  wallet is never retried on another relay. Switching off, Remove or a new wallet reach the NWC
+  client too: it checks right before publishing on each relay it tries (after connecting, and
+  again when it moves to the next relay), so a payment stopped while it was connecting is never
+  sent. Nothing is sent on a relay before its socket opens.
 - **The connection string** is kept only by the server, encrypted (see
   [Boosts and a wallet](#boosts-and-a-wallet-not-in-this-version)), and decrypted only to pay.
   It is never sent to the page, logged (the server redacts wallet strings, keys and secrets in
@@ -438,9 +464,10 @@ API for the page, on 127.0.0.1 only:
   folders and anything outside it are refused.
 - `/api/dictate` (POST): asks Sofa to listen for a search ([Voice search](#voice-search)).
 - Only when payments are unlocked: `/api/wallet` (status, `DELETE` removes it),
-  `/api/wallet/pairing` (`POST` opens the phone's page, `DELETE` closes it, `POST …/renew`
-  keeps it open while the screen is there), `/api/wallet/settings`,
-  `/api/boost/prepare|confirm|cancel`, `/api/qr/invoice` and `/api/qr/paid` (see
+  `/api/wallet/pairing` (`POST` opens the phone's page and returns its session, `DELETE
+  ?session=` closes it, `POST …/renew {session}` keeps it open while the screen is there; both
+  act on that session only), `/api/wallet/settings`,
+  `/api/boost/prepare|confirm|cancel|resolve`, `/api/qr/invoice` and `/api/qr/paid` (see
   [Payment safety](#payment-safety)).
   Bodies are JSON, 64 KB at most.
 

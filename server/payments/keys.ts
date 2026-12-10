@@ -21,49 +21,58 @@ export interface KeyStore {
 const ATTRIBUTES = ['application', 'sofa-podcasts', 'purpose', 'wallet-key'];
 const KEY = /^[A-Za-z0-9+/]{43}=$/;
 
-interface ToolResult { ok: boolean; stdout: string; stderr: string }
+export interface ToolResult {
+  /** The exit code; null when it never ran (not installed), or was killed (timed out). */
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+}
+export type ToolRunner = (args: string[], input?: string) => Promise<ToolResult>;
 
-function run(args: string[], input?: string): Promise<ToolResult> {
-  return new Promise((resolve) => {
-    const child = execFile('secret-tool', args, { timeout: 15_000, maxBuffer: 4096 }, (error, stdout, stderr) => resolve({ ok: !error, stdout: String(stdout), stderr: String(stderr) }));
-    child.stdin?.end(input ?? '');
+const runSecretTool: ToolRunner = (args, input) => new Promise((resolve) => {
+  const child = execFile('secret-tool', args, { timeout: 15_000, maxBuffer: 4096 }, (error, stdout, stderr) => {
+    const e = error as (NodeJS.ErrnoException & { code?: unknown; killed?: boolean }) | null;
+    // A spawn error (no secret-tool) has a string code; a timeout kills it: neither is an answer.
+    const exitCode = !e ? 0 : typeof e.code === 'number' && !e.killed ? e.code : null;
+    resolve({ exitCode, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
   });
-}
+  child.stdin?.end(input ?? '');
+});
 
-async function secretTool(args: string[], input?: string): Promise<string> {
-  const r = await run(args, input);
-  if (!r.ok) throw new Error('The keyring did not answer');
-  return r.stdout;
-}
-
-/** The key, null when the keyring has none; throws when the keyring can't be asked. */
-async function lookup(): Promise<Buffer | null> {
-  const r = await run(['lookup', ...ATTRIBUTES]);
-  // secret-tool says nothing and fails when there is no such item; anything on stderr is a real problem.
-  if (!r.ok) { if (r.stderr.trim()) throw new Error('The keyring did not answer'); return null; }
+/**
+ * The key, or 'absent' only when the keyring positively says it has none (secret-tool ran,
+ * exited 1 and said nothing). A missing secret-tool, a timeout, a message on stderr or an item
+ * that isn't a key throw: then nothing is known.
+ */
+async function lookup(tool: ToolRunner): Promise<Buffer | 'absent'> {
+  const r = await tool(['lookup', ...ATTRIBUTES]);
+  if (r.exitCode === 1 && !r.stderr.trim() && !r.stdout.trim()) return 'absent';
   const out = r.stdout.trim();
-  return KEY.test(out) ? Buffer.from(out, 'base64') : null;
+  if (r.exitCode === 0 && KEY.test(out)) return Buffer.from(out, 'base64');
+  throw new Error('The keyring did not answer');
 }
 
-/** The desktop keyring, as the account running the server reaches it. */
-export function keyringKeys(): KeyStore {
+/** The desktop keyring, as the account running the server reaches it. `tool`: tests only. */
+export function keyringKeys(tool: ToolRunner = runSecretTool): KeyStore {
   return {
     kind: 'keyring',
     async get() {
-      try { return await lookup(); } catch { return null; }
+      try { const got = await lookup(tool); return got === 'absent' ? null : got; } catch { return null; }
     },
     async create() {
-      if (!process.env.DBUS_SESSION_BUS_ADDRESS) throw new Error('No desktop session to find a keyring in');
+      if (tool === runSecretTool && !process.env.DBUS_SESSION_BUS_ADDRESS) throw new Error('No desktop session to find a keyring in');
       const key = randomBytes(32);
-      await secretTool(['store', '--label=Sofa Podcasts wallet key', ...ATTRIBUTES], key.toString('base64'));
+      const stored = await tool(['store', '--label=Sofa Podcasts wallet key', ...ATTRIBUTES], key.toString('base64'));
+      if (stored.exitCode !== 0) throw new Error('The keyring did not answer');
       // Read back: a keyring that took it but can't give it back is no keyring.
-      if (!(await lookup())?.equals(key)) throw new Error('The keyring did not keep the key');
+      const back = await lookup(tool).catch(() => null);
+      if (!(back instanceof Buffer && back.equals(key))) throw new Error('The keyring did not keep the key');
       return key;
     },
     async forget() {
-      await run(['clear', ...ATTRIBUTES]);
-      // Only gone when the keyring says it has none.
-      if (await lookup() !== null) throw new Error('The keyring still has the key');
+      await tool(['clear', ...ATTRIBUTES]);
+      // Gone only when the keyring positively says it has none; anything else stays pending.
+      if (await lookup(tool) !== 'absent') throw new Error('The keyring still has the key');
     },
   };
 }

@@ -12,11 +12,23 @@ export interface KeysendRequest {
   tlvRecords: TlvRecord[];
 }
 
+export interface PayOptions {
+  /**
+   * Asked immediately before each payment request is published (on every relay tried): false
+   * means payments were switched off or the wallet changed, and nothing is sent.
+   */
+  stillAllowed: () => boolean;
+}
+
 export interface Wallet {
   readonly kind: 'nwc' | 'mock';
-  payKeysend(req: KeysendRequest): Promise<{ preimage?: string }>;
-  payInvoice(invoice: string, amountMsats: number): Promise<{ preimage?: string }>;
+  payKeysend(req: KeysendRequest, opts: PayOptions): Promise<{ preimage: string }>;
+  /** `paymentHash`: the invoice's, which the wallet's preimage must hash to. */
+  payInvoice(invoice: string, amountMsats: number, paymentHash: string, opts: PayOptions): Promise<{ preimage: string }>;
 }
+
+/** The code on a `not-sent` PaymentError when stillAllowed() said no. */
+export const STOPPED = 'STOPPED';
 
 /**
  * Why a payment failed, and how sure we are that no money moved:

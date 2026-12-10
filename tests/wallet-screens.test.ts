@@ -190,6 +190,20 @@ describe('boost by QR code', () => {
     expect(text()).toContain('Paid. Thank you');
   });
 
+  it('a wallet that is there but switched off: Open Settings opens Settings, not Add wallet', async () => {
+    app.wallet = { ...NOT_ADDED, configured: true, enabled: false, walletLabel: 'abcd…' };
+    const tabs: unknown[] = [];
+    const dialogs: unknown[] = [];
+    open('boost', keysendOnly);
+    vi.spyOn(app.router, 'closeDialog').mockImplementation((then?: () => void) => then?.());
+    vi.spyOn(app.router, 'openTab').mockImplementation((t) => { tabs.push(t); });
+    vi.spyOn(app.router, 'openDialog').mockImplementation((d) => { dialogs.push(d); });
+    expect(byKey('boost-add-wallet')!.textContent).toBe('Open Settings');
+    byKey('boost-add-wallet')!.click();
+    expect(tabs).toEqual([{ name: 'settings' }]);
+    expect(dialogs).toEqual([]);
+  });
+
   it('a show with only keysend recipients needs a connected wallet, and points to Add wallet', async () => {
     open('boost', keysendOnly);
     expect(text()).toContain('This show needs a connected wallet');
@@ -240,7 +254,11 @@ describe('boost by QR code', () => {
 });
 
 describe('add wallet', () => {
-  const opened = () => ({ ok: true, url: 'http://192.168.1.20:8766/pair/0123456789abcdef0123456789abcdef', expiresAt: Date.now() + 300_000 });
+  const opened = () => ({ ok: true, url: 'http://192.168.1.20:8766/pair/0123456789abcdef0123456789abcdef', expiresAt: Date.now() + 300_000, session: 's1' });
+  /** The session each renewal asked about. */
+  const renewedFor: unknown[] = [];
+  beforeEach(() => { renewedFor.length = 0; });
+  const renewing = (reply: () => unknown) => (init?: RequestInit) => { renewedFor.push(JSON.parse(String(init?.body)).session); return reply(); };
 
   it('shows the phone page’s code, and closes that page when the dialog is left', async () => {
     replies['POST /api/wallet/pairing'] = opened;
@@ -270,6 +288,28 @@ describe('add wallet', () => {
     expect(asked).toContain('POST /api/wallet/pairing/renew'); // the screen keeps the phone's page alive while it is there
   });
 
+  it('renews and closes only its own session, and offers a new code as soon as the server says the page is gone', async () => {
+    replies['POST /api/wallet/pairing'] = opened;
+    replies['POST /api/wallet/pairing/renew'] = renewing(() => ({ ...NOT_ADDED, pairing: true }));
+    const closed: string[] = [];
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', (path: string, init?: RequestInit) => { if (init?.method === 'DELETE') closed.push(path); return realFetch(path, init); });
+    open('add-wallet');
+    await settle(1100);
+    expect(renewedFor).toEqual(['s1']);
+    expect(qr()).not.toBeNull();
+    // The lease ran out on the server (a stall, say): minutes still on the clock, but the page has gone.
+    replies['POST /api/wallet/pairing/renew'] = renewing(() => ({ ...NOT_ADDED, pairing: false }));
+    await settle(1100);
+    expect(qr()).toBeNull();
+    expect(text()).toContain('That code has stopped working');
+    expect(byKey('aw-again')).not.toBeNull();
+    app.router.leaving();
+    flushSync();
+    vi.stubGlobal('fetch', realFetch);
+    expect(closed).toEqual(['/api/wallet/pairing?session=s1']);
+  });
+
   it('says when the code has expired, and offers a new one', async () => {
     replies['POST /api/wallet/pairing'] = () => ({ ...opened(), expiresAt: Date.now() + 500 });
     open('add-wallet');
@@ -277,5 +317,34 @@ describe('add wallet', () => {
     expect(qr()).toBeNull();
     expect(text()).toContain('That code has expired');
     expect(byKey('aw-again')).not.toBeNull();
+  });
+});
+
+describe('payments that may or may not have gone', () => {
+  const ITEM = { id: 'u1', name: 'Alice', address: 'alice@pay.example.com', sats: 700 };
+
+  it('are shown first when Boost opens, and only the owner’s choice settles them', async () => {
+    app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…', spentSats: 700, unresolved: [ITEM] };
+    replies['GET /api/wallet'] = () => app.wallet;
+    const resolved: unknown[] = [];
+    replies['POST /api/boost/resolve'] = (init) => { resolved.push(JSON.parse(String(init?.body))); return { ...app.wallet, spentSats: 0, unresolved: [] }; };
+    open('boost');
+    await settle();
+    expect(text()).toContain('Not sure this payment from your wallet went through');
+    expect(text()).toContain('Alice');
+    expect(document.querySelector('[data-autofocus]')?.getAttribute('data-key')).toBe('ur-later'); // the safe choice is where focus lands
+    // Decide later: still counted, nothing sent.
+    byKey('ur-later')!.click();
+    flushSync();
+    expect(byKey('boost-wallet')).not.toBeNull();
+    expect(resolved).toEqual([]);
+    // Reopened: shown again.
+    await unmount(component!);
+    open('boost');
+    await settle();
+    byKey('ur-not-u1')!.click();
+    await settle();
+    expect(resolved).toEqual([{ id: 'u1', wentThrough: false }]);
+    expect(byKey('boost-wallet')).not.toBeNull();
   });
 });

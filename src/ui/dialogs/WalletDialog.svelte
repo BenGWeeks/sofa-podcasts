@@ -13,22 +13,27 @@
   import Frame from './Frame.svelte';
 
   let url = $state('');
+  /** The session this screen shows: it renews and closes only that one. */
+  let session = '';
+  /** The server says this code's page has gone (its lease ran out, or it was closed). */
+  let ended = $state(false);
   let expiresAt = $state(0);
   let now = $state(Date.now());
   let problem = $state('');
   let starting = $state(true);
   let gone = false;
   const left = $derived(Math.max(0, Math.ceil((expiresAt - now) / 1000)));
-  const expired = $derived(!!url && left === 0);
+  const expired = $derived(!!url && (left === 0 || ended));
 
   async function begin() {
     starting = true;
     problem = '';
     url = '';
+    ended = false;
     try {
       const reply = await payApi.openPairing();
-      if (gone) { void payApi.closePairing().catch(() => undefined); return; }
-      if (reply.ok) { url = reply.url; expiresAt = reply.expiresAt; } else problem = reply.message;
+      if (gone) { if (reply.ok) void payApi.closePairing(reply.session).catch(() => undefined); return; }
+      if (reply.ok) { url = reply.url; expiresAt = reply.expiresAt; session = reply.session; } else problem = reply.message;
     } catch (e) {
       if (!gone) problem = (e as Error).message;
     }
@@ -40,7 +45,7 @@
     if (gone) return;
     gone = true;
     url = '';
-    void payApi.closePairing().catch(() => undefined);
+    if (session) void payApi.closePairing(session).catch(() => undefined);
   }
 
   onMount(() => {
@@ -53,8 +58,11 @@
       now = Date.now();
       if (!url || expired) return;
       try {
-        const status = await payApi.renewPairing();
-        if (gone || !status.configured) return;
+        const asked = session;
+        const status = await payApi.renewPairing(asked);
+        if (gone || asked !== session) return;
+        // The page has gone without a wallet (its lease ran out after a stall, say): offer a new code now.
+        if (!status.configured) { if (!status.pairing) ended = true; return; }
         app.wallet = status;
         stop();
         app.toast(`Wallet added (${status.walletLabel})`, 'ok');
@@ -74,7 +82,7 @@
       {:else if problem}
         <p class="err">{problem}</p>
       {:else if expired}
-        <p>That code has expired. Nothing was added.</p>
+        <p>That code has {ended && left > 0 ? 'stopped working' : 'expired'}. Nothing was added.</p>
       {:else}
         <p>Scan this with your phone’s camera. On the page it opens, paste a <b>Nostr Wallet Connect</b> string from your wallet app.</p>
         <p class="muted small">Give that connection its own small budget in the wallet. The page works on your home Wi-Fi only, for {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} more, and closes when you leave this screen.</p>

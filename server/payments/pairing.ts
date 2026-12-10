@@ -15,7 +15,7 @@
  *
  * Never logged: the token, the connection string, request bodies. Only open/added/closed/rejected.
  */
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os';
@@ -338,7 +338,7 @@ export class PairingSession {
 
 // ---- one session at a time -------------------------------------------------
 
-export type PairingOpenResult = { ok: true; url: string; expiresAt: number } | { ok: false; message: string };
+export type PairingOpenResult = { ok: true; url: string; expiresAt: number; session: string } | { ok: false; message: string };
 
 export interface WalletPairingOptions extends Omit<PairingOptions, 'host' | 'port'> {
   port: () => number;
@@ -354,6 +354,8 @@ export const PAIRING_LEASE_MS = 5000;
 /** Holds the one pairing session there may be. Opening another closes the first. */
 export class WalletPairing {
   private session: PairingSession | null = null;
+  /** The id the TV's screen was given for the open session: renew and close act only on that one. */
+  private sessionId: string | null = null;
   private generation = 0;
 
   private readonly opts: WalletPairingOptions;
@@ -363,11 +365,21 @@ export class WalletPairing {
 
   get isOpen(): boolean { return !!this.session?.isOpen; }
 
-  /** The TV's screen is still there: keep the page open a little longer. */
-  renew(): void {
+  /** Is this session (the one a screen shows) the open one? */
+  isOpenFor(id: unknown): boolean { return this.isOpen && typeof id === 'string' && id === this.sessionId; }
+
+  /**
+   * The TV's screen showing session `id` is still there: keep that page open a little longer.
+   * Another session's screen (an old one) changes nothing. Returns whether `id` is open.
+   */
+  renew(id: unknown): boolean {
+    if (!this.isOpenFor(id)) return false;
+    this.#extend();
+    return true;
+  }
+
+  #extend(): void {
     if (this.lease) clearTimeout(this.lease);
-    this.lease = null;
-    if (!this.session) return;
     this.lease = setTimeout(() => this.close('screen crashed'), this.opts.leaseMs ?? PAIRING_LEASE_MS);
     this.lease.unref?.();
   }
@@ -389,11 +401,15 @@ export class WalletPairing {
     // Closed (or opened again) while it was starting: this one is not wanted any more.
     if (mine !== this.generation) { session.close('replaced'); return { ok: false, message: 'Pairing was cancelled' }; }
     this.session = session;
-    this.renew();
-    return { ok: true, url: session.url, expiresAt: Date.now() + (this.opts.ttlMs ?? PAIRING_TTL_MS) };
+    this.sessionId = randomUUID();
+    this.#extend();
+    return { ok: true, url: session.url, expiresAt: Date.now() + (this.opts.ttlMs ?? PAIRING_TTL_MS), session: this.sessionId };
   }
 
-  close(reason: PairingCloseReason): void {
+  /** Close the open session; with `id`, only if it is that one (a screen closes only its own). */
+  close(reason: PairingCloseReason, id?: unknown): void {
+    if (id !== undefined && id !== this.sessionId) return;
+    this.sessionId = null;
     if (this.lease) { clearTimeout(this.lease); this.lease = null; }
     this.generation++;
     const s = this.session;

@@ -4,19 +4,26 @@
  * payments that still count against the budget, with the payment clock's mark. It is written
  * whole, synced to disk and renamed into place (the folder synced too) before a payment is sent.
  *
- * One server at a time: `wallet.lock` names the process that owns the folder. Another one (a
- * second server, a dev server) can read the status but adds, removes and pays nothing.
+ * One writer at a time, held by the kernel: the writer binds a Unix socket named after the data
+ * folder (in Linux's abstract namespace) for as long as it is open. The kernel lets only one
+ * socket have that name and frees it the moment the process dies, so there is no lock file to
+ * go stale, no process id to check or reuse, and no moment when two can both think they own it.
+ * Another server (a dev server, say), or a second WalletFile in this process, reads the status
+ * but adds, removes and pays nothing.
  *
  * The connection string can spend from the wallet. It is decrypted only to pay, and only the
  * NWC client gets it: it is never returned from here, logged or sent to the page.
  */
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeSync } from 'node:fs';
+import { createServer, type Server } from 'node:net';
+import { dirname } from 'node:path';
 import { PaymentClock, systemClock, type ClockMark, type ClockSources } from './clock.ts';
 import { seal, unseal, type KeyStore } from './keys.ts';
 import { NwcUriError, parseNwcUri, walletLabel, type NwcConnection } from './nwc-uri.ts';
 import { NwcWallet } from './nwc-wallet.ts';
-import { sanitise, type PaymentState, type StateStore } from './state.ts';
+import { DEFAULT_STATE, parseState, type StateStore } from './state.ts';
+import type { PaymentState } from './state.ts';
 import { WalletUnavailable, type WalletInfo } from './service.ts';
 import type { Wallet } from './wallet.ts';
 
@@ -45,43 +52,53 @@ export interface WalletFileOptions {
 /** Only what the client needs, so nothing else from the pasted string is kept. */
 const canonical = (c: NwcConnection) => `nostr+walletconnect://${c.walletPubkey}?${c.relays.map((r) => `relay=${encodeURIComponent(r)}`).join('&')}&secret=${c.secret}`;
 const keptIn = (v: unknown): v is KeptIn => v === 'keyring' || v === 'file';
+const exactKeys = (o: unknown, keys: string[]): o is Record<string, unknown> =>
+  !!o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every((k) => k in o);
 
+/**
+ * The file exactly as this version writes it, or an error: anything unknown or malformed stops
+ * payments (fail closed) rather than being dropped. No earlier file format was ever deployed
+ * (payments were always locked off), so there is nothing to migrate.
+ */
 function parseFile(raw: unknown): FileData {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  if (r.version !== 1) throw new Error('Unknown version');
-  const w = r.wallet as Record<string, unknown> | null;
-  const wallet = w && typeof w.label === 'string' && w.label.length <= 64 && keptIn(w.keptIn) && typeof w.sealed === 'string' && w.sealed.length <= 8192
-    ? { label: w.label, keptIn: w.keptIn, sealed: w.sealed } : null;
-  const c = r.clock as Record<string, unknown> | null;
-  const clock = c && typeof c.boot === 'string' && Number.isFinite(c.uptime) && Number.isFinite(c.at) ? { boot: c.boot, uptime: c.uptime as number, at: c.at as number } : null;
-  return { version: 1, wallet, forgetKey: keptIn(r.forgetKey) ? r.forgetKey : null, payments: sanitise(r.payments), clock };
+  if (!exactKeys(raw, ['version', 'wallet', 'forgetKey', 'payments', 'clock']) || raw.version !== 1) throw new Error('Unknown file');
+  const w = raw.wallet;
+  if (w !== null && !(exactKeys(w, ['label', 'keptIn', 'sealed']) && typeof w.label === 'string' && w.label.length <= 64 && keptIn(w.keptIn) && typeof w.sealed === 'string' && w.sealed.length <= 8192)) throw new Error('Unknown wallet');
+  if (raw.forgetKey !== null && !keptIn(raw.forgetKey)) throw new Error('Unknown key note');
+  const c = raw.clock;
+  if (c !== null && !(exactKeys(c, ['boot', 'uptime', 'at']) && typeof c.boot === 'string' && Number.isFinite(c.uptime) && Number.isFinite(c.at))) throw new Error('Unknown clock');
+  return {
+    version: 1,
+    wallet: w as SavedWallet | null,
+    forgetKey: raw.forgetKey as KeptIn | null,
+    payments: parseState(raw.payments),
+    clock: c as ClockMark | null,
+  };
 }
 
-const releasing = new Set<string>();
+/** The kernel-held lock's name for a data folder (abstract Unix socket: no file, freed on exit). */
+export function walletLockName(dir: string): string {
+  return `\0sofa-podcasts-wallet-${createHash('sha256').update(realpathSync(dir)).digest('hex').slice(0, 48)}`;
+}
 
-/** Take `wallet.lock` for this process, or say who has it. */
-function takeLock(path: string): string | null {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fd = openSync(path, 'wx', 0o600);
-      writeSync(fd, String(process.pid));
-      closeSync(fd);
-      if (!releasing.has(path)) {
-        releasing.add(path);
-        process.once('exit', () => { try { if (readFileSync(path, 'utf8') === String(process.pid)) rmSync(path); } catch { /* gone */ } });
-      }
-      return null;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return 'The payment folder could not be locked';
-    }
-    const pid = Number(readFileSync(path, 'utf8').trim());
-    if (pid === process.pid) return null;
-    let alive = false;
-    try { process.kill(pid, 0); alive = true; } catch (e) { alive = (e as NodeJS.ErrnoException).code === 'EPERM'; }
-    if (Number.isInteger(pid) && pid > 0 && alive) return `Another Sofa Podcasts server (process ${pid}) is using this wallet, so this one won't pay`;
-    rmSync(path, { force: true }); // left by a server that stopped
+/** Locks this process holds, so a second WalletFile here is refused at once. */
+const held = new Set<string>();
+
+interface Lock { name: string; server: Server }
+
+async function takeLock(dir: string): Promise<Lock | string> {
+  const name = walletLockName(dir);
+  if (held.has(name)) return 'This wallet is already open in this server, so this copy won’t pay';
+  held.add(name);
+  const server = createServer((socket) => socket.destroy());
+  try {
+    await new Promise<void>((ok, fail) => { server.once('error', fail); server.listen(name, () => ok()); });
+    server.unref();
+    return { name, server };
+  } catch (e) {
+    held.delete(name);
+    return (e as NodeJS.ErrnoException).code === 'EADDRINUSE' ? 'Another Sofa Podcasts server is using this wallet, so this one won’t pay' : 'The payment folder could not be locked';
   }
-  return 'The payment folder could not be locked';
 }
 
 function syncDir(dir: string): void {
@@ -92,29 +109,53 @@ function syncDir(dir: string): void {
 export class WalletFile {
   #path: string;
   #opts: WalletFileOptions;
-  #data: FileData = { version: 1, wallet: null, forgetKey: null, payments: sanitise(null), clock: null };
+  #data: FileData = { version: 1, wallet: null, forgetKey: null, payments: structuredClone(DEFAULT_STATE), clock: null };
   #generation = 0;
   /** Add and remove, one at a time. */
   #queue: Promise<unknown> = Promise.resolve();
-  /** Why nothing may change or be paid (an unreadable file, another server); null when fine. */
-  readonly blocked: string | null = null;
+  #lock: Lock | null;
+  #blocked: string | null = null;
   readonly clock: PaymentClock;
 
-  constructor(path: string, opts: WalletFileOptions) {
+  /** Open the payment file: take the lock first, then read. */
+  static async open(path: string, opts: WalletFileOptions): Promise<WalletFile> {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    return new WalletFile(path, opts, await takeLock(dirname(path)));
+  }
+
+  /** Use WalletFile.open. */
+  constructor(path: string, opts: WalletFileOptions, lock: Lock | string) {
     this.#path = path;
     this.#opts = opts;
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    const lock = takeLock(join(dirname(path), 'wallet.lock'));
+    this.#lock = typeof lock === 'string' ? null : lock;
     if (existsSync(path)) {
-      try { this.#data = parseFile(JSON.parse(readFileSync(path, 'utf8'))); } catch { this.blocked = 'The saved wallet settings could not be read'; }
+      try { this.#data = parseFile(JSON.parse(readFileSync(path, 'utf8'))); } catch { this.#blocked = 'The saved wallet settings could not be read'; }
     }
-    this.blocked ??= lock;
+    this.#blocked ??= typeof lock === 'string' ? lock : null;
     this.clock = new PaymentClock(this.#data.clock, opts.clock ?? systemClock);
-    // Payments that were being made when the server stopped may have gone: they count from now.
-    if (!this.blocked && this.#data.payments.spends.some((s) => s.doneAt === null)) {
-      const now = this.clock.now();
-      this.#save({ ...this.#data, payments: { ...this.#data.payments, spends: this.#data.payments.spends.map((s) => ({ ...s, doneAt: s.doneAt ?? now })) } });
+    // Payments that were being made when the server stopped may have gone: unresolved, until the
+    // owner says what happened.
+    const cutOff = this.#data.payments.spends.filter((s) => s.doneAt === null);
+    if (!this.#blocked && cutOff.length) {
+      const at = this.clock.now();
+      this.#save({ ...this.#data, payments: {
+        ...this.#data.payments,
+        spends: this.#data.payments.spends.filter((s) => s.doneAt !== null),
+        unresolved: [...this.#data.payments.unresolved, ...cutOff.filter((s) => s.sats > 0).map((s) => ({ id: s.id, name: 'A boost being paid when the server stopped', address: '', sats: s.sats, at }))],
+      } });
     }
+  }
+
+  /** Why nothing may change or be paid (an unreadable file, another writer, closed); null when fine. */
+  get blocked(): string | null { return this.#blocked; }
+
+  /** Let go of the lock (the server stopping; tests). Nothing more is written. */
+  close(): void {
+    if (!this.#lock) return;
+    this.#lock.server.close();
+    held.delete(this.#lock.name);
+    this.#lock = null;
+    this.#blocked ??= 'The wallet file was closed';
   }
 
   get generation(): number { return this.#generation; }
@@ -129,7 +170,7 @@ export class WalletFile {
       if (this.blocked) throw new Error(this.blocked);
       const next = structuredClone(this.#data.payments);
       change(next);
-      this.#save({ ...this.#data, payments: sanitise(next) });
+      this.#save({ ...this.#data, payments: parseState(next) });
       return structuredClone(this.#data.payments);
     },
   };

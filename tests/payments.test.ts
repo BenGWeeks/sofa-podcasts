@@ -88,7 +88,7 @@ describe('boosts need an explicit confirm', () => {
   it('prepare pays nothing; confirm pays each split once, with a boostagram', async () => {
     const { service, wallet } = setup();
     const prepared = await service.prepareBoost(boost(500));
-    expect(prepared.splits).toEqual([{ name: 'Host', address: HOST, sats: 450, type: 'node' }, { name: 'Producer', address: PRODUCER, sats: 50, type: 'node' }]);
+    expect(prepared.splits).toEqual([{ name: 'Host', address: HOST, sats: 450, type: 'node', account: 'hostwallet' }, { name: 'Producer', address: PRODUCER, sats: 50, type: 'node' }]);
     expect(wallet.calls).toHaveLength(0);
     const result = await service.confirm(prepared.confirmId);
     expect(result).toMatchObject({ paidSats: 500, unknownSats: 0 });
@@ -196,6 +196,51 @@ describe('paid, not paid, or not known', () => {
     expect(NOTES.unknown).toBe('Not sure this went through: check your wallet before trying again');
     // Host's 450 may have gone: still counted. Producer's 50 was refused: given back.
     expect(service.status().spentSats).toBe(450);
+  });
+
+  it('what may have gone is listed as unresolved and stays counted, past 24 hours, until the owner says', async () => {
+    const wallet = new MockWallet();
+    wallet.timeoutFor.add(HOST);
+    const { service, advance } = setup({ paymentsEnabled: true }, { budget: 1000, wallet });
+    await service.confirm((await service.prepareBoost(boost(500))).confirmId);
+    const [item] = service.status().unresolved!;
+    expect(item).toMatchObject({ name: 'Host', address: HOST, sats: 450 });
+    advance(3 * 24 * 3600_000);
+    expect(service.status().spentSats).toBe(450); // the producer's 50 aged out; this did not
+    expect(() => service.resolve('nope', false)).toThrow();
+    expect(() => service.resolve(item!.id, 'yes')).toThrow();
+    // "It went through": counted as a payment from now, for 24 hours.
+    service.resolve(item!.id, true);
+    expect(service.status()).toMatchObject({ spentSats: 450, unresolved: [] });
+    advance(24 * 3600_000 + 1);
+    expect(service.status().spentSats).toBe(0);
+  });
+
+  it('"I checked my wallet: it didn’t go through" gives it back', async () => {
+    const wallet = new MockWallet();
+    wallet.timeoutFor.add(HOST);
+    const { service } = setup({ paymentsEnabled: true }, { budget: 1000, wallet });
+    await service.confirm((await service.prepareBoost(boost(500))).confirmId);
+    service.resolve(service.status().unresolved![0]!.id, false);
+    expect(service.status()).toMatchObject({ spentSats: 50, unresolved: [] });
+  });
+
+  it('the wallet client is told to stop: switched off between splits, it publishes nothing more', async () => {
+    const wallet = new MockWallet();
+    const { service } = setup(undefined, { wallet });
+    const { confirmId } = await service.prepareBoost(boost(500));
+    const seen: boolean[] = [];
+    const pay = wallet.payKeysend.bind(wallet);
+    wallet.payKeysend = (req, opts) => {
+      // The service's check has passed; the switch-off lands while the client connects.
+      if (req.pubkey === PRODUCER) service.updateSettings({ enabled: false });
+      seen.push(opts.stillAllowed());
+      return pay(req, opts);
+    };
+    const result = await service.confirm(confirmId);
+    expect(seen).toEqual([true, false]);
+    expect(wallet.calls.map((c) => c.pubkey)).toEqual([HOST]);
+    expect(result.outcomes[1]).toMatchObject({ status: 'unpaid', note: NOTES.stopped });
   });
 
   it('a wallet error with no code we know, or a thrown non-payment error, is unknown, never "not sent"', async () => {

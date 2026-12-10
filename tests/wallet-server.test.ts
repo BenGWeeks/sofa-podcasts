@@ -4,6 +4,7 @@
  * 24-hour budget; QR boosts. Fakes only: the keyring, the wallet (MockWallet), the Lightning
  * addresses and the clock. No real wallet, relay or Lightning address is contacted.
  */
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -14,13 +15,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApi } from '../server/api.ts';
 import type { Env } from '../server/env.ts';
 import type { ClockSources } from '../server/payments/clock.ts';
-import { fileKeys, type KeyStore } from '../server/payments/keys.ts';
+import { fileKeys, keyringKeys, type KeyStore, type ToolResult } from '../server/payments/keys.ts';
 import { MockWallet } from '../server/payments/mock-wallet.ts';
 import { hexBytes, type NwcConnection } from '../server/payments/nwc-uri.ts';
 import { PAIRING_FIELD } from '../server/payments/pairing.ts';
 import { MAX_QR_MS, QrBoosts, QrRefused } from '../server/payments/qr.ts';
 import { PaymentService } from '../server/payments/service.ts';
-import { WalletFile } from '../server/payments/wallet-file.ts';
+import { WalletFile, walletLockName, type WalletFileOptions } from '../server/payments/wallet-file.ts';
 import type { FetchedText } from '../server/safe-fetch.ts';
 import type { ValueBlock } from '../src/lib/value.ts';
 import { sha256, signedInvoice } from './invoice-fixtures.ts';
@@ -63,7 +64,14 @@ beforeEach(() => {
   printed = [];
   for (const m of ['log', 'info', 'warn', 'error', 'debug'] as const) vi.spyOn(console, m).mockImplementation((...args: unknown[]) => { printed.push(args.map(String).join(' ')); });
 });
-afterEach(() => { vi.restoreAllMocks(); rmSync(dir, { recursive: true, force: true }); });
+/** Wallet files opened by a test: closed after it (they hold the folder's lock). */
+const opened: WalletFile[] = [];
+const openFile = async (opts: Partial<WalletFileOptions> = {}) => {
+  const file = await WalletFile.open(join(dir, 'wallet.json'), { keyring: memoryKeyring(), fallback: fileKeys(join(dir, 'wallet.key')), newWallet: () => new MockWallet(), ...opts });
+  opened.push(file);
+  return file;
+};
+afterEach(() => { for (const f of opened.splice(0)) f.close(); vi.restoreAllMocks(); rmSync(dir, { recursive: true, force: true }); });
 
 const walletJson = () => readFileSync(join(dir, 'wallet.json'), 'utf8');
 const mode = (path: string) => statSync(path).mode & 0o777;
@@ -151,7 +159,7 @@ describe('the wallet, kept by the server', () => {
 
   it('keeps the key in a 0600 file when there is no keyring, separate from the wallet', async () => {
     const keyring = memoryKeyring(true);
-    const file = new WalletFile(join(dir, 'wallet.json'), { keyring, fallback: fileKeys(join(dir, 'wallet.key')), newWallet: () => new MockWallet() });
+    const file = await openFile({ keyring });
     expect(await file.add(NWC)).toMatchObject({ ok: true });
     expect(file.info()).toMatchObject({ keptIn: 'file' });
     expect(mode(join(dir, 'wallet.key'))).toBe(0o600);
@@ -201,6 +209,18 @@ describe('the wallet, kept by the server', () => {
     } finally { again.close(); }
   });
 
+  it('the keyring’s key counts as deleted only when secret-tool positively says it is gone', async () => {
+    const answers = (lookup: ToolResult) => async (args: string[]): Promise<ToolResult> => (args[0] === 'lookup' ? lookup : { exitCode: 0, stdout: '', stderr: '' });
+    await expect(keyringKeys(answers({ exitCode: 1, stdout: '', stderr: '' })).forget()).resolves.toBeUndefined(); // ran, found nothing
+    for (const unknown of [
+      { exitCode: null, stdout: '', stderr: '' }, // secret-tool missing, or timed out
+      { exitCode: 1, stdout: '', stderr: 'Cannot autolaunch D-Bus without X11' }, // couldn't ask
+      { exitCode: 2, stdout: '', stderr: '' },
+      { exitCode: 0, stdout: Buffer.alloc(32).toString('base64'), stderr: '' }, // still there
+      { exitCode: 0, stdout: 'something else', stderr: '' },
+    ]) await expect(keyringKeys(answers(unknown)).forget(), JSON.stringify(unknown)).rejects.toThrow();
+  });
+
   it('one wallet at a time, and a wallet file it cannot read stops payments rather than starting afresh', async () => {
     const h = await startApi();
     try {
@@ -219,7 +239,7 @@ describe('the wallet, kept by the server', () => {
 
   it('adds one wallet at a time, even when two arrive together', async () => {
     const keyring = memoryKeyring();
-    const file = new WalletFile(join(dir, 'wallet.json'), { keyring, fallback: fileKeys(join(dir, 'wallet.key')), newWallet: () => new MockWallet() });
+    const file = await openFile({ keyring });
     const [a, b] = await Promise.all([file.add(NWC), file.add(NWC)]);
     expect([a.ok, b.ok]).toEqual([true, false]);
     expect(keyring.calls.filter((c) => c === 'create')).toHaveLength(1);
@@ -228,7 +248,7 @@ describe('the wallet, kept by the server', () => {
 
   it('a wallet whose adding was cancelled on the TV is not saved, and its new key is deleted', async () => {
     const keyring = memoryKeyring();
-    const file = new WalletFile(join(dir, 'wallet.json'), { keyring, fallback: fileKeys(join(dir, 'wallet.key')), newWallet: () => new MockWallet() });
+    const file = await openFile({ keyring });
     const before = file.generation;
     expect(await file.add(NWC, () => false)).toMatchObject({ ok: false, message: expect.stringMatching(/cancelled/) });
     expect(file.info().label).toBeNull();
@@ -238,7 +258,7 @@ describe('the wallet, kept by the server', () => {
   });
 
   it('add and remove take turns; each changes the wallet’s generation', async () => {
-    const file = new WalletFile(join(dir, 'wallet.json'), { keyring: memoryKeyring(), fallback: fileKeys(join(dir, 'wallet.key')), newWallet: () => new MockWallet() });
+    const file = await openFile();
     const g0 = file.generation;
     const [added] = await Promise.all([file.add(NWC), file.remove()]);
     expect(added.ok).toBe(true);
@@ -246,32 +266,69 @@ describe('the wallet, kept by the server', () => {
     expect(file.generation).toBe(g0 + 2);
   });
 
-  it('one server at a time: another one using the folder can’t add, remove or pay', async () => {
+  it('one writer at a time, held by the kernel: another process holding the folder’s lock can’t add, remove or pay', async () => {
     const first = await startApi();
     try {
       await addWallet(first);
       await first.call('POST', '/api/wallet/settings', { enabled: true });
     } finally { first.close(); }
     const saved = walletJson();
-    writeFileSync(join(dir, 'wallet.lock'), String(process.ppid)); // a live process that isn't this one
-    const h = await startApi();
+    // Another process (a dev server, say) binds the lock first.
+    const other = spawn(process.execPath, ['-e', `require('net').createServer().listen(Buffer.from(process.argv[1], 'hex').toString(), () => console.log('ready'))`, Buffer.from(walletLockName(dir)).toString('hex')]);
     try {
-      expect((await h.call('GET', '/api/wallet')).json).toMatchObject({ configured: true, problem: expect.stringMatching(/Another Sofa Podcasts server/) });
-      expect((await h.call('POST', '/api/boost/prepare', { sats: 100, value: keysend, meta })).json.error).toMatch(/Another Sofa Podcasts server/);
-      expect((await h.call('POST', '/api/wallet/settings', { enabled: false })).status).toBe(400);
-      expect((await h.call('DELETE', '/api/wallet')).status).toBe(502);
-      expect(h.wallet.calls).toHaveLength(0);
-      expect(h.opened).toHaveLength(0);
-      expect(walletJson()).toBe(saved);
-      expect(readdirSync(dir).sort()).toEqual(['wallet.json', 'wallet.lock']);
-    } finally { h.close(); }
-    // A lock left by a server that has stopped is taken over.
-    writeFileSync(join(dir, 'wallet.lock'), '999999999');
+      await new Promise<void>((ok, fail) => { other.stdout.once('data', () => ok()); other.once('exit', () => fail(new Error('lock holder exited'))); });
+      const h = await startApi();
+      try {
+        expect((await h.call('GET', '/api/wallet')).json).toMatchObject({ configured: true, problem: expect.stringMatching(/Another Sofa Podcasts server/) });
+        expect((await h.call('POST', '/api/boost/prepare', { sats: 100, value: keysend, meta })).json.error).toMatch(/Another Sofa Podcasts server/);
+        expect((await h.call('POST', '/api/wallet/settings', { enabled: false })).status).toBe(400);
+        expect((await h.call('DELETE', '/api/wallet')).status).toBe(502);
+        expect(h.wallet.calls).toHaveLength(0);
+        expect(h.opened).toHaveLength(0);
+        expect(walletJson()).toBe(saved);
+        expect(readdirSync(dir).filter((f) => /lock/.test(f))).toEqual([]); // no lock file to go stale
+      } finally { h.close(); }
+    } finally { other.kill('SIGKILL'); }
+    // The kernel frees it the moment that process dies: the next server takes it at once.
+    if (other.exitCode === null && other.signalCode === null) await new Promise((r) => other.once('exit', r));
     const next = await startApi();
     try {
       expect((await next.call('GET', '/api/wallet')).json.problem).toBeNull();
-      expect(readFileSync(join(dir, 'wallet.lock'), 'utf8')).toBe(String(process.pid));
     } finally { next.close(); }
+  });
+
+  it('a second writer in the same process is refused, until the first lets go', async () => {
+    const a = await openFile();
+    const b = await openFile();
+    expect(a.blocked).toBeNull();
+    expect(b.blocked).toMatch(/already open in this server/);
+    expect(await b.add(NWC)).toMatchObject({ ok: false });
+    await expect(b.remove()).rejects.toThrow();
+    a.close();
+    const c = await openFile();
+    expect(c.blocked).toBeNull();
+  });
+
+  it('a ledger it does not recognise stops payments (fail closed), rather than being emptied', async () => {
+    const h = await startApi();
+    try { await addWallet(h); await h.call('POST', '/api/wallet/settings', { enabled: true }); } finally { h.close(); }
+    const good = JSON.parse(walletJson());
+    const variants = [
+      { ...good, payments: { ...good.payments, spends: [{ at: 1, sats: 900 }] } }, // an older-looking row
+      { ...good, payments: { ...good.payments, spends: [{ id: 'a', sats: 900, doneAt: 1, extra: true }] } },
+      { ...good, payments: { ...good.payments, unresolved: undefined } },
+      { ...good, version: 2 },
+      { ...good, wallet: { ...good.wallet, keptIn: 'cloud' } },
+    ];
+    for (const v of variants) {
+      writeFileSync(join(dir, 'wallet.json'), JSON.stringify(v));
+      const file = await openFile();
+      expect(file.blocked, JSON.stringify(v).slice(0, 80)).toMatch(/could not be read/);
+      expect(() => file.state.update(() => undefined)).toThrow();
+      await expect(file.info().open()).rejects.toThrow();
+      expect(JSON.parse(walletJson())).toEqual(v); // left as it was, for the owner to look at
+      file.close();
+    }
   });
 
   it('closes the phone page when the TV screen is left, and only the TV’s own page may open it', async () => {
@@ -279,7 +336,12 @@ describe('the wallet, kept by the server', () => {
     try {
       const { json } = await h.call('POST', '/api/wallet/pairing');
       expect((await h.call('GET', '/api/wallet')).json.pairing).toBe(true);
-      await h.call('DELETE', '/api/wallet/pairing');
+      // Only the screen's own session: another (an old screen's) closes nothing.
+      expect((await h.call('POST', '/api/wallet/pairing/renew', { session: 'old' })).json.pairing).toBe(false);
+      await h.call('DELETE', '/api/wallet/pairing?session=old');
+      expect((await h.call('POST', '/api/wallet/pairing/renew', { session: json.session })).json.pairing).toBe(true);
+      await h.call('DELETE', `/api/wallet/pairing?session=${json.session}`);
+      expect((await h.call('POST', '/api/wallet/pairing/renew', { session: json.session })).json.pairing).toBe(false);
       await expect(fetch(json.url)).rejects.toThrow();
       // A POST without the page's origin (another site, a script) is refused; other methods too.
       const port = (h.server.address() as { port: number }).port;
@@ -293,9 +355,11 @@ describe('the wallet, kept by the server', () => {
 });
 
 describe('the daily budget (the last 24 hours, kept by the server)', () => {
-  function service(clock: ReturnType<typeof fakeClock>, budget = 1000) {
+  /** The server (re)starting: the one before lets go of the lock first, as a stopped server does. */
+  async function service(clock: ReturnType<typeof fakeClock>, budget = 1000) {
+    for (const f of opened.splice(0)) f.close();
     const wallet = new MockWallet();
-    const file = new WalletFile(join(dir, 'wallet.json'), { keyring: memoryKeyring(), fallback: fileKeys(join(dir, 'wallet.key')), clock: clock.sources, newWallet: () => wallet });
+    const file = await openFile({ clock: clock.sources, newWallet: () => wallet });
     const svc = new PaymentService({ state: file.state, wallet: file.info, defaultDailyBudget: budget, getJson: vi.fn(), appVersion: 't', now: () => file.clock.now(), unlocked: true });
     return { file, svc, wallet };
   }
@@ -303,53 +367,53 @@ describe('the daily budget (the last 24 hours, kept by the server)', () => {
 
   it('setting the clock back frees nothing: not while running, not after a restart, not after a reboot', async () => {
     const clock = fakeClock();
-    const first = service(clock);
+    const first = (await service(clock));
     await first.file.add(NWC);
     first.svc.updateSettings({ enabled: true, maxPaymentSats: 1000 });
     await boost(first.svc, 900);
     clock.c.wall -= 3 * 24 * 3600_000; // two days back, while running
     expect(first.svc.status().spentSats).toBe(900);
     clock.c.uptime += 60;
-    const restarted = service(clock); // the server restarts
+    const restarted = (await service(clock)); // the server restarts
     expect(restarted.svc.status().spentSats).toBe(900);
     await expect(restarted.svc.prepareBoost({ sats: 200, value: keysend, meta })).rejects.toThrow(/budget/);
     clock.c.boot = 'boot-2'; clock.c.uptime = 30; // the PC restarts, the clock still wrong
-    const rebooted = service(clock);
+    const rebooted = (await service(clock));
     expect(rebooted.svc.status().spentSats).toBe(900);
     expect(rebooted.wallet.calls).toHaveLength(0);
   });
 
   it('setting the clock forward frees nothing while the PC stays on (the README says what a reboot does)', async () => {
     const clock = fakeClock();
-    const s = service(clock);
+    const s = (await service(clock));
     await s.file.add(NWC);
     s.svc.updateSettings({ enabled: true, maxPaymentSats: 1000 });
     await boost(s.svc, 900);
     clock.c.wall += 2 * 24 * 3600_000;
     expect(s.svc.status().spentSats).toBe(900);
     clock.c.uptime += 5;
-    expect(service(clock).svc.status().spentSats).toBe(900);
+    expect((await service(clock)).svc.status().spentSats).toBe(900);
     // Real time passing does free it, a day later.
     clock.pass(24 * 3600_000);
-    expect(service(clock).svc.status().spentSats).toBe(0);
+    expect((await service(clock)).svc.status().spentSats).toBe(0);
     // After a reboot the wall clock is all there is: forward then counts (documented).
     clock.c.boot = 'boot-2'; clock.c.uptime = 10;
-    expect(service(clock).svc.status().spentSats).toBe(0);
+    expect((await service(clock)).svc.status().spentSats).toBe(0);
   });
 
   it('survives a restart, and a cleared browser changes nothing (the page keeps no payment state)', async () => {
     const clock = fakeClock();
-    const s = service(clock);
+    const s = (await service(clock));
     await s.file.add(NWC);
     s.svc.updateSettings({ enabled: true, maxPaymentSats: 1000, dailyBudgetSats: 500 });
     await boost(s.svc, 300);
     clock.c.uptime += 1;
-    expect(service(clock).svc.status()).toMatchObject({ spentSats: 300, dailyBudgetSats: 500, enabled: true, maxPaymentSats: 1000 });
+    expect((await service(clock)).svc.status()).toMatchObject({ spentSats: 300, dailyBudgetSats: 500, enabled: true, maxPaymentSats: 1000 });
   });
 
-  it('a payment cut off by a restart (it may have gone) counts for 24 hours from the restart', async () => {
+  it('a payment cut off by a restart (it may have gone) stays counted, unresolved, until the owner says', async () => {
     const clock = fakeClock();
-    const s = service(clock);
+    const s = (await service(clock));
     await s.file.add(NWC);
     s.svc.updateSettings({ enabled: true, maxPaymentSats: 1000 });
     s.wallet.slow = () => new Promise(() => undefined); // never answers: the server stops meanwhile
@@ -357,18 +421,24 @@ describe('the daily budget (the last 24 hours, kept by the server)', () => {
     await vi.waitFor(() => expect(s.wallet.calls).toHaveLength(1));
     expect(JSON.parse(walletJson()).payments.spends).toEqual([{ id: expect.any(String), sats: 300, doneAt: null }]);
     clock.pass(30 * 3600_000);
-    const restarted = service(clock);
+    const restarted = (await service(clock));
+    const [item] = restarted.svc.status().unresolved!;
+    expect(item).toMatchObject({ sats: 300, name: expect.stringMatching(/server stopped/) });
+    clock.pass(5 * 24 * 3600_000); // days later: still counted
     expect(restarted.svc.status().spentSats).toBe(300);
-    clock.pass(24 * 3600_000 - 1000);
-    expect(restarted.svc.status().spentSats).toBe(300);
-    clock.pass(2000);
-    expect(restarted.svc.status().spentSats).toBe(0);
+    clock.c.uptime += 1;
+    const again = (await service(clock)); // and across another restart
+    expect(again.svc.status()).toMatchObject({ spentSats: 300, unresolved: [{ id: item!.id }] });
+    // Only the owner's choice releases it.
+    again.svc.resolve(item!.id, false);
+    expect(again.svc.status()).toMatchObject({ spentSats: 0, unresolved: [] });
+    expect(() => again.svc.resolve(item!.id, false)).toThrow(/already settled/);
   });
 
   it('concurrent requests cannot together go over it', async () => {
     const wallet = new MockWallet();
     const slow = wallet.payKeysend.bind(wallet);
-    wallet.payKeysend = async (req) => { await new Promise((r) => setTimeout(r, 30)); return slow(req); };
+    wallet.payKeysend = async (req, opts) => { await new Promise((r) => setTimeout(r, 30)); return slow(req, opts); };
     const h = await startApi({ wallet, budget: 1000 });
     try {
       await addWallet(h);

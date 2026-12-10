@@ -62,7 +62,7 @@ export const WALLET_ROUTES: ReadonlyArray<readonly [string, string]> = [
   ['GET', '/api/wallet'], ['DELETE', '/api/wallet'],
   ['POST', '/api/wallet/pairing'], ['DELETE', '/api/wallet/pairing'], ['POST', '/api/wallet/pairing/renew'],
   ['POST', '/api/wallet/settings'],
-  ['POST', '/api/boost/prepare'], ['POST', '/api/boost/confirm'], ['POST', '/api/boost/cancel'],
+  ['POST', '/api/boost/prepare'], ['POST', '/api/boost/confirm'], ['POST', '/api/boost/cancel'], ['POST', '/api/boost/resolve'],
 ];
 const routesFor = (f: PaymentFeatures) => [...(f.qrBoosts ? QR_ROUTES : []), ...(f.wallet ? WALLET_ROUTES : [])];
 
@@ -75,7 +75,7 @@ export function paymentRoutes(opts: PaymentRoutesOptions) {
   async function handle(method: string, path: string, url: URL, req: IncomingMessage): Promise<unknown> {
     if (qr && path === '/api/qr/invoice') return qr.invoice((await readJson(req)) as never);
     if (qr && path === '/api/qr/paid') return { paid: await qr.paid(url.searchParams.get('id')) };
-    if (wallet) return wallet.handle(method, path, req);
+    if (wallet) return wallet.handle(method, path, url, req);
     throw new HttpError(404, 'Unknown');
   }
 
@@ -104,14 +104,23 @@ export function paymentRoutes(opts: PaymentRoutesOptions) {
   };
 }
 
-/** The wallet's routes: only made when WALLET is unlocked. */
+/** The wallet's routes: only made when WALLET is unlocked. The file is opened (locked, then read) before any is answered. */
 function walletRoutes(opts: PaymentRoutesOptions) {
-  const file = new WalletFile(join(opts.env.dataDir, 'wallet.json'), {
+  const ready = WalletFile.open(join(opts.env.dataDir, 'wallet.json'), {
     keyring: opts.keyring ?? keyringKeys(),
     fallback: fileKeys(join(opts.env.dataDir, 'wallet.key')),
     clock: opts.clock,
     newWallet: opts.newWallet,
-  });
+  }).then((file) => (parts = walletParts(opts, file)));
+  let parts: ReturnType<typeof walletParts> | null = null;
+  return {
+    handle: async (method: string, path: string, url: URL, req: IncomingMessage) => (await ready).handle(method, path, url, req),
+    // At once when it is open, so a server started straight after can take the lock.
+    close: () => { if (parts) parts.close(); else void ready.then((p) => p.close()); },
+  };
+}
+
+function walletParts(opts: PaymentRoutesOptions, file: WalletFile) {
   if (file.blocked) log.warn(`payments: ${file.blocked}; nothing will be paid`);
   let forgetTriedAt = 0;
   // A removed wallet's key left from before a restart: try again now.
@@ -144,7 +153,7 @@ function walletRoutes(opts: PaymentRoutesOptions) {
   });
   const status = (): WalletStatus => ({ ...service.status(), pairing: pairing.isOpen, problem: file.blocked ?? keyProblem() });
 
-  async function handle(method: string, path: string, req: IncomingMessage): Promise<unknown> {
+  async function handle(method: string, path: string, url: URL, req: IncomingMessage): Promise<unknown> {
     switch (`${method} ${path}`) {
       case 'GET /api/wallet': return status();
       case 'DELETE /api/wallet': {
@@ -160,8 +169,18 @@ function walletRoutes(opts: PaymentRoutesOptions) {
         if (file.info().label) throw new PaymentRefused('The TV already has a wallet. Remove it first.');
         return pairing.open();
       }
-      case 'POST /api/wallet/pairing/renew': pairing.renew(); return status();
-      case 'DELETE /api/wallet/pairing': pairing.close('left'); return status();
+      case 'POST /api/wallet/pairing/renew': {
+        // Only the session this screen shows: `pairing` says whether it is still open.
+        const session = ((await readJson(req)) as { session?: unknown } | null)?.session;
+        const open = pairing.renew(session);
+        return { ...status(), pairing: open };
+      }
+      case 'DELETE /api/wallet/pairing': pairing.close('left', url.searchParams.get('session') ?? ''); return status();
+      case 'POST /api/boost/resolve': {
+        const body = (await readJson(req)) as { id?: unknown; wentThrough?: unknown } | null;
+        service.resolve(body?.id, body?.wentThrough);
+        return status();
+      }
       case 'POST /api/wallet/settings': service.updateSettings((await readJson(req)) as never); return status();
       case 'POST /api/boost/prepare': return service.prepareBoost((await readJson(req)) as never);
       case 'POST /api/boost/confirm': return service.confirm(((await readJson(req)) as { confirmId?: unknown } | null)?.confirmId);
@@ -170,5 +189,5 @@ function walletRoutes(opts: PaymentRoutesOptions) {
     }
   }
 
-  return { handle, close: () => pairing.close('quit') };
+  return { handle, close: () => { pairing.close('quit'); file.close(); } };
 }

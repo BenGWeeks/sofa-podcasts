@@ -47,9 +47,12 @@ export const payApi = {
   wallet: () => call<WalletStatus>('GET', '/api/wallet'),
   removeWallet: () => call<WalletStatus>('DELETE', '/api/wallet'),
   openPairing: () => call<PairingReply>('POST', '/api/wallet/pairing'),
-  closePairing: () => call<WalletStatus>('DELETE', '/api/wallet/pairing'),
-  /** The add-wallet screen is still there (the phone's page closes a few seconds after it stops asking). */
-  renewPairing: () => call<WalletStatus>('POST', '/api/wallet/pairing/renew'),
+  /** Close the phone's page, if `session` (the one this screen shows) is still the open one. */
+  closePairing: (session: string) => call<WalletStatus>('DELETE', `/api/wallet/pairing?session=${encodeURIComponent(session)}`),
+  /** The add-wallet screen showing `session` is still there (the page closes a few seconds after it stops asking). `pairing` false: it has gone. */
+  renewPairing: (session: string) => call<WalletStatus>('POST', '/api/wallet/pairing/renew', { session }),
+  /** The owner checked their wallet about a payment that may or may not have gone. */
+  resolvePayment: (id: string, wentThrough: boolean) => call<WalletStatus>('POST', '/api/boost/resolve', { id, wentThrough }),
   settings: (update: WalletSettingsUpdate) => call<WalletStatus>('POST', '/api/wallet/settings', update),
   prepareBoost: (req: BoostRequest) => call<PreparedPayment>('POST', '/api/boost/prepare', req),
   confirmBoost: (confirmId: string) => call<PaymentResult>('POST', '/api/boost/confirm', { confirmId }),

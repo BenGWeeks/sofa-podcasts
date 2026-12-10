@@ -31,7 +31,8 @@
   let amount = $state(1000);
   let message = $state('');
   let alsoNostr = $state(false);
-  let step = $state<'choose' | 'qr' | 'paid' | 'review' | 'sending' | 'done'>('choose');
+  // A wallet payment that may or may not have gone is shown first, until the owner says.
+  let step = $state<'unresolved' | 'choose' | 'qr' | 'paid' | 'review' | 'sending' | 'done'>(WALLET && app.wallet.unresolved?.length ? 'unresolved' : 'choose');
   let invoice = $state<QrInvoice | null>(null);
   /** performance.now() times: when the code goes, and when its invoice expires. */
   let showUntil = 0;
@@ -45,6 +46,15 @@
   let gone = false;
 
   const wallet = $derived(WALLET && app.wallet.configured && app.wallet.enabled);
+  const unresolved = $derived(WALLET ? app.wallet.unresolved ?? [] : []);
+  /** A node key shortened (start and end); a Lightning address in full. */
+  const short = (address: string) => (/^0[23][0-9a-f]{64}$/i.test(address) ? `${address.slice(0, 10)}…${address.slice(-6)}` : address);
+
+  /** The owner checked their wallet: it went through (it stays counted), or it didn't (released). */
+  async function settle(id: string, wentThrough: boolean) {
+    error = '';
+    if (await app.walletCall(() => payApi.resolvePayment(id, wentThrough)) && !app.wallet.unresolved?.length) step = 'choose';
+  }
   const left = $derived(invoice ? Math.max(0, Math.ceil((showUntil - now) / 1000)) : 0);
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
@@ -139,11 +149,14 @@
 
   function addWallet() {
     leave();
-    app.router.closeDialog(() => { app.router.openTab({ name: 'settings' }); app.router.openDialog({ kind: 'add-wallet' }); });
+    // A wallet that is there but switched off: Settings is where it is switched on.
+    const configured = app.wallet.configured;
+    app.router.closeDialog(() => { app.router.openTab({ name: 'settings' }); if (!configured) app.router.openDialog({ kind: 'add-wallet' }); });
   }
 
   onMount(() => {
     app.router.whenLeaving(leave);
+    if (WALLET) void app.refreshWallet().then(() => { if (step === 'choose' && !busy && app.wallet.unresolved?.length) step = 'unresolved'; });
     // Home on the remote hides the app: the code goes with it.
     const hidden = () => { if (document.visibilityState === 'hidden' && !gone) close(); };
     document.addEventListener('visibilitychange', hidden);
@@ -167,7 +180,22 @@
 </script>
 
 <Frame title="Boost “{episode.title}”" wide>
-  {#if !value}
+  {#if step === 'unresolved' && unresolved.length}
+    <p>Not sure {unresolved.length === 1 ? 'this payment' : 'these payments'} from your wallet went through. {unresolved.length === 1 ? 'It counts' : 'They count'} against the daily budget until you check your wallet.</p>
+    <ul class="splits unresolved">
+      {#each unresolved as u (u.id)}
+        <li>
+          <span>{u.name}{#if u.address}{' '}<span class="muted small address">{short(u.address)}</span>{/if}: {sats(u.sats)}</span>
+          <span class="row">
+            <button class="btn" data-focusable data-key="ur-went-{u.id}" onclick={() => settle(u.id, true)}>It went through</button>
+            <button class="btn" data-focusable data-key="ur-not-{u.id}" onclick={() => settle(u.id, false)}>I checked my wallet: it didn’t go through</button>
+          </span>
+        </li>
+      {/each}
+    </ul>
+    {#if error}<p class="err">{error}</p>{/if}
+    <button class="btn primary" data-focusable data-autofocus data-key="ur-later" onclick={() => (step = 'choose')}>Decide later</button>
+  {:else if !value}
     <p class="muted">This episode does not take Lightning payments.</p>
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if !recipient && !wallet && !WALLET}
@@ -220,7 +248,7 @@
   {:else if step === 'review' && prepared}
     <p>Send <b class="amt">{sats(prepared.totalSats)}</b> to {show?.title ?? 'this show'}?</p>
     <ul class="splits">
-      {#each prepared.splits as s, i (i)}<li><span>{s.name} <span class="muted small address">{s.type === 'node' ? `${s.address.slice(0, 10)}…${s.address.slice(-6)}` : s.address}</span></span><span>{sats(s.sats)}</span></li>{/each}
+      {#each prepared.splits as s, i (i)}<li><span>{s.name} <span class="muted small address">{short(s.address)}{#if s.account}{' · '}account {s.account}{/if}</span></span><span>{sats(s.sats)}</span></li>{/each}
     </ul>
     {#if message}<p class="muted">Message: “{message}”</p>{/if}
     <p class="muted small">Left in the daily budget after this: {sats(prepared.budgetLeftSats - prepared.totalSats)} (tips, not counting network fees). Lightning payments can't be undone.</p>
@@ -251,5 +279,6 @@
   .splits li { display: flex; justify-content: space-between; gap: 2rem; padding: 0.8rem 1.4rem; border-radius: 0.8rem; background: var(--bg); }
   .bad { color: var(--danger); }
   .address { overflow-wrap: anywhere; }
+  .unresolved li { flex-wrap: wrap; gap: 1rem; }
   .err { color: var(--danger); }
 </style>

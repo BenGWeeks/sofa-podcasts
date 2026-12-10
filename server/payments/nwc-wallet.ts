@@ -6,12 +6,19 @@
  * daily budget, and (for boosts) the on-screen confirmation, before calling payKeysend or
  * payInvoice. One request is one short visit to a relay: read the wallet's info event (which
  * encryption it speaks), send the request (kind 23194), wait for its answer (kind 23195).
+ *
+ * Revocation reaches here: `stillAllowed` is asked immediately before the request is published,
+ * on every relay tried, so switching payments off or removing the wallet stops a request that
+ * has not gone out yet. Answers are checked strictly: the right `result_type`, the right shape,
+ * and for an invoice a preimage that hashes to its payment hash. Anything else after the request
+ * went out is `unknown` (it may have paid).
  */
+import { createHash } from 'node:crypto';
 import { finalizeEvent, verifyEvent, type Event } from 'nostr-tools/pure';
 import * as nip04 from 'nostr-tools/nip04';
 import * as nip44 from 'nostr-tools/nip44';
 import { hexBytes, type NwcConnection } from './nwc-uri.ts';
-import { PaymentError, UNPAID_CODES, type KeysendRequest, type Wallet } from './wallet.ts';
+import { PaymentError, STOPPED, UNPAID_CODES, type KeysendRequest, type PayOptions, type Wallet } from './wallet.ts';
 
 export const ALLOWED_METHODS = Object.freeze(['pay_keysend', 'pay_invoice', 'get_info', 'get_balance'] as const);
 export type NwcMethod = (typeof ALLOWED_METHODS)[number];
@@ -45,6 +52,41 @@ export function chooseEncryption(info: Event | null): Encryption {
   return named.includes('nip44_v2') ? 'nip44_v2' : 'nip04';
 }
 
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * A NIP-47 answer, checked strictly before it is believed: it must be for this method, and be
+ * either an error (a code) or a result (an object), not both and not neither. Only an error code
+ * that means "not paid" counts as not paid; anything malformed is unknown. The wallet's own
+ * error text is never kept.
+ */
+export function readAnswer(answer: unknown, method: NwcMethod): [PaymentError, undefined] | [null, Record<string, unknown>] {
+  const odd = (): [PaymentError, undefined] => [new PaymentError('The wallet sent an unexpected answer', 'unknown'), undefined];
+  if (!isObject(answer) || answer.result_type !== method) return odd();
+  const hasError = answer.error !== undefined && answer.error !== null;
+  const hasResult = answer.result !== undefined && answer.result !== null;
+  if (hasError === hasResult) return odd();
+  if (hasError) {
+    if (!isObject(answer.error) || typeof answer.error.code !== 'string') return odd();
+    const code = answer.error.code;
+    return [UNPAID_CODES.has(code) ? new PaymentError('The wallet did not pay', 'refused', code) : new PaymentError('The wallet answered with an error', 'unknown'), undefined];
+  }
+  return isObject(answer.result) ? [null, answer.result] : odd();
+}
+
+/**
+ * A payment's result must carry the preimage (64 hex). For an invoice it must hash to the
+ * invoice's payment hash: otherwise it is not proof of this payment, and the payment is unknown.
+ */
+export function paidPreimage(result: Record<string, unknown>, paymentHash: string | null): string {
+  const preimage = result.preimage;
+  if (typeof preimage !== 'string' || !/^[0-9a-f]{64}$/i.test(preimage)) throw new PaymentError('The wallet sent no proof of payment', 'unknown');
+  if (paymentHash !== null && createHash('sha256').update(Buffer.from(preimage, 'hex')).digest('hex') !== paymentHash.toLowerCase()) {
+    throw new PaymentError('The wallet’s proof of payment is for another payment', 'unknown');
+  }
+  return preimage.toLowerCase();
+}
+
 function decrypt(conn: NwcConnection, content: string): string {
   if (content.length > MAX_CONTENT) throw new PaymentError('The wallet sent an answer that is too large', 'unknown');
   const sk = hexBytes(conn.secret);
@@ -71,21 +113,22 @@ export class NwcWallet implements Wallet {
     this.#now = options.now ?? (() => Math.floor(Date.now() / 1000));
   }
 
-  async payKeysend(req: KeysendRequest): Promise<{ preimage?: string }> {
-    const result = await this.request('pay_keysend', { amount: req.amountMsats, pubkey: req.pubkey, tlv_records: req.tlvRecords });
-    return { preimage: typeof result.preimage === 'string' ? result.preimage : undefined };
+  async payKeysend(req: KeysendRequest, opts: PayOptions): Promise<{ preimage: string }> {
+    const result = await this.request('pay_keysend', { amount: req.amountMsats, pubkey: req.pubkey, tlv_records: req.tlvRecords }, opts.stillAllowed);
+    return { preimage: paidPreimage(result, null) };
   }
 
-  async payInvoice(invoice: string, amountMsats: number): Promise<{ preimage?: string }> {
-    const result = await this.request('pay_invoice', { invoice, amount: amountMsats });
-    return { preimage: typeof result.preimage === 'string' ? result.preimage : undefined };
+  async payInvoice(invoice: string, amountMsats: number, paymentHash: string, opts: PayOptions): Promise<{ preimage: string }> {
+    const result = await this.request('pay_invoice', { invoice, amount: amountMsats }, opts.stillAllowed);
+    return { preimage: paidPreimage(result, paymentHash) };
   }
 
   /** Each relay once, in order. A request the wallet answered (even with an error) is not retried elsewhere. */
-  async request(method: NwcMethod, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  async request(method: NwcMethod, params: Record<string, unknown>, stillAllowed: () => boolean = () => true): Promise<Record<string, unknown>> {
     let last: Error = new PaymentError('No relay to try', 'not-sent');
     for (const url of this.#conn.relays) {
-      try { return await this.#viaRelay(url, method, params); } catch (e) {
+      if (!stillAllowed()) throw new PaymentError('Payments were stopped', 'not-sent', STOPPED);
+      try { return await this.#viaRelay(url, method, params, stillAllowed); } catch (e) {
         last = e as Error;
         // Only a request that never left may be tried on the next relay: never pay twice.
         if (!(e instanceof PaymentError) || e.stage !== 'not-sent') throw e;
@@ -94,7 +137,7 @@ export class NwcWallet implements Wallet {
     throw last;
   }
 
-  #viaRelay(url: string, method: NwcMethod, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  #viaRelay(url: string, method: NwcMethod, params: Record<string, unknown>, stillAllowed: () => boolean): Promise<Record<string, unknown>> {
     const conn = this.#conn;
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -115,15 +158,22 @@ export class NwcWallet implements Wallet {
       let noEose: ReturnType<typeof setTimeout> | undefined;
       const send = (msg: unknown[]) => { try { socket?.send(JSON.stringify(msg)); } catch { done(lost('The relay connection failed')); } };
       const ask = () => {
+        if (requestId || settled) return;
         send(['CLOSE', 'info']);
         let event: Event;
         try { event = requestEvent(conn, method, params, chooseEncryption(info), this.#now()); } catch (e) { return done(e as Error); }
+        // The last moment before it goes out: still allowed? (Nothing has been sent, so not-sent.)
+        if (!stillAllowed()) return done(new PaymentError('Payments were stopped', 'not-sent', STOPPED));
         requestId = event.id;
         send(['REQ', 'answer', { kinds: [23195], authors: [conn.walletPubkey], '#e': [requestId] }]);
         send(['EVENT', event]);
       };
       try { socket = this.#socket(url); } catch { done(lost('The relay connection failed')); return; }
-      socket.onopen = () => send(['REQ', 'info', { kinds: [13194], authors: [conn.walletPubkey], limit: 1 }]);
+      socket.onopen = () => {
+        send(['REQ', 'info', { kinds: [13194], authors: [conn.walletPubkey], limit: 1 }]);
+        // A relay that never says it has sent the info event: ask anyway, a little later (only once open).
+        noEose = setTimeout(() => { if (!settled && !requestId) ask(); }, 3000);
+      };
       socket.onerror = () => done(lost('The relay connection failed'));
       socket.onclose = () => done(lost('The relay closed the connection'));
       socket.onmessage = (ev) => {
@@ -143,18 +193,12 @@ export class NwcWallet implements Wallet {
         } else if (type === 'EVENT' && sub === 'answer' && requestId) {
           const e = payload as Event;
           if (!e || e.kind !== 23195 || e.pubkey !== conn.walletPubkey || !e.tags?.some((t) => t[0] === 'e' && t[1] === requestId) || !verifyEvent(e)) return;
-          let answer: { result_type?: unknown; error?: { code?: unknown; message?: unknown } | null; result?: unknown };
+          let answer: unknown;
           try { answer = JSON.parse(decrypt(conn, e.content)); } catch { return done(new PaymentError('The wallet sent an answer that could not be read', 'unknown')); }
-          if (answer.error) {
-            // Only codes that mean "not paid" count as not paid. The wallet's own text is not kept.
-            const code = typeof answer.error.code === 'string' && UNPAID_CODES.has(answer.error.code) ? answer.error.code : undefined;
-            return done(code ? new PaymentError('The wallet did not pay', 'refused', code) : new PaymentError('The wallet answered with an error', 'unknown'));
-          }
-          if (answer.result_type !== method || !answer.result || typeof answer.result !== 'object') return done(new PaymentError('The wallet sent an unexpected answer', 'unknown'));
-          done(null, answer.result as Record<string, unknown>);
+          const [error, result] = readAnswer(answer, method);
+          done(error, result);
         }
       };
-      noEose = setTimeout(() => { if (!settled && !requestId) ask(); }, 3000);
     });
   }
 }

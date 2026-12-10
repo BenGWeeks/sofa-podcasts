@@ -37,7 +37,25 @@ export interface SplitPayment {
 export const MAX_RECIPIENTS = 25;
 const NODE_PUBKEY = /^0[23][0-9a-f]{64}$/;
 const LN_ADDRESS = /^[a-z0-9._+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/;
-const CUSTOM_KEY = /^\d{1,20}$/;
+/** A custom keysend record type, written exactly: a whole number with no sign, spaces or leading zeros. */
+const CUSTOM_KEY = /^[1-9]\d{0,15}$/;
+/** Record types this app writes itself, or that mean something else: never a routing record. */
+const RESERVED_KEYS = new Set([7629169, 5482373484]);
+
+/**
+ * A shared node's routing record (customKey/customValue): routes the payment to one account on
+ * that node. Exact or nothing: 'none' when there is none, null when there is one but it is
+ * incomplete, unsupported or not written exactly (then the recipient is not paid at all, rather
+ * than paid untagged into whichever account the node chooses).
+ */
+function customRecord(r: Record<string, unknown>): { customKey: string; customValue: string } | 'none' | null {
+  const key = r.customKey, value = r.customValue;
+  if ((key === undefined || key === null) && (value === undefined || value === null)) return 'none';
+  if (typeof key !== 'string' || typeof value !== 'string') return null;
+  if (!CUSTOM_KEY.test(key) || Number(key) < 65536 || !Number.isSafeInteger(Number(key)) || RESERVED_KEYS.has(Number(key))) return null;
+  if (!value || value.length > 256 || value !== value.trim() || /\p{Cc}/u.test(value)) return null;
+  return { customKey: key, customValue: value };
+}
 
 export function isNodePubkey(value: string): boolean {
   return NODE_PUBKEY.test(value);
@@ -53,7 +71,8 @@ function cleanName(value: unknown): string {
 
 /**
  * Check and normalise one recipient. Returns null for anything that cannot be paid: an
- * unknown type, a malformed address, a split that is not a positive number.
+ * unknown type, a malformed address, a split that is not a positive number, or a routing record
+ * that is incomplete, unsupported (on a Lightning address) or not exact.
  */
 export function cleanRecipient(input: unknown): ValueRecipient | null {
   if (!input || typeof input !== 'object') return null;
@@ -65,9 +84,12 @@ export function cleanRecipient(input: unknown): ValueRecipient | null {
   const split = typeof r.split === 'number' ? r.split : Number(r.split);
   if (!Number.isFinite(split) || split <= 0 || split > 1_000_000) return null;
   const out: ValueRecipient = { name: cleanName(r.name) || 'Recipient', type, address, split, fee: r.fee === true || r.fee === 'true' };
-  if (type === 'node' && typeof r.customKey === 'string' && CUSTOM_KEY.test(r.customKey) && typeof r.customValue === 'string' && r.customValue.length <= 256) {
-    out.customKey = r.customKey;
-    out.customValue = r.customValue;
+  const record = customRecord(r);
+  if (record === null) return null;
+  if (record !== 'none') {
+    if (type !== 'node') return null; // a Lightning address can't carry one
+    out.customKey = record.customKey;
+    out.customValue = record.customValue;
   }
   return out;
 }

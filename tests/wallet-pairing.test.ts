@@ -283,7 +283,10 @@ describe('one pairing session at a time', () => {
     const p = manager('127.0.0.1', onClosed, 150);
     const a = await p.open();
     if (!a.ok) throw new Error('should open');
-    for (let i = 0; i < 4; i++) { await new Promise((r) => setTimeout(r, 80)); p.renew(); }
+    for (let i = 0; i < 4; i++) { await new Promise((r) => setTimeout(r, 80)); expect(p.renew(a.session)).toBe(true); }
+    expect(p.renew('another screen')).toBe(false); // an old screen's renewals keep nothing open
+    p.close('left', 'another screen');
+    expect(p.isOpen).toBe(true);
     expect(p.isOpen).toBe(true);
     await vi.waitFor(() => expect(onClosed).toHaveBeenCalledWith('screen crashed'), { timeout: 1000 });
     expect(p.isOpen).toBe(false);
