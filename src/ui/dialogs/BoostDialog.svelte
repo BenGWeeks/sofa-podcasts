@@ -417,7 +417,8 @@
     <p class="muted small">Its own payment details name recipients that can’t be paid as written, so this episode can’t be boosted.</p>
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if !value}
-    <p class="muted">This episode does not take Lightning payments.</p>
+    <!-- The confirmed feed's own read has no value block for this episode or the show. -->
+    <p data-key="boost-no-tips">This show doesn’t take tips.</p>
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if !recipient && !wallet && !WALLET}
     <p>This show can’t be boosted by QR code.</p>

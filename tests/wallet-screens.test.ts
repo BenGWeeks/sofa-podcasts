@@ -37,6 +37,9 @@ const { TipFeeds } = await import('../src/lib/feed/tip-feeds.ts');
 const { memoryKV } = await import('../src/lib/kv.ts');
 const BoostDialog = (await import('../src/ui/dialogs/BoostDialog.svelte')).default;
 const WalletDialog = (await import('../src/ui/dialogs/WalletDialog.svelte')).default;
+const NowPlaying = (await import('../src/ui/screens/NowPlaying.svelte')).default;
+const EpisodeDialog = (await import('../src/ui/dialogs/EpisodeDialog.svelte')).default;
+const { Library } = await import('../src/lib/library/library.svelte.ts');
 
 const lnaddress: ValueBlock = { type: 'lightning', method: 'lnaddress', recipients: [
   { name: 'Alice', type: 'lnaddress', address: 'alice@pay.example.com', split: 70, fee: false },
@@ -589,6 +592,61 @@ describe('boost by QR code', () => {
         if (action === 'wallet') expect(asked).not.toContain('POST /api/boost/prepare');
       });
     }
+
+    it('the reviewer’s queued-only restart: the show’s block was only on the show (not kept); Boost is on, and its own read decides', async () => {
+      // Queued from a show never subscribed, whose recipients are given for the whole show.
+      const kv = memoryKV();
+      const showLevel = feedXml(undefined, lnaddress);
+      replies['GET /api/fetch'] = () => ({ raw: showLevel });
+      const before = new Library(kv);
+      await before.load();
+      const opened = await before.openShow(FEED_URL);
+      before.addToQueue(opened.episodes[0]!);
+      await before.flush();
+      // A restart: only the queued copy is left, with no payment details of its own and no show.
+      const after = new Library(kv);
+      await after.load();
+      const queued = after.queue[0]!;
+      expect([queued.value, after.show(FEED_URL)]).toEqual([undefined, undefined]);
+      const playing = { episode: app.player.episode, show: app.player.show };
+      app.player.episode = queued;
+      app.player.show = undefined;
+      try {
+        const np = mount(NowPlaying, { target: document.body });
+        flushSync();
+        expect(byKey('np-boost')!.hasAttribute('disabled')).toBe(false);
+        byKey('np-boost')!.click();
+        expect(app.router.dialogs.at(-1)!.dialog).toMatchObject({ kind: 'boost', episode: { id: queued.id } });
+        await unmount(np);
+        vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+        const info = mount(EpisodeDialog, { target: document.body, props: { dialog: { kind: 'episode', episode: queued } as never } });
+        flushSync();
+        expect(byKey('episode-boost')).not.toBeNull();
+        await unmount(info);
+      } finally { app.player.episode = playing.episode; app.player.show = playing.show; app.router.dialogs.length = 0; }
+      document.body.innerHTML = '';
+      // The dialog's own read: the first tip asks; then the show's block names who is paid.
+      app.tipFeeds = new TipFeeds(memoryKV());
+      const dialog = { kind: 'boost', episode: queued };
+      replies['GET /api/payment-details'] = () => ({ raw: showLevel });
+      app.router.openDialog(dialog as never);
+      component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
+      flushSync();
+      await checked();
+      byKey('boost-confirm-feed')!.click();
+      await settle();
+      expect(byKey('boost-qr')).not.toBeNull();
+      expect(text()).toContain('alice@pay.example.com');
+      await fresh();
+      // A feed with no value block at all: says so, and offers no way to pay.
+      replies['GET /api/payment-details'] = () => ({ raw: feedXml(undefined) });
+      app.router.openDialog(dialog as never);
+      component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
+      flushSync();
+      await checked();
+      expect(byKey('boost-no-tips')!.textContent).toBe('This show doesn’t take tips.');
+      noWayToPay();
+    });
 
     it('a send error goes back to a fresh read, never to the old choices: a feed changed meanwhile is asked about first', async () => {
       wallet();

@@ -43,7 +43,8 @@
     <button class="btn primary" data-focusable data-autofocus onclick={() => playEpisode(episode, show)}><Icon name="play" />Play</button>
     <button class="btn" data-focusable onclick={() => { lib.addToQueue(episode, 'next'); app.toast('Playing next', 'ok'); }}><Icon name="queue" />Play next</button>
     <button class="btn" data-focusable onclick={() => { lib.addToQueue(episode); app.toast('Added to Up next', 'ok'); }}><Icon name="plus" />Add to end</button>
-    {#if value}<button class="btn" data-focusable onclick={() => app.router.openDialog({ kind: 'boost', episode, show })}><Icon name="bolt" />Boost</button>{/if}
+    <!-- Whenever a way to tip is on: Boost's own read of the feed decides (saved payment details are only a hint above). -->
+    {#if QR_BOOSTS || WALLET}<button class="btn" data-focusable data-key="episode-boost" onclick={() => app.router.openDialog({ kind: 'boost', episode, show })}><Icon name="bolt" />Boost</button>{/if}
     <button class="btn" data-focusable onclick={() => app.router.openDialog({ kind: 'share', episode, show })}><Icon name="share" />Share</button>
     {#if show && app.router.current.screen.name !== 'show'}<button class="btn" data-focusable onclick={() => openShow(show.feedUrl, show.title, show.image)}>Go to show</button>{/if}
   </div>
