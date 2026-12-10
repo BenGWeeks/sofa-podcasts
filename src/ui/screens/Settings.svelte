@@ -223,20 +223,37 @@
 
   <div class="group">
     <h2>About</h2>
-    <p class="muted">Sofa Podcasts {VERSION} · discovery via {app.config.discovery === 'podcastindex' ? 'Podcast Index' : 'iTunes Search (add a Podcast Index key for more)'}{app.serverOk ? '' : ' · the local server is not answering'}</p>
+    <div class="item about">
+      <div class="app">
+        <img class="mark" src="/icon.svg" alt="" />
+        <div><h3>Sofa Podcasts {VERSION}</h3>
+          <p class="muted small">Discovery via {app.config.discovery === 'podcastindex' ? 'Podcast Index' : 'iTunes Search (add a Podcast Index key for more)'}{app.serverOk ? '' : ' · the local server is not answering'}</p>
+          <p class="muted small">Open standards: RSS, OPML and Podcasting 2.0. MIT licence.</p>
+        </div>
+      </div>
+      <div class="maker"><span class="muted small">by</span><img src="/brand/knowall.png" alt="KnowAll AI" /></div>
+    </div>
   </div>
 </section>
 
 <style>
-  .settings { max-width: 110rem; display: grid; gap: 1rem; }
+  .settings { max-width: 110rem; display: grid; gap: 1rem; padding-bottom: 4rem; }
   .group { margin-top: 2.6rem; display: grid; gap: 1rem; }
   .group h2 { display: flex; gap: 1.2rem; align-items: center; margin-bottom: 0.4rem; }
   .item { display: flex; justify-content: space-between; align-items: center; gap: 3rem; padding: 1.4rem 2rem; border-radius: var(--radius); background: var(--surface); }
   .item:focus-within { background: var(--surface-2); }
+  .item:focus-within .btn:not(.primary):not(:focus) { background: var(--surface-3); }
   .item h3 { font-size: 1.9rem; margin-bottom: 0.3rem; }
   .item > div:first-child { min-width: 0; flex: 1; }
   .item > .row { flex: none; justify-content: flex-end; max-width: 60%; }
   code { font-size: var(--text-min); color: var(--fg); }
+  .stepper .btn { width: 4.4rem; padding: 0; justify-content: center; font-size: 2.4rem; font-weight: 800; }
   .stepper .value { min-width: 13rem; text-align: center; font-weight: 650; font-variant-numeric: tabular-nums; }
   .btn:disabled { opacity: 0.4; }
+  .about { padding: 2rem 2.4rem; }
+  .app { display: flex; gap: 2rem; align-items: center; }
+  .mark { width: 7rem; height: 7rem; flex: none; }
+  .app h3 { margin-bottom: 0.4rem; }
+  .maker { display: grid; justify-items: center; gap: 0.4rem; flex: none; }
+  .maker img { width: 11rem; height: auto; }
 </style>

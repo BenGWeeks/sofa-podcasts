@@ -48,6 +48,9 @@
 <style>
   .ep { display: grid; grid-template-columns: 10rem 1fr; gap: 2rem; padding: 1.6rem; border-radius: calc(var(--radius) + 0.4rem); background: var(--surface); }
   .ep:focus-within { background: var(--surface-2); }
+  /* Buttons keep their shape on the lit row; only the row you are on has a lit Play button. */
+  .ep:focus-within .btn:not(.primary):not(:focus) { background: var(--surface-3); }
+  .ep:not(:focus-within) .btn.primary { background: var(--surface-2); color: var(--accent); }
   .played h3 { color: var(--muted); }
   .body { display: grid; gap: 0.8rem; align-content: start; min-width: 0; }
   .meta { color: var(--muted); }
