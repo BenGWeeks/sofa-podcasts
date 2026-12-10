@@ -40,12 +40,19 @@ function failed(doc: Document): boolean {
   return doc.getElementsByTagName('parsererror').length > 0;
 }
 
+const MAX_MISSING_PREFIXES = 40;
+
 /** Declare prefixes a feed uses without declaring (a common mistake), on its root element. */
 export function declareMissingPrefixes(source: string): string {
-  const used = new Set([...source.matchAll(/<\/?([A-Za-z][\w.-]*):[A-Za-z]/g)].map((m) => m[1]!).filter((p) => p !== 'xml' && p !== 'xmlns'));
-  const missing = [...used].filter((p) => !new RegExp(`xmlns:${p}\\s*=`).test(source));
-  if (!missing.length) return source;
-  const decls = missing.map((p) => ` xmlns:${p}="${(NS as Record<string, string[]>)[p]?.[0] ?? `urn:undeclared:${p}`}"`).join('');
+  const declared = new Set(['xml', 'xmlns']);
+  for (const m of source.matchAll(/\bxmlns:([\w.-]+)\s*=/g)) declared.add(m[1]!);
+  const missing = new Set<string>();
+  for (const m of source.matchAll(/<\/?([A-Za-z][\w.-]{0,30}):[A-Za-z]/g)) {
+    if (!declared.has(m[1]!)) missing.add(m[1]!);
+    if (missing.size >= MAX_MISSING_PREFIXES) break; // no real feed; the lenient parser can have it
+  }
+  if (!missing.size) return source;
+  const decls = [...missing].map((p) => ` xmlns:${p}="${(NS as Record<string, string[]>)[p]?.[0] ?? `urn:undeclared:${p}`}"`).join('');
   return source.replace(/<(rss|opml|feed|rdf:RDF)\b/, (m) => m + decls);
 }
 

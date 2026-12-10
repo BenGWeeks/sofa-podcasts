@@ -13,6 +13,11 @@ export const MAX_EPISODES = 300;
 export const MAX_FEED_CHARS = 5_000_000;
 const MAX_TITLE = 300;
 const MAX_GUID = 1000;
+/** Episodes looked at, at each end of a very large feed, to see which end has the newest. */
+const SAMPLE = 5;
+
+/** Where `pattern` (with the g flag) matches. Positions in the text itself: a lower-cased copy can be longer ("İ"). */
+const positions = (xml: string, pattern: RegExp): number[] => Array.from(xml.matchAll(pattern), (m) => m.index);
 
 /**
  * A feed cut down to MAX_FEED_CHARS, at whole episodes. Shows with thousands of episodes have
@@ -21,25 +26,20 @@ const MAX_GUID = 1000;
  */
 export function trimFeed(xml: string, max = MAX_FEED_CHARS): string {
   if (xml.length <= max) return xml;
-  const first = xml.search(/<item[\s>]/i);
-  const last = xml.toLowerCase().lastIndexOf('</item>');
-  if (first < 0 || first > max || last < first) throw new FeedError('That feed is too big');
-  const dateAt = (from: number) => Date.parse(/<pubDate[^>]*>\s*(?:<!\[CDATA\[)?([^<\]]+)/i.exec(xml.slice(from, from + 100_000))?.[1]?.trim() ?? '');
-  const head = xml.slice(0, first), room = max - head.length;
-  const items = xml.slice(first, last + '</item>'.length), tail = xml.slice(last + '</item>'.length);
-  const lastItem = xml.toLowerCase().lastIndexOf('<item', last);
-  let kept: string;
-  if (dateAt(lastItem) > dateAt(first)) {
-    const end = items.slice(-room);
-    const start = end.search(/<item[\s>]/i);
-    kept = start < 0 ? '' : end.slice(start);
-  } else {
-    const start = items.slice(0, room);
-    kept = start.slice(0, start.toLowerCase().lastIndexOf('</item>') + '</item>'.length);
-  }
-  if (!/<\/item>$/i.test(kept)) throw new FeedError('That feed is too big');
+  const starts = positions(xml, /<item[\s>]/gi);
+  const first = starts[0] ?? -1, close = positions(xml, /<\/item>/gi).at(-1) ?? -1, end = close + '</item>'.length;
+  if (first < 0 || first > max || close < first) throw new FeedError('That feed is too big');
+  const dateAt = (from: number) => Date.parse(/<pubDate[^>]*>\s*(?:<!\[CDATA\[)?([^<\]]+)/i.exec(xml.slice(from, from + 100_000))?.[1]?.trim() ?? '') || 0;
+  // The newest of a few at each end: one old trailer pinned to the top says nothing about the rest.
+  const newest = (some: number[]) => Math.max(...some.map(dateAt));
+  const room = max - first;
+  const newestLast = newest(starts.slice(-SAMPLE)) > newest(starts.slice(0, SAMPLE));
+  const from = newestLast ? starts.find((s) => end - s <= room) : first;
+  const to = newestLast || end - first <= room ? end : starts.findLast((s) => s > first && s - first <= room);
+  if (from === undefined || to === undefined) throw new FeedError('That feed is too big');
+  const tail = xml.slice(end);
   // What follows the last episode closes the feed; it can hold channel details, but not megabytes.
-  return head + kept + (tail.length < 100_000 ? tail : '</channel></rss>');
+  return xml.slice(0, first) + xml.slice(from, to) + (tail.length < 100_000 ? tail : '</channel></rss>');
 }
 
 /** "1:02:03", "62:03", "3723" or "3723.5" → seconds. */
