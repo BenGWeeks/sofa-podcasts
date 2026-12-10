@@ -108,7 +108,7 @@ export function lightningShows(json: unknown, nowSeconds: number, size = CHART_S
   const live = feeds.filter((f) => {
     const r = (f ?? {}) as Record<string, unknown>;
     // A date more than ten minutes ahead is a mistake in the feed: it doesn't count (an episode's falls back to the update time).
-    const time = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= nowSeconds + FUTURE_SLACK_S ? v : 0);
+    const time = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < nowSeconds + FUTURE_SLACK_S ? v : 0);
     const updated = time(r.newestItemPubdate) || time(r.newestItemPublishTime) || time(r.lastUpdateTime);
     const lang = str(r.language).toLowerCase();
     return hasValueBlock(r.value) && r.dead !== 1 && nowSeconds - updated < LIGHTNING_RECENT_S && (!lang || lang.startsWith('en'));
@@ -328,7 +328,8 @@ export class Discovery {
       const done = () => { for (const id of fresh) if (this.#looking.get(id) === job) this.#looking.delete(id); };
       job.then(done, done);
     }
-    const maps = await Promise.all([...(job ? [job] : []), ...shared.map((p) => p.catch(() => new Map<string, string>()))]);
+    // A lookup that failed (or timed out) is passed on, shared or not: "Apple couldn't be reached", never "no feed".
+    const maps = await Promise.all([...(job ? [job] : []), ...shared]);
     const merged = new Map<string, string>();
     for (const map of maps) for (const [id, url] of map) if (url && !merged.has(id)) merged.set(id, url);
     return merged;
@@ -356,9 +357,12 @@ export class Discovery {
     const [known] = this.#withKnownFeeds([{ feedUrl: '', itunesId: id, title: '', author: '', image: '', source: 'itunes' }]);
     if (known?.feedUrl) return known.feedUrl;
     // The chart's lookup for it is under way: its answer, not a second lookup.
-    const found = (await this.#lookup([id])).get(id);
+    const saved = () => this.#withKnownFeeds([{ feedUrl: '', itunesId: id, title: '', author: '', image: '', source: 'itunes' }])[0]?.feedUrl || '';
+    let found: string | undefined;
+    // A lookup that failed: one another chart's lookup saved meanwhile, else the failure (never "no feed").
+    try { found = (await this.#lookup([id])).get(id); } catch (e) { if (saved()) return saved(); throw e; }
     // None found: one another chart's lookup saved meanwhile, if any.
-    return found || this.#withKnownFeeds([{ feedUrl: '', itunesId: id, title: '', author: '', image: '', source: 'itunes' }])[0]?.feedUrl || '';
+    return found || saved();
   }
 
   // --- the Lightning shows ---

@@ -21,9 +21,10 @@ export class Sources {
   #shown = $state<SourceSwitches>({ apple: true, lightning: true });
   /** As the server last said. */
   #server: SourceSwitches = { apple: true, lightning: true };
-  /** Each switch's latest change from this page, and how many are still on their way. */
-  #latest: Record<Switch, number> = { apple: 0, lightning: 0 };
+  /** Each switch's changes from this page not yet answered. */
   #pending: Record<Switch, number> = { apple: 0, lightning: 0 };
+  /** Changes go to the server one at a time, in order: the next waits for the last one's answer. */
+  #queue: Promise<void> = Promise.resolve();
   #hasKey: () => boolean;
   #save: (change: Partial<SourceSwitches>) => Promise<SourceSwitches>;
   /** The server has said what they are: until then no source is asked for anything. */
@@ -67,25 +68,26 @@ export class Sources {
   get search(): DiscoverySource | null { return this.lightning ? 'podcastindex' : this.apple ? 'itunes' : null; }
 
   /**
-   * Switch one: shown at once, sent alone (never the other switch), then shown as the server
-   * keeps it. An answer to an older change of the same switch is ignored; if the latest can't be
-   * saved, the switch goes back to what the server has and it says so.
+   * Switch one: shown at once, then sent alone (never the other switch), after any change still
+   * on its way (one at a time, so the server keeps them in the order pressed). Each answer is
+   * shown as the server keeps it, a refusal (500) too: its answer carries what it still keeps.
    */
-  async set(name: Switch, on: boolean): Promise<void> {
-    const mine = ++this.#latest[name];
+  set(name: Switch, on: boolean): Promise<void> {
     this.#pending[name]++;
     this.#shown = { ...this.#shown, [name]: on };
-    try {
-      const kept = await this.#save({ [name]: on });
-      this.#pending[name]--;
-      if (mine !== this.#latest[name]) return; // a newer change of this switch is on its way
-      this.fromServer(kept);
-      this.failed = false;
-    } catch {
-      this.#pending[name]--;
-      if (mine !== this.#latest[name]) return;
-      this.#shown = { ...this.#shown, [name]: this.#server[name] };
-      this.failed = true;
-    }
+    const job = this.#queue.then(async () => {
+      try {
+        const kept = await this.#save({ [name]: on });
+        this.#pending[name]--;
+        this.fromServer(kept);
+        this.failed = false;
+      } catch (e) {
+        this.#pending[name]--;
+        this.fromServer((e as { switches?: SourceSwitches }).switches ?? this.#server);
+        this.failed = true;
+      }
+    });
+    this.#queue = job;
+    return job;
   }
 }

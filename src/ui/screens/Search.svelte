@@ -43,6 +43,8 @@
       // Podcast Index while the Lightning switch is on (with a key), else Apple while it is on.
       // Not before the server has said which sources are on.
       if (!app.sources.known) await app.sources.ready;
+      if (!app.sources.known) await app.checkDictation(); // the server didn't answer at start: ask it again
+      if (!app.sources.known) throw new Error('The app’s server is not answering');
       const source = app.sources.search;
       if (!source) { phase = 'off'; return; }
       const found = await api.search(term, source);

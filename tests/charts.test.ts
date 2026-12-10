@@ -162,6 +162,27 @@ describe('charts', () => {
     expect(lookups).toHaveLength(1);
   });
 
+  it('a shared lookup that fails (or times out) is passed on as a failure, never as “no feed”: opening again finds it', async () => {
+    let fail: (e: Error) => void = () => undefined;
+    let lookups = 0;
+    const get = vi.fn((url: string) => {
+      if (url.includes('/rss/toppodcasts')) return Promise.resolve({ feed: { entry: [entry('1', 'One')] } });
+      if (url.includes('/lookup')) {
+        lookups++;
+        return lookups === 1 ? new Promise((_ok, no) => { fail = no; }) : Promise.resolve({ results: [{ collectionId: 1, feedUrl: 'https://example.com/1', collectionName: 'One' }] });
+      }
+      return Promise.reject(new Error('no'));
+    });
+    const d = new Discovery({ country: 'gb' }, get);
+    await d.chart();
+    await settle();
+    const opened = d.feedFor('1').then((v) => ({ v }), (e: Error) => ({ e }));
+    await settle();
+    fail(new Error('timed out'));
+    expect(await opened).toEqual({ e: expect.objectContaining({ message: 'timed out' }) });
+    expect(await d.feedFor('1')).toBe('https://example.com/1');
+  });
+
   it('two charts with the same show share one lookup for it; a feed address found is never replaced by an empty answer', async () => {
     const answers: ((v: unknown) => void)[] = [];
     const lookups: string[] = [];
@@ -369,8 +390,10 @@ describe('the Lightning shows (Podcast Index value feeds)', () => {
       feed(4, { lastUpdateTime: old, newestItemPubdate: NOW + 300 }), // clocks a little apart: in
       feed(5, { lastUpdateTime: old, newestItemPubdate: NOW + 3600 }), // an hour ahead: out
       feed(6, { lastUpdateTime: old, newestItemPubdate: NOW + day }), // a day ahead: out
+      feed(7, { lastUpdateTime: old, newestItemPubdate: NOW + 600 }), // exactly ten minutes ahead: out
+      feed(8, { lastUpdateTime: old, newestItemPubdate: NOW + 599 }), // just under: in
     ] }, NOW);
-    expect(shows.map((s) => s.title)).toEqual(['Value 2', 'Value 4']);
+    expect(shows.map((s) => s.title)).toEqual(['Value 2', 'Value 4', 'Value 8']);
   });
 
   it('recent means the newest episode when Podcast Index gives its date, else the feed’s last update', () => {

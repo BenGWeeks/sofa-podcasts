@@ -57,23 +57,52 @@ describe('the switches', () => {
     expect([s.apple, s.lightning]).toEqual([false, false]);
   });
 
-  it('two quick changes of one switch, answered in reverse: the latest is shown, the older answer ignored', async () => {
+  it('quick changes go one at a time, in the order pressed: the next waits for the last one’s answer', async () => {
     const answers: ((v: { apple: boolean; lightning: boolean }) => void)[] = [];
-    const s = new Sources(storage(), () => true, () => new Promise((ok) => { answers.push(ok); }));
+    const save = vi.fn(() => new Promise<{ apple: boolean; lightning: boolean }>((ok) => { answers.push(ok); }));
+    const s = new Sources(storage(), () => true, save);
     s.fromServer(both);
-    const first = s.set('apple', false), second = s.set('apple', true);
+    const first = s.set('apple', false), second = s.set('apple', true), third = s.set('lightning', false);
+    await settle();
+    expect(save).toHaveBeenCalledTimes(1); // only one on its way
+    expect([s.apple, s.lightning]).toEqual([true, false]); // shown as pressed meanwhile
+    answers[0]!({ apple: false, lightning: true });
+    await first;
+    await settle();
+    expect(save.mock.calls).toEqual([[{ apple: false }], [{ apple: true }]]);
     answers[1]!({ apple: true, lightning: true });
     await second;
-    answers[0]!({ apple: false, lightning: true }); // the older answer, late
-    await first;
-    expect(s.apple).toBe(true);
+    await settle();
+    answers[2]!({ apple: true, lightning: false });
+    await third;
+    expect(save.mock.calls).toEqual([[{ apple: false }], [{ apple: true }], [{ lightning: false }]]);
+    expect([s.apple, s.lightning, s.failed]).toEqual([true, false, false]);
   });
 
-  it('a change that can’t be saved goes back to what the server has, and says so', async () => {
-    const s = new Sources(storage(), () => true, async () => { throw new Error('500'); });
+  it('changes of different switches: each answer is shown as the server keeps both', async () => {
+    let server = { ...both };
+    const s = new Sources(storage(), () => true, async (change) => (server = { ...server, ...change }));
     s.fromServer(both);
-    await s.set('apple', false);
-    expect([s.apple, s.failed]).toEqual([true, true]);
+    const a = s.set('lightning', false), b = s.set('apple', false), c = s.set('lightning', true);
+    await Promise.all([a, b, c]);
+    expect(server).toEqual({ apple: false, lightning: true });
+    expect([s.apple, s.lightning]).toEqual([false, true]);
+  });
+
+  it('a change that can’t be saved shows what the server says it still keeps (from its refusal), and says so', async () => {
+    let server = { apple: false, lightning: true };
+    const s = new Sources(storage(), () => true, async (change) => {
+      if (change.apple === false) {
+        server = { ...server, lightning: false }; // meanwhile another tab switched Lightning off
+        throw Object.assign(new Error('Couldn’t save that setting'), { switches: { ...server } });
+      }
+      return (server = { ...server, ...change });
+    });
+    s.fromServer(server);
+    const on = s.set('apple', true), off = s.set('apple', false); // On saved, then Off refused
+    await Promise.all([on, off]);
+    expect(server).toEqual({ apple: true, lightning: false });
+    expect([s.apple, s.lightning, s.failed]).toEqual([true, false, true]); // as the server has it, not the page's last copy
   });
 
   it('a test version’s copy in the browser is removed, never read', () => {
@@ -83,6 +112,21 @@ describe('the switches', () => {
     expect(st.getItem(SOURCES_KEY)).toBeNull();
     s.fromServer(both);
     expect(s.apple).toBe(true);
+  });
+});
+
+describe('saving a switch', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  it('a refusal (500) is passed on with the switches the server says it still keeps', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'Couldn’t save that setting', apple: true, lightning: false }), { status: 500 })));
+    const e = await api.saveSource({ apple: false }).catch((err: unknown) => err) as { message: string; switches?: unknown };
+    expect(e.message).toBe('Couldn’t save that setting');
+    expect(e.switches).toEqual({ apple: true, lightning: false });
+  });
+  it('an answer without both switches is not taken as the server’s state', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 })));
+    const e = await api.saveSource({ apple: false }).catch((err: unknown) => err) as { switches?: unknown };
+    expect(e.switches).toBeUndefined();
   });
 });
 
@@ -270,6 +314,34 @@ describe('the screens', () => {
     await settle();
     expect(document.querySelectorAll('[data-value]')).toHaveLength(2);
     expect(text()).toContain('From Podcast Index');
+  });
+
+  it('the server didn’t answer at start: Search asks for its config again, and uses the switches it gives', async () => {
+    const search = vi.spyOn(api, 'search').mockResolvedValue(APPLE);
+    app.config = config(true);
+    app.sources.known = false; // start-up's config failed (serverDown): nothing known
+    const fetched = vi.spyOn(api, 'config').mockResolvedValue({ ...config(true), sources: { apple: true, lightning: false } });
+    (app.router.current as { kept?: unknown }).kept = undefined;
+    component = mount(Search, { target: document.body, props: { query: 'bitcoin' } });
+    await settle();
+    expect(fetched).toHaveBeenCalled();
+    expect(search).toHaveBeenCalledWith('bitcoin', 'itunes'); // Lightning off, as the server said
+    expect(byKey('search-off')).toBeNull();
+    expect([app.sources.known, app.sources.lightning]).toEqual([true, false]);
+  });
+
+  it('the server still not answering: no source is asked, and Search says the server isn’t answering (not “off”)', async () => {
+    const search = vi.spyOn(api, 'search').mockResolvedValue(APPLE);
+    app.config = config(true);
+    app.sources.known = false;
+    vi.spyOn(api, 'config').mockRejectedValue(new Error('down'));
+    (app.router.current as { kept?: unknown }).kept = undefined;
+    component = mount(Search, { target: document.body, props: { query: 'bitcoin' } });
+    await settle();
+    expect(search).not.toHaveBeenCalled();
+    expect(byKey('search-off')).toBeNull();
+    expect(text()).toContain('The app’s server is not answering');
+    app.sources.known = true;
   });
 
   it('Search with both sources off: says so and asks no one; a pasted feed address still opens', async () => {

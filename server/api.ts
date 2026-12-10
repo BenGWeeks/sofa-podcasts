@@ -135,7 +135,13 @@ export function createApi(deps: ApiDeps) {
         case '/api/feed-url': {
           // A chart entry whose feed address wasn't known when the chart was sent.
           if (off(res, 'itunes')) return true;
-          const feedUrl = await discovery.feedFor(url.searchParams.get('id') ?? '');
+          let feedUrl: string;
+          try { feedUrl = await discovery.feedFor(url.searchParams.get('id') ?? ''); } catch (e) {
+            if (e instanceof SourceOff || (e as { cause?: unknown })?.cause instanceof SourceOff) throw e;
+            log.warn('feed lookup failed:', e);
+            send(res, 502, { error: 'Couldn’t reach Apple just now. Try again.' });
+            return true;
+          }
           if (feedUrl) send(res, 200, { feedUrl }); else send(res, 404, { error: 'That show has no public feed' });
           return true;
         }

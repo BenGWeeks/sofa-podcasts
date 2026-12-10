@@ -117,7 +117,17 @@ class App {
 
   /** Is voice search there now? (Sofa may have started after this page asked.) */
   async checkDictation(): Promise<void> {
-    try { this.config.dictation = (await api.config()).dictation; } catch { /* keep what we knew */ }
+    try {
+      const config = await api.config();
+      this.config.dictation = config.dictation;
+      // The server didn't answer at start: its switches now (until then no source is asked for anything).
+      if (!this.sources.known) {
+        this.config.discovery = config.discovery;
+        this.config.sources = config.sources;
+        this.sources.fromServer(config.sources);
+        this.serverOk = true;
+      }
+    } catch { /* keep what we knew */ }
   }
 
   /**

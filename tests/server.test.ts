@@ -217,8 +217,7 @@ describe('the switches: kept by the server, asked at every send', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sofa-src-'));
     const api = fresh(dir);
     await ask(api, '/api/sources', 'PATCH', { apple: false });
-    // The folder can't be written now (here: the file's place taken by a folder).
-    rmSync(join(dir, 'sources.json'));
+    // The folder can't be written now (here: the new copy's place taken by a folder). The saved file stays.
     mkdirSync(join(dir, 'sources.json.tmp'));
     const out = await ask(api, '/api/sources', 'PATCH', { apple: true });
     expect(out.status).toBe(500);
@@ -227,7 +226,20 @@ describe('the switches: kept by the server, asked at every send', () => {
     vi.stubGlobal('fetch', fetch);
     try {
       expect((await ask(api, '/api/search?q=x&source=itunes')).status).toBe(403);
+      // Opened again (a restart): the saved switch is still off.
+      const reopened = fresh(dir);
+      expect(JSON.parse((await ask(reopened, '/api/sources')).body)).toEqual({ apple: false, lightning: true });
+      expect((await ask(reopened, '/api/search?q=x&source=itunes')).status).toBe(403);
       expect(fetch).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('opening a card whose Apple lookup fails is a 502 “Couldn’t reach Apple just now”, never a 404 “no public feed”', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('timed out'); }));
+    try {
+      const out = await ask(fresh(), '/api/feed-url?id=123');
+      expect(out.status).toBe(502);
+      expect(JSON.parse(out.body).error).toBe('Couldn’t reach Apple just now. Try again.');
     } finally { vi.unstubAllGlobals(); }
   });
 
