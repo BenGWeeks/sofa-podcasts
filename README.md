@@ -94,19 +94,27 @@ there is no budget for this: every payment is approved on the phone.
   The screen says who and where, next to the amount: "Boost to Alice (alice@example.com)". A
   show whose recipients are all keysend nodes can't be paid this way: the screen says "This
   show needs a connected wallet" and offers Add wallet.
+- The Lightning address's metadata must name that address and no other: every
+  `text/identifier` (LUD-16) or `text/email` entry in it must be the address shown, exactly
+  (case aside), and there must be at least one. Metadata that names someone else, or no one, is
+  refused before an invoice is asked for.
 - The invoice is checked in full before it is shown (`server/payments/bolt11.ts`): the BOLT 11
   checksum and the node's signature; its amount must be exactly the one asked for; its
-  description hash must be the SHA-256 of the exact metadata the Lightning address sent, so it
-  is the invoice for this address and this request; it must say when it expires and not have
-  expired. Anything that can't be decoded is refused. The amount must be one the recipient
-  takes (its `minSendable`/`maxSendable`) and the callback must be https. A message goes only
+  description hash must be the SHA-256 of that exact metadata, so it is the invoice for this
+  address and this request; and it must not have expired (an invoice without an expiry field
+  lasts an hour, BOLT 11's default). Anything that can't be decoded is refused. The amount must
+  be one the recipient takes (its `minSendable`/`maxSendable`). Every request is https, each
+  redirect included: an http hop is refused before it is made. The address's own server is
+  still trusted to issue the invoice. A message goes only
   in the invoice's comment (LUD-12), cut to the length the recipient allows. The amount and
   message can't be changed while the code is being made.
 - The TV says "Paid" only with proof: the recipient's verify address (LUD-21, https only)
   returns a preimage that hashes to this invoice's payment hash. Otherwise it says "Paid on
   your phone? Thanks!".
-- The code is shown for ten minutes at most, never past the invoice's expiry (timed on the
-  PC's monotonic clock, so a clock change doesn't stretch it), and hidden at once on Back and
+- The code is shown for ten minutes at most, never past the invoice's expiry. It is timed on the
+  PC's monotonic clock from when the code was asked for (so time on the way only shortens it,
+  and a clock change doesn't stretch it), and never past the invoice's own expiry time; a code
+  with a second or less left is not shown. It is hidden at once on Back and
   on Home. When the time is up it says "Code hidden" (the invoice may still be payable for a
   while) or, once the invoice has expired, that it expired.
 
@@ -281,17 +289,26 @@ uv run --with fonttools --with brotli --with uharfbuzz python assets/brand/build
 
 ## Payments are locked off
 
-`PAYMENTS` in `shared/features.ts` is `false`, and it is a constant in the source on purpose:
-nothing in `.env`, in the browser's saved settings or in a link can turn it on. While it is off,
-the server has no payment endpoints and never reads `wallet.json` or the keyring, the payment
-service refuses every call, and the screens show no wallet or boost controls. Payment
-settings an earlier version kept in the browser are deleted when the app starts.
-`tests/payments-lock.test.ts` starts the whole app with old "payments on" settings to prove it.
+Two constants in `shared/features.ts`, both `false`, so QR boosts can be unlocked first and the
+wallet later. They are constants in the source on purpose: nothing in `.env`, in the browser's
+saved settings or in a link can turn them on.
 
-It stays off until Ben has approved a first real payment. For trying the screens there is a test
-build, `npm run build:unlocked` (into `dist-unlocked/`, with `shared/features.unlocked.ts`);
-`npm start` never serves it, and its server must be made with `createApi({ payments: true })`
-and fakes, as the tests do.
+- `QR_BOOSTS` off: no boost screen and no `/api/qr` routes; no Lightning address is asked for
+  anything.
+- `WALLET` off: no `/api/wallet` or `/api/boost` routes, no phone pairing page, `wallet.json`
+  and the keyring are never read, the payment service refuses every call, and no NWC client is
+  ever made. Settings shows no wallet section, and the boost screen offers no wallet.
+
+With both off the screens show no payment controls at all. Payment settings an earlier version
+kept in the browser are deleted when the app starts. `tests/payments-lock.test.ts` starts the
+whole app with old "payments on" settings to prove it, and checks the server with QR boosts
+alone (QR routes only, no wallet file, pairing or wallet route); `tests/payments-qr-only.test.ts`
+checks the page in that state.
+
+They stay off until Ben has approved a first real payment. For trying the screens there is a
+test build, `npm run build:unlocked` (into `dist-unlocked/`, with `shared/features.unlocked.ts`,
+both on); `npm start` never serves it, and its server must be made with
+`createApi({ features: { qrBoosts: true, wallet: true } })` and fakes, as the tests do.
 
 ## Payment safety
 
@@ -436,7 +453,7 @@ accepted, apart from those POSTs and DELETEs, which must also name the page's or
 ```
 server/            local server: static files, discovery, guarded fetch, .env, redacting log
 server/payments/   value for value: the wallet (encrypted), phone pairing, budget, NWC, LNURL, QR
-shared/            types shared by server and page, and features.ts (the payments lock)
+shared/            types shared by server and page, and features.ts (the payment locks)
 src/lib/feed/      RSS + Podcasting 2.0 parsing, OPML, chapters, transcripts
 src/lib/library/   subscriptions, progress, new episodes, Up next (pure rules + store)
 src/lib/payments/  deletes payment settings an earlier version kept in the browser

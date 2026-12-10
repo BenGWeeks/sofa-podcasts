@@ -85,6 +85,8 @@ export interface SafeFetchOptions {
   resolve?: Resolver;
   request?: PinnedRequest;
   accept?: string;
+  /** Every request https, redirects included (payment-related fetches): an http hop is refused before it is made. */
+  httpsOnly?: boolean;
 }
 
 export interface FetchedText {
@@ -113,6 +115,8 @@ export async function safeFetchText(raw: string, options: SafeFetchOptions = {})
   let current = raw;
   for (let hop = 0; hop <= 5; hop++) {
     const target = await orAborted(checkUrl(current, options.resolve), signal);
+    // Checked before each request is made, the first and every redirect.
+    if (options.httpsOnly && target.url.protocol !== 'https:') throw new FetchRefused('Only https addresses');
     const res = await orAborted(request(target, { headers: { 'user-agent': USER_AGENT, accept: options.accept ?? '*/*' }, signal }), signal);
     try {
       if (res.status >= 300 && res.status < 400) {

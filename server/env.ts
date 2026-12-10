@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { sofaSocketPath } from './dictate.ts';
-import { PAYMENTS } from '../shared/features.ts';
+import { WALLET } from '../shared/features.ts';
 import { registerSecret } from './log.ts';
 
 /** Parse a .env file: KEY=value lines, # comments, optional quotes. No interpolation. */
@@ -44,7 +44,7 @@ function relays(value: string | undefined): string[] {
   return [...new Set(list.filter((r) => { try { return new URL(r).protocol === 'wss:'; } catch { return false; } }))].slice(0, 6);
 }
 
-export function loadEnv(projectDir: string, base: Record<string, string | undefined> = process.env, payments = PAYMENTS): Env {
+export function loadEnv(projectDir: string, base: Record<string, string | undefined> = process.env, wallet = WALLET): Env {
   let file: Record<string, string> = {};
   try { file = parseDotEnv(readFileSync(join(projectDir, '.env'), 'utf8')); } catch { /* no .env: fine */ }
   // Real environment variables win over the file.
@@ -58,7 +58,7 @@ export function loadEnv(projectDir: string, base: Record<string, string | undefi
     podcastIndexSecret: get('PODCASTINDEX_API_SECRET'),
     country: /^[a-z]{2}$/i.test(get('PODCAST_COUNTRY') ?? '') ? get('PODCAST_COUNTRY')!.toLowerCase() : 'gb',
     dailyBudgetSats: Math.max(0, Math.min(1_000_000, Math.floor(Number(get('DAILY_BUDGET_SATS') ?? 1000) || 0))),
-    walletPairingPort: payments && /^\d{4,5}$/.test(get('WALLET_PAIRING_PORT') ?? '') && Number(get('WALLET_PAIRING_PORT')) < 65536 ? Number(get('WALLET_PAIRING_PORT')) : undefined,
+    walletPairingPort: wallet && /^\d{4,5}$/.test(get('WALLET_PAIRING_PORT') ?? '') && Number(get('WALLET_PAIRING_PORT')) < 65536 ? Number(get('WALLET_PAIRING_PORT')) : undefined,
     nostrRelays: relays(get('NOSTR_RELAYS')),
     dataDir: get('SOFA_PODCASTS_DATA') ?? join(base.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'sofa-podcasts'),
     sofaSocket: sofaSocketPath(base),

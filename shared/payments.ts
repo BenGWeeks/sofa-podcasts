@@ -48,7 +48,9 @@ export interface QrInvoice {
   /** That recipient's Lightning address. */
   address: string;
   sats: number;
-  /** From now (relative, so the TV's clock doesn't matter): when the invoice expires. */
+  /** When the invoice expires: the server's wall clock, in ms (the server runs on the TV). */
+  expiresAt: number;
+  /** From when the server answered: when the invoice expires. */
   expiresInMs: number;
   /** From now: how long the code is shown (at most ten minutes, never past the invoice). */
   showForMs: number;

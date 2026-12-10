@@ -24,7 +24,7 @@ import { WalletFile } from '../server/payments/wallet-file.ts';
 import type { FetchedText } from '../server/safe-fetch.ts';
 import type { ValueBlock } from '../src/lib/value.ts';
 import { sha256, signedInvoice } from './invoice-fixtures.ts';
-import { METADATA } from './lnurl-fixtures.ts';
+import { METADATA, metadataFor } from './lnurl-fixtures.ts';
 
 // Obviously fake keys, made for these tests: never a real wallet.
 const SECRET = '33'.repeat(32);
@@ -78,13 +78,15 @@ async function startApi(opts: { keyring?: ReturnType<typeof memoryKeyring>; wall
   const wallet = opts.wallet ?? new MockWallet();
   const opened: NwcConnection[] = [];
   let hosts: string[] = [];
-  const fetchText = async (url: string): Promise<FetchedText> => {
+  const fetchText = async (url: string, options?: { httpsOnly?: boolean }): Promise<FetchedText> => {
     opts.fetched?.push(url);
+    // Every payment fetch must ask for https on each hop (safe-fetch.ts refuses an http redirect).
+    if (!options?.httpsOnly) throw new Error(`fetched without httpsOnly: ${url}`);
     if (!(url in (opts.lnurl ?? {}))) throw new Error(`no fake for ${url}`);
     return { status: 200, contentType: 'application/json', body: JSON.stringify(opts.lnurl![url]), finalUrl: url };
   };
   const api = createApi({
-    env, version: 't', allowedHosts: () => hosts, payments: true, fetchText,
+    env, version: 't', allowedHosts: () => hosts, features: { qrBoosts: true, wallet: true }, fetchText,
     paymentFakes: { keyring, newWallet: (conn) => { opened.push(conn); return wallet; }, lanAddress: () => '127.0.0.1', pairingPort: 0 },
   });
   const server = createServer((req, res) => { void api(req, res).then((handled) => { if (!handled) { res.statusCode = 404; res.end(); } }); });
@@ -392,9 +394,10 @@ describe('boost by QR code (paid on the phone)', () => {
     { name: 'Bob', type: 'lnaddress', address: 'bob@pay.example.com', split: 10, fee: false },
     { name: 'App', type: 'lnaddress', address: 'app@pay.example.com', split: 50, fee: true },
   ]);
-  const params = (extra: Record<string, unknown> = {}) => ({ tag: 'payRequest', callback: 'https://pay.example.com/cb/alice', minSendable: 10_000, maxSendable: 100_000_000, metadata: METADATA, ...extra });
-  /** A signed invoice for this metadata: `amount` in BOLT 11's units ('1u' is 100 sats). */
-  const made = (amount: string, timestamp = at, expiry = 600) => signedInvoice({ amount, timestamp, expiry, descriptionHash: sha256(METADATA) });
+  const ALICE = metadataFor('alice@pay.example.com');
+  const params = (extra: Record<string, unknown> = {}) => ({ tag: 'payRequest', callback: 'https://pay.example.com/cb/alice', minSendable: 10_000, maxSendable: 100_000_000, metadata: ALICE, ...extra });
+  /** A signed invoice for Alice's metadata: `amount` in BOLT 11's units ('1u' is 100 sats). */
+  const made = (amount: string, timestamp = at, expiry = 600) => signedInvoice({ amount, timestamp, expiry, descriptionHash: sha256(ALICE) });
   const inv = (amount: string, timestamp = at, expiry = 600) => made(amount, timestamp, expiry).invoice;
   function lnurl(answers: unknown[]) {
     const asked: string[] = [];
@@ -442,6 +445,14 @@ describe('boost by QR code (paid on the phone)', () => {
     await expect(lnurl([params({ metadata: undefined }), { pr: inv('1u') }]).qr.invoice({ sats: 100, value: shared })).rejects.toThrow(/not a pay request/);
   });
 
+  it('refuses a signed, correctly hashed invoice whose metadata names someone other than the address shown', async () => {
+    // The TV would say "Alice (alice@pay.example.com)"; the metadata the invoice is bound to says host@example.com.
+    const other = signedInvoice({ amount: '1u', timestamp: at, expiry: 600, descriptionHash: sha256(METADATA) }).invoice;
+    const { qr, asked } = lnurl([params({ metadata: METADATA }), { pr: other }]);
+    await expect(qr.invoice({ sats: 100, value: shared })).rejects.toThrow(/for someone else/);
+    expect(asked).toHaveLength(1); // no invoice even asked for
+  });
+
   it('puts a message only in the invoice comment, cut to what the recipient allows', async () => {
     const a = lnurl([params({ commentAllowed: 5 }), { pr: inv('1u') }]);
     await a.qr.invoice({ sats: 100, value: shared, message: 'Great show!' });
@@ -451,13 +462,13 @@ describe('boost by QR code (paid on the phone)', () => {
     expect(b.asked[1]).not.toContain('comment');
   });
 
-  it('the code is shown for at most ten minutes, never past its invoice; one with no expiry, or expired, is refused', async () => {
+  it('the code is shown for at most ten minutes, never past its invoice; no expiry field is an hour; expired is refused', async () => {
     const long = lnurl([params(), { pr: inv('1u', at, 86_400) }]);
-    expect(await long.qr.invoice({ sats: 100, value: shared })).toMatchObject({ expiresInMs: 86_400_000, showForMs: MAX_QR_MS });
+    expect(await long.qr.invoice({ sats: 100, value: shared })).toMatchObject({ expiresAt: now + 86_400_000, expiresInMs: 86_400_000, showForMs: MAX_QR_MS });
     const short = lnurl([params(), { pr: inv('1u', at - 60, 180) }]);
     expect(await short.qr.invoice({ sats: 100, value: shared })).toMatchObject({ expiresInMs: 120_000, showForMs: 120_000 });
-    const noField = lnurl([params(), { pr: signedInvoice({ amount: '1u', timestamp: at, descriptionHash: sha256(METADATA) }).invoice }]);
-    await expect(noField.qr.invoice({ sats: 100, value: shared })).rejects.toThrow(/when it expires/);
+    const noField = lnurl([params(), { pr: signedInvoice({ amount: '1u', timestamp: at - 3500, descriptionHash: sha256(ALICE) }).invoice }]);
+    expect(await noField.qr.invoice({ sats: 100, value: shared })).toMatchObject({ expiresInMs: 100_000, showForMs: 100_000 });
     const old = lnurl([params(), { pr: inv('1u', at - 700, 600) }]);
     await expect(old.qr.invoice({ sats: 100, value: shared })).rejects.toThrow(/expired/);
   });

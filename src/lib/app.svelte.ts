@@ -3,7 +3,7 @@
  * Components import `app` and read its reactive state.
  */
 import type { ServerConfig } from '../../shared/api.ts';
-import { AUTO_STATUS, PAYMENTS } from '../../shared/features.ts';
+import { AUTO_STATUS, WALLET } from '../../shared/features.ts';
 import { api, payApi } from './api.ts';
 import { idbKV } from './kv.ts';
 import { Library } from './library/library.svelte.ts';
@@ -122,7 +122,7 @@ class App {
 
   /** Locked off in the build: the server is never asked. */
   async refreshWallet(): Promise<void> {
-    if (!PAYMENTS) return;
+    if (!WALLET) return;
     try { this.wallet = await payApi.wallet(); } catch { /* keep what we had */ }
   }
 
@@ -145,12 +145,12 @@ class App {
   }
 
   async prepareBoost(req: BoostRequest): Promise<PreparedPayment> {
-    if (!PAYMENTS) throw new Error('This version of Sofa Podcasts cannot make payments');
+    if (!WALLET) throw new Error('This version of Sofa Podcasts cannot pay from a wallet');
     return payApi.prepareBoost(req);
   }
 
   async confirmBoost(confirmId: string): Promise<PaymentResult> {
-    if (!PAYMENTS) throw new Error('This version of Sofa Podcasts cannot make payments');
+    if (!WALLET) throw new Error('This version of Sofa Podcasts cannot pay from a wallet');
     try { return await payApi.confirmBoost(confirmId); } finally { void this.refreshWallet(); }
   }
 

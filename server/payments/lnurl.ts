@@ -1,10 +1,12 @@
 /**
  * Lightning address (LUD-16) → LNURL-pay (LUD-06) → invoice. Every address must be https, the
- * amount must be one the recipient takes, the comment (LUD-12) is cut to what it allows, and the
- * invoice is decoded in full: its amount must be exactly what was asked, its description hash
- * must be the SHA-256 of the exact metadata the address sent (so it is the invoice for this
- * request, not another one), and it must say when it expires and not have expired. A verify
- * address (LUD-21) is kept if it is https.
+ * amount must be one the recipient takes, the comment (LUD-12) is cut to what it allows.
+ * The metadata must name this Lightning address and no other (`text/identifier`, LUD-16, or
+ * `text/email`, compared exactly, case aside): it is what the invoice is bound to. The invoice is
+ * decoded in full: its amount must be exactly what was asked, its description hash must be the
+ * SHA-256 of that exact metadata (so it is the invoice for this address and request), and it must
+ * not have expired (no expiry field means BOLT 11's default, an hour). A verify address (LUD-21)
+ * is kept if it is https. The address's server is still trusted to issue the invoice.
  */
 import { createHash } from 'node:crypto';
 import { decodeInvoice, InvoiceError, type DecodedInvoice } from './bolt11.ts';
@@ -16,6 +18,23 @@ export class LnurlError extends Error {}
 
 /** An invoice is not used with less than this left. */
 export const MIN_INVOICE_LIFE_MS = 30_000;
+/** BOLT 11: an invoice with no `x` field expires an hour after its timestamp. */
+export const DEFAULT_EXPIRY_SECONDS = 3600;
+
+/**
+ * Who the metadata says it pays: every `text/identifier` and `text/email` entry. Throws unless
+ * there is at least one and every one is `address` (case aside), so the invoice can't be one for
+ * another address on the same server.
+ */
+export function checkMetadataIdentity(metadata: string, address: string): void {
+  let entries: unknown;
+  try { entries = JSON.parse(metadata); } catch { throw new LnurlError('The Lightning address sent metadata that could not be read'); }
+  if (!Array.isArray(entries) || !entries.every((e) => Array.isArray(e) && typeof e[0] === 'string')) throw new LnurlError('The Lightning address sent metadata that could not be read');
+  const named = (entries as unknown[][]).filter((e) => e[0] === 'text/identifier' || e[0] === 'text/email');
+  if (!named.length) throw new LnurlError('The Lightning address does not say who it is for');
+  const want = address.toLowerCase();
+  if (!named.every((e) => typeof e[1] === 'string' && e[1].toLowerCase() === want)) throw new LnurlError('The Lightning address says it is for someone else');
+}
 
 export interface LnurlInvoice {
   invoice: string;
@@ -45,6 +64,7 @@ export async function requestInvoice(address: string, amountMsats: number, comme
   if (!(amountMsats >= min && amountMsats <= max)) {
     throw new LnurlError(`This recipient takes ${Math.ceil(min / 1000).toLocaleString('en')} to ${Math.floor(max / 1000).toLocaleString('en')} sats`);
   }
+  checkMetadataIdentity(params.metadata, address);
   callback.searchParams.set('amount', String(amountMsats));
   const allowed = Math.max(0, Math.floor(Number(params.commentAllowed) || 0));
   if (comment && allowed > 0) callback.searchParams.set('comment', comment.slice(0, allowed));
@@ -55,8 +75,7 @@ export async function requestInvoice(address: string, amountMsats: number, comme
   if (decoded.amountMsats !== amountMsats) throw new LnurlError('The invoice amount does not match');
   const metadataHash = createHash('sha256').update(params.metadata, 'utf8').digest('hex');
   if (decoded.descriptionHash !== metadataHash) throw new LnurlError('The invoice is not for this Lightning address (its description hash does not match)');
-  if (decoded.expirySeconds === null) throw new LnurlError('The invoice does not say when it expires');
-  const expiresAt = (decoded.timestamp + decoded.expirySeconds) * 1000;
+  const expiresAt = (decoded.timestamp + (decoded.expirySeconds ?? DEFAULT_EXPIRY_SECONDS)) * 1000;
   if (expiresAt - now() < MIN_INVOICE_LIFE_MS) throw new LnurlError('The recipient sent an invoice that has expired');
   const result: LnurlInvoice = { invoice: answer.pr, decoded, expiresAt };
   // Only an https verify address is asked; any other is ignored (the TV then can't say it was paid).

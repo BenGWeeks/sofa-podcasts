@@ -1,15 +1,22 @@
 /**
- * Value for value (boosts by QR code, the wallet) is locked off in this version.
- * The server keeps the wallet and the daily budget; it stays off until Ben has approved a first
- * real payment. See "Payments are locked off" in the README.
+ * Value for value is locked off in this version, in two parts that can be unlocked separately
+ * (QR boosts first). See "Payments are locked off" in the README.
  *
- * This is a constant in the source on purpose, not a setting: nothing in .env, in the
- * browser's storage or in a link can switch it on. With it off the server has no payment
- * endpoints and never reads wallet.json or the keyring, PaymentService refuses every call, and
- * the interface shows none of it. Only the test build (`npm run build:unlocked`, which swaps
- * in features.unlocked.ts) and the tests turn it on.
+ * These are constants in the source on purpose, not settings: nothing in .env, in the browser's
+ * storage or in a link can switch them on. Only the test build (`npm run build:unlocked`, which
+ * swaps in features.unlocked.ts) and the tests turn them on.
+ *
+ * QR_BOOSTS: boosts by QR code, paid with the phone's own wallet. Off: no boost screen, no
+ * /api/qr routes, no Lightning address is asked for anything.
  */
-export const PAYMENTS = false as boolean;
+export const QR_BOOSTS = false as boolean;
+
+/**
+ * WALLET: a Nostr Wallet Connect wallet kept by the server, which pays from the TV. Off: no
+ * /api/wallet or /api/boost routes, no phone pairing page, no wallet.json or keyring is read,
+ * PaymentService refuses every call and nothing can reach the NWC client.
+ */
+export const WALLET = false as boolean;
 
 /**
  * The automatic "Now listening" status (NIP-38) is locked off in this version. It is posted with

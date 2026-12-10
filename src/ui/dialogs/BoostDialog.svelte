@@ -9,6 +9,7 @@
    * the server handed out for it.
    */
   import { onMount, untrack } from 'svelte';
+  import { QR_BOOSTS, WALLET } from '../../../shared/features.ts';
   import { ApiError, payApi } from '../../lib/api.ts';
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
@@ -23,7 +24,8 @@
   // A dialog is made for one episode and never re-targeted.
   const { episode, show } = untrack(() => dialog);
   const value = effectiveValue(show?.value, episode.value);
-  const recipient = qrRecipient(value);
+  // Each way to pay only when it is unlocked in the build.
+  const recipient = QR_BOOSTS ? qrRecipient(value) : null;
   const AMOUNTS = [100, 500, 1000, 2100, 5000, 10000];
 
   let amount = $state(1000);
@@ -42,7 +44,7 @@
   let noteStatus = $state('');
   let gone = false;
 
-  const wallet = $derived(app.wallet.configured && app.wallet.enabled);
+  const wallet = $derived(WALLET && app.wallet.configured && app.wallet.enabled);
   const left = $derived(invoice ? Math.max(0, Math.ceil((showUntil - now) / 1000)) : 0);
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
@@ -58,13 +60,16 @@
     error = '';
     busy = true;
     const asked = { amount, message };
+    // Timed from when it was asked for, not when the answer came: time on the way only shortens it.
+    const askedAt = performance.now();
     try {
       const got = await payApi.qrInvoice({ sats: amount, message, value });
       const at = performance.now();
       if (gone || asked.amount !== amount || asked.message !== message || got.sats !== amount) return;
-      if (got.showForMs <= 0 || got.expiresInMs <= 0) { error = 'That invoice had already expired. Try again.'; return; }
-      showUntil = at + got.showForMs;
-      invoiceUntil = at + got.expiresInMs;
+      // The invoice's own expiry (the server's clock is this PC's), whichever comes first.
+      invoiceUntil = Math.min(askedAt + got.expiresInMs, at + (got.expiresAt - Date.now()));
+      showUntil = Math.min(askedAt + got.showForMs, invoiceUntil);
+      if (showUntil - at <= 1000) { error = 'That invoice had already expired. Try again.'; return; }
       now = at;
       invoice = got;
       step = 'qr';
@@ -164,6 +169,10 @@
 <Frame title="Boost “{episode.title}”" wide>
   {#if !value}
     <p class="muted">This episode does not take Lightning payments.</p>
+    <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
+  {:else if !recipient && !wallet && !WALLET}
+    <p>This show can’t be boosted by QR code.</p>
+    <p class="muted small">Its recipients can only be paid by keysend, from a wallet, which this version of Sofa Podcasts can’t do yet.</p>
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if !recipient && !wallet}
     <p>This show needs a connected wallet.</p>

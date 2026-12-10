@@ -68,6 +68,16 @@ describe('fetching', () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it('for payments, refuses an http hop anywhere, before making it (an https start and end are not enough)', async () => {
+    const request = vi.fn<PinnedRequest>()
+      .mockImplementationOnce(answer(302, { location: 'http://middle.example/cb' }))
+      .mockImplementation(answer(302, { location: 'https://end.example/cb' }));
+    await expect(safeFetchText('https://start.example/cb', { resolve: toPublic, request, httpsOnly: true })).rejects.toThrow(/Only https/);
+    expect(request).toHaveBeenCalledTimes(1); // the http hop was never requested
+    await expect(safeFetchText('http://start.example/', { resolve: toPublic, request, httpsOnly: true })).rejects.toThrow(/Only https/);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it('pins each hop of a redirect to that hop’s own addresses', async () => {
     const resolve = async (host: string) => (host === 'two.example' ? ['1.1.1.1'] : [PUBLIC]);
     const request = vi.fn<PinnedRequest>().mockImplementationOnce(answer(301, { location: 'https://two.example/feed' })).mockImplementation(answer(200, {}, 'ok'));

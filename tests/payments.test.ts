@@ -17,7 +17,7 @@ import { PaymentError } from '../server/payments/wallet.ts';
 import type { BoostRequest } from '../shared/payments.ts';
 import type { ValueBlock } from '../src/lib/value.ts';
 import { TEST_NODE, sha256, signedInvoice } from './invoice-fixtures.ts';
-import { METADATA, fakeAddress } from './lnurl-fixtures.ts';
+import { METADATA, fakeAddress, metadataFor } from './lnurl-fixtures.ts';
 
 const HOST = `02${'a'.repeat(64)}`;
 const PRODUCER = `03${'b'.repeat(64)}`;
@@ -324,8 +324,23 @@ describe('Lightning addresses: the invoice is checked in full', () => {
     await expect(ask({ params: { metadata: undefined } })).rejects.toThrow(/not a pay request/);
   });
 
-  it('refuses an invoice that does not say when it expires, or has expired', async () => {
-    await expect(ask({ expiry: null })).rejects.toThrow(/when it expires/);
+  it('the metadata must name this address and no other (LUD-16 identifier or email, case aside)', async () => {
+    const plain = '["text/plain","Sats"]';
+    // Another address on the same server: its invoice, correctly hashed, is still refused.
+    await expect(ask({ metadata: () => metadataFor('alice@example.com') })).rejects.toThrow(/for someone else/);
+    await expect(ask({ metadata: () => `[${plain}]` })).rejects.toThrow(/does not say who/);
+    await expect(ask({ metadata: () => `[${plain},["text/identifier","host@example.com"],["text/email","bob@example.com"]]` })).rejects.toThrow(/for someone else/);
+    await expect(ask({ metadata: () => `[${plain},["text/identifier","host@example.com.evil"]]` })).rejects.toThrow(/for someone else/);
+    await expect(ask({ metadata: () => 'not json' })).rejects.toThrow(/could not be read/);
+    await expect(ask({ metadata: () => '{"text/identifier":"host@example.com"}' })).rejects.toThrow(/could not be read/);
+    await expect(ask({ metadata: () => `[${plain},["text/email","Host@Example.com"]]` })).resolves.toMatchObject({ decoded: { amountMsats: 100_000 } });
+    await expect(ask({ metadata: () => `[${plain},["text/identifier","HOST@example.com"],["text/email","host@example.com"]]` })).resolves.toBeTruthy();
+  });
+
+  it('an invoice with no expiry field lasts BOLT 11’s hour; an expired one is refused', async () => {
+    const got = await ask({ expiry: null });
+    expect(got.expiresAt).toBe(Math.floor(WALL / 1000) * 1000 + 3600_000);
+    await expect(ask({ expiry: null, invoice: (g) => ({ ...g, timestamp: g.timestamp - 3590 }) })).rejects.toThrow(/expired/);
     await expect(ask({ expiry: 20 })).rejects.toThrow(/expired/);
     await expect(ask({ invoice: (g) => ({ ...g, timestamp: g.timestamp - 3600 }) })).rejects.toThrow(/expired/);
   });

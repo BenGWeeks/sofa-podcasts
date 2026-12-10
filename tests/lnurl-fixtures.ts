@@ -4,7 +4,9 @@
  */
 import { sha256, signedInvoice, type InvoiceOptions } from './invoice-fixtures.ts';
 
-export const METADATA = '[["text/plain","Sats for the show"],["text/identifier","host@example.com"]]';
+/** LUD-06 metadata naming `address` (LUD-16 `text/identifier`). */
+export const metadataFor = (address: string) => JSON.stringify([['text/plain', 'Sats for the show'], ['text/identifier', address]]);
+export const METADATA = metadataFor('host@example.com');
 
 export interface FakeAddress {
   getJson: (url: string) => Promise<unknown>;
@@ -20,6 +22,8 @@ export interface FakeAddressOptions {
   /** Change the invoice (amount, description hash, ...) from what a good server sends. */
   invoice?: (good: InvoiceOptions, msats: number) => InvoiceOptions;
   params?: Record<string, unknown>;
+  /** The metadata the address sends (default: it names the address asked for). */
+  metadata?: (address: string) => string;
   verify?: string;
   /** Override the callback's answer entirely. */
   answer?: (pr: string) => Record<string, unknown>;
@@ -28,15 +32,17 @@ export interface FakeAddressOptions {
 export function fakeAddress(o: FakeAddressOptions): FakeAddress {
   const urls: string[] = [];
   const issued: FakeAddress['issued'] = [];
+  let metadata = '';
   const getJson = async (url: string) => {
     urls.push(url);
     const u = new URL(url);
     if (u.pathname.startsWith('/.well-known/lnurlp/')) {
-      return { tag: 'payRequest', callback: `https://${u.host}/cb`, minSendable: 1000, maxSendable: 1e9, metadata: METADATA, commentAllowed: 10, ...o.params };
+      metadata = (o.metadata ?? metadataFor)(`${u.pathname.split('/').pop()}@${u.host}`);
+      return { tag: 'payRequest', callback: `https://${u.host}/cb`, minSendable: 1000, maxSendable: 1e9, metadata, commentAllowed: 10, ...o.params };
     }
     if (u.pathname === '/cb') {
       const msats = Number(u.searchParams.get('amount'));
-      const good: InvoiceOptions = { amount: `${msats / 100}n`, timestamp: Math.floor(o.now() / 1000), descriptionHash: sha256(METADATA), ...(o.expiry === null ? {} : { expiry: o.expiry ?? 600 }) };
+      const good: InvoiceOptions = { amount: `${msats / 100}n`, timestamp: Math.floor(o.now() / 1000), descriptionHash: sha256(metadata), ...(o.expiry === null ? {} : { expiry: o.expiry ?? 600 }) };
       const made = signedInvoice(o.invoice ? o.invoice(good, msats) : good);
       issued.push(made);
       return o.answer ? o.answer(made.invoice) : { pr: made.invoice, ...(o.verify ? { verify: o.verify } : {}) };

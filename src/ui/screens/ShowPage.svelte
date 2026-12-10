@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { PAYMENTS } from '../../../shared/features.ts';
+  import { QR_BOOSTS, WALLET } from '../../../shared/features.ts';
   import { app } from '../../lib/app.svelte.ts';
   import type { ParsedFeed } from '../../lib/feed/parse.ts';
   import { focusAdded } from '../../lib/nav/focus.ts';
@@ -60,7 +60,7 @@
       <p class="muted">{show?.author ?? ''}</p>
       <h1>{show?.title || title || 'Loading…'}</h1>
       {#if show?.description}<p class="desc clamp3 muted">{show.description}</p>{/if}
-      {#if PAYMENTS && show?.value}
+      {#if (QR_BOOSTS || WALLET) && show?.value}
         <p class="v4v"><span class="pill">⚡ Value for value</span> {show.value.recipients.length} recipient{show.value.recipients.length === 1 ? '' : 's'}</p>
       {/if}
       {#if error}

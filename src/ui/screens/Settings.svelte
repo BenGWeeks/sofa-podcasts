@@ -1,6 +1,6 @@
 <script lang="ts">
   import { nip19 } from 'nostr-tools';
-  import { AUTO_STATUS, PAYMENTS } from '../../../shared/features.ts';
+  import { AUTO_STATUS, WALLET } from '../../../shared/features.ts';
   import { api, payApi } from '../../lib/api.ts';
   import { app, VERSION } from '../../lib/app.svelte.ts';
   import { parseOpml } from '../../lib/feed/opml.ts';
@@ -53,7 +53,7 @@
   const settings = (update: Parameters<typeof payApi.settings>[0]) => app.walletCall(() => payApi.settings(update));
   const setBudget = (delta: number) => settings({ dailyBudgetSats: step(BUDGETS, app.wallet.dailyBudgetSats, delta) });
   const setMax = (delta: number) => settings({ maxPaymentSats: step(MAXES, app.wallet.maxPaymentSats, delta) });
-  if (PAYMENTS) void app.refreshWallet();
+  if (WALLET) void app.refreshWallet();
 
   async function togglePayments() {
     if (app.wallet.enabled) {
@@ -88,7 +88,7 @@
     router.openDialog({
       kind: 'confirm',
       title: 'Allow posting to Nostr?',
-      body: `Posts on Nostr are public and permanent: they cannot really be deleted. Sofa Podcasts only posts when you choose Share${PAYMENTS ? ', add a boost to Nostr,' : ''}${AUTO_STATUS ? ' or switch on “Now listening”' : ''}, and your signer app signs each one.`,
+      body: `Posts on Nostr are public and permanent: they cannot really be deleted. Sofa Podcasts only posts when you choose Share${WALLET ? ', add a boost to Nostr,' : ''}${AUTO_STATUS ? ' or switch on “Now listening”' : ''}, and your signer app signs each one.`,
       confirmLabel: 'Allow posting',
       onConfirm: () => { app.nostr.approve(); app.nostrChanged(); app.toast('Posting allowed', 'ok'); },
     });
@@ -132,7 +132,7 @@
     </div>
   </div>
 
-  {#if PAYMENTS}
+  {#if WALLET}
   <div class="group">
     <h2>Value for value <span class="pill">Lightning</span></h2>
     <div class="item">

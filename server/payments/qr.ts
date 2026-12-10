@@ -50,9 +50,9 @@ export class QrBoosts {
     this.#sweep();
     const id = crypto.randomUUID();
     this.#open.set(id, { invoice: got.invoice, paymentHash: got.decoded.paymentHash, verify: got.verify, expiresAt: got.expiresAt });
-    // Times are relative, so the TV's clock doesn't matter.
+    // Both: the page also times them from when it asked, so time on the way can only shorten them.
     const expiresInMs = got.expiresAt - now;
-    return { id, invoice: got.invoice, recipient: recipient.name || recipient.address, address: recipient.address, sats, expiresInMs, showForMs: Math.min(expiresInMs, MAX_QR_MS), verifiable: !!got.verify };
+    return { id, invoice: got.invoice, recipient: recipient.name || recipient.address, address: recipient.address, sats, expiresAt: got.expiresAt, expiresInMs, showForMs: Math.min(expiresInMs, MAX_QR_MS), verifiable: !!got.verify };
   }
 
   /**

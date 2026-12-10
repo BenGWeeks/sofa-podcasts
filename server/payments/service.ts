@@ -1,6 +1,6 @@
 /**
  * The only code that pays from the wallet, on the server: the page can only ask it to. Nothing is
- * paid while payments are locked off in the build (shared/features.ts). Otherwise a boost from
+ * paid while the wallet is locked off in the build (WALLET in shared/features.ts). Otherwise a boost from
  * the wallet takes two steps:
  *   1. prepare: payments are switched on (only ever from the Settings screen; off by default), a
  *      wallet was added, the request is well formed, it is no bigger than the largest payment
@@ -14,7 +14,7 @@
  * or unknown (it may have gone); only unpaid goes back into the budget. Messages are this app's
  * own, never a wallet's.
  */
-import { PAYMENTS } from '../../shared/features.ts';
+import { WALLET } from '../../shared/features.ts';
 import type { BoostRequest, OutcomeStatus, PaymentMeta, PaymentOutcome, PaymentResult, PreparedPayment, WalletSettingsUpdate, WalletStatus } from '../../shared/payments.ts';
 import { cleanValueBlock, computeSplits, type ValueBlock, type ValueRecipient } from '../../src/lib/value.ts';
 import type { StateStore } from './state.ts';
@@ -127,7 +127,7 @@ export class PaymentService {
 
   constructor(deps: PaymentServiceDeps) {
     this.#deps = deps;
-    this.#unlocked = deps.unlocked ?? PAYMENTS;
+    this.#unlocked = deps.unlocked ?? WALLET;
     this.#now = deps.now ?? Date.now;
     this.#wallNow = deps.wallNow ?? Date.now;
     this.#newId = deps.newId ?? (() => crypto.randomUUID());

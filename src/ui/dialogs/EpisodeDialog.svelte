@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { PAYMENTS } from '../../../shared/features.ts';
+  import { QR_BOOSTS, WALLET } from '../../../shared/features.ts';
   import { app } from '../../lib/app.svelte.ts';
   import { formatDate, formatDuration } from '../../lib/library/core.ts';
   import { isArrow } from '../../lib/nav/keys.ts';
@@ -11,7 +11,7 @@
   import Frame from './Frame.svelte';
   let { dialog }: { dialog: Extract<Dialog, { kind: 'episode' }> } = $props();
   const { episode, show } = untrack(() => dialog);
-  const value = PAYMENTS ? effectiveValue(show?.value, episode.value) : undefined;
+  const value = (QR_BOOSTS || WALLET) ? effectiveValue(show?.value, episode.value) : undefined;
   const lib = app.library;
 
   let notes: HTMLElement;

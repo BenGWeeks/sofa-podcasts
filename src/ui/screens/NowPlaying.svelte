@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { PAYMENTS } from '../../../shared/features.ts';
+  import { QR_BOOSTS, WALLET } from '../../../shared/features.ts';
   import { app } from '../../lib/app.svelte.ts';
   import { tocChapters } from '../../lib/feed/chapters.ts';
   import { formatClock } from '../../lib/library/core.ts';
@@ -14,7 +14,7 @@
   const upNext = $derived(app.library.queue.filter((e) => e.id !== p.episode?.id).length);
   const router = app.router;
   const video = $derived(!!p.episode?.isVideo);
-  const value = $derived(PAYMENTS && p.episode ? effectiveValue(p.show?.value, p.episode.value) : undefined);
+  const value = $derived((QR_BOOSTS || WALLET) && p.episode ? effectiveValue(p.show?.value, p.episode.value) : undefined);
   const toc = $derived(tocChapters(p.chapters));
   const fraction = $derived(p.duration ? Math.min(1, p.position / p.duration) : 0);
 
@@ -85,7 +85,7 @@
         <button class="btn" data-focusable data-key="np-chapters" disabled={!toc.length} onclick={() => router.push({ name: 'chapters' })}><Icon name="chapters" />Chapters{toc.length ? ` (${toc.length})` : ''}</button>
         <button class="btn" data-focusable data-key="np-transcript" disabled={p.transcript === 'none' || p.transcript === 'error'} onclick={() => router.push({ name: 'transcript' })}><Icon name="transcript" />Transcript</button>
         <button class="btn" data-focusable data-key="np-queue" onclick={() => router.openTab({ name: 'library' })}><Icon name="queue" />Up next ({upNext})</button>
-        {#if PAYMENTS}<button class="btn" data-focusable data-key="np-boost" disabled={!value} onclick={() => router.openDialog({ kind: 'boost', episode: p.episode!, show: p.show })}><Icon name="bolt" />Boost</button>{/if}
+        {#if (QR_BOOSTS || WALLET)}<button class="btn" data-focusable data-key="np-boost" disabled={!value} onclick={() => router.openDialog({ kind: 'boost', episode: p.episode!, show: p.show })}><Icon name="bolt" />Boost</button>{/if}
         <button class="btn" data-focusable data-key="np-share" onclick={() => router.openDialog({ kind: 'share', episode: p.episode!, show: p.show })}><Icon name="share" />Share</button>
       </div>
     </div>

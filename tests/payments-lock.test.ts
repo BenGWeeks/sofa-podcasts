@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PAYMENTS } from '../shared/features.ts';
+import { QR_BOOSTS, WALLET } from '../shared/features.ts';
 import { createApi } from '../server/api.ts';
 import { MockWallet } from '../server/payments/mock-wallet.ts';
 import { PaymentService } from '../server/payments/service.ts';
@@ -21,27 +21,52 @@ const OLD = { paymentsEnabled: true, dailyBudgetSats: 100_000, satsPerMinute: 10
 beforeEach(() => { localStorage.setItem(STORAGE_KEY, JSON.stringify(OLD)); });
 
 describe('payments are locked off in this version', () => {
-  it('by a constant in the source', () => expect(PAYMENTS).toBe(false));
+  it('by two constants in the source, both off', () => {
+    expect(QR_BOOSTS).toBe(false);
+    expect(WALLET).toBe(false);
+  });
 
-  it('the server has no payment paths and reads no wallet file', async () => {
+  const WALLET_PATHS = [['GET', '/api/wallet'], ['DELETE', '/api/wallet'], ['POST', '/api/wallet/pairing'], ['POST', '/api/wallet/pairing/renew'], ['POST', '/api/wallet/settings'], ['POST', '/api/boost/prepare'], ['POST', '/api/boost/confirm']];
+  const QR_PATHS = [['POST', '/api/qr/invoice'], ['GET', '/api/qr/paid']];
+  async function statuses(features: { qrBoosts: boolean; wallet: boolean } | undefined, paths: string[][]) {
     const dir = mkdtempSync(join(tmpdir(), 'sofa-lock-'));
+    const fetched: string[] = [];
     try {
-      const env = { port: 5177, country: 'gb', dailyBudgetSats: 1000, nostrRelays: [], dataDir: dir, sofaSocket: null };
-      const api = createApi({ env, version: 't', allowedHosts: () => ['127.0.0.1:5177'] });
-      for (const [method, url] of [['GET', '/api/wallet'], ['POST', '/api/wallet/pairing'], ['POST', '/api/boost/confirm'], ['POST', '/api/stream'], ['POST', '/api/qr/invoice']]) {
+      const env = { port: 5177, country: 'gb', dailyBudgetSats: 1000, nostrRelays: [], dataDir: dir, sofaSocket: null, walletPairingPort: 1 };
+      const api = createApi({ env, version: 't', allowedHosts: () => ['127.0.0.1:5177'], features, fetchText: async (url) => { fetched.push(url); throw new Error('offline'); } });
+      const out: Record<string, number> = {};
+      for (const [method, url] of paths) {
         let status = 0;
         const res = { set statusCode(v: number) { status = v; }, setHeader: () => undefined, end: () => undefined };
-        await api({ method, url, headers: { host: '127.0.0.1:5177', origin: 'http://127.0.0.1:5177', 'x-sofa-podcasts': '1' } } as never, res as never);
-        expect(status, url).toBeGreaterThanOrEqual(404);
+        const body = method === 'GET' ? [] : ['{"sats":100,"value":null}'];
+        await api(Object.assign(body.values(), { method, url, headers: { host: '127.0.0.1:5177', origin: 'http://127.0.0.1:5177', 'x-sofa-podcasts': '1' } }) as never, res as never);
+        out[`${method} ${url}`] = status;
       }
-      expect(readdirSync(dir)).toEqual([]);
+      api.close();
+      return { out, files: readdirSync(dir), fetched };
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+
+  it('both off: the server has no payment paths and reads no wallet file', async () => {
+    const { out, files, fetched } = await statuses(undefined, [...WALLET_PATHS, ...QR_PATHS]);
+    for (const [path, status] of Object.entries(out)) expect(status, path).toBeGreaterThanOrEqual(404);
+    expect(files).toEqual([]);
+    expect(fetched).toEqual([]);
+  });
+
+  it('QR boosts alone: the QR routes, and no wallet, pairing or NWC route; no wallet file or keyring', async () => {
+    const { out, files } = await statuses({ qrBoosts: true, wallet: false }, [...WALLET_PATHS, ...QR_PATHS]);
+    for (const [method, url] of WALLET_PATHS) expect(out[`${method} ${url}`], url).toBeGreaterThanOrEqual(404);
+    expect(out['POST /api/qr/invoice']).toBe(400); // there, and refusing a show with no value block
+    expect(out['GET /api/qr/paid']).toBe(200);
+    expect(files).toEqual([]);
   });
 
   it('even with a wallet, the service refuses everything and calls nothing', async () => {
     const wallet = new MockWallet();
     const getJson = vi.fn();
     const service = new PaymentService({ state: memoryStateStore(OLD), wallet: () => ({ label: 'x', keptIn: 'file', generation: 1, open: async () => wallet }), defaultDailyBudget: 1000, getJson, appVersion: 't' });
+    expect(WALLET).toBe(false); // the service reads it
     expect(service.status()).toMatchObject({ enabled: false });
     await expect(service.prepareBoost({ sats: 100, value, meta })).rejects.toThrow(/cannot make payments/);
     await expect(service.confirm('id-1')).rejects.toThrow(/cannot make payments/);
@@ -84,8 +109,8 @@ describe('payments are locked off in this version', () => {
     for (let s = 0; s < 900; s += 5) { vi.advanceTimersByTime(5000); media.currentTime = s; media.dispatchEvent(new Event('timeupdate')); }
     media.pause();
     expect(app.player.position).toBeGreaterThan(800);
-    await expect(app.prepareBoost({ sats: 100, value, meta })).rejects.toThrow(/cannot make payments/);
-    await expect(app.confirmBoost('id-1')).rejects.toThrow(/cannot make payments/);
+    await expect(app.prepareBoost({ sats: 100, value, meta })).rejects.toThrow(/cannot pay from a wallet/);
+    await expect(app.confirmBoost('id-1')).rejects.toThrow(/cannot pay from a wallet/);
     await app.refreshWallet();
     expect(asked.filter((u) => /wallet|boost|stream|qr/.test(u))).toEqual([]);
     expect(sockets).not.toHaveBeenCalled();

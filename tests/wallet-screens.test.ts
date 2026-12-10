@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Episode, Show } from '../src/lib/types.ts';
 import type { ValueBlock } from '../src/lib/value.ts';
 
-vi.mock('../shared/features.ts', () => ({ PAYMENTS: true, AUTO_STATUS: false }));
+vi.mock('../shared/features.ts', () => ({ QR_BOOSTS: true, WALLET: true, AUTO_STATUS: false }));
 vi.mock('../src/lib/kv.ts', async (original) => {
   const kv = await original<{ memoryKV: () => unknown }>();
   return { ...kv, idbKV: () => kv.memoryKV() };
@@ -64,7 +64,7 @@ afterEach(async () => {
 
 describe('boost by QR code', () => {
   /** The server's reply: the invoice expires in `expires` ms, the code is shown for `show` ms. */
-  const invoice = (expires: number, verifiable = false, show = Math.min(expires, 600_000)) => () => ({ id: 'q1', invoice: 'lnbc1u1pfake', recipient: 'Alice', address: 'alice@pay.example.com', sats: 1000, expiresInMs: expires, showForMs: show, verifiable });
+  const invoice = (expires: number, verifiable = false, show = Math.min(expires, 600_000)) => () => ({ id: 'q1', invoice: 'lnbc1u1pfake', recipient: 'Alice', address: 'alice@pay.example.com', sats: 1000, expiresAt: Date.now() + expires, expiresInMs: expires, showForMs: show, verifiable });
 
   it('is the default: it names who it goes to and where, shows the code, and hides it when its time is up', async () => {
     replies['POST /api/qr/invoice'] = invoice(600_000, false, 1200);
@@ -95,6 +95,25 @@ describe('boost by QR code', () => {
 
   it('never shows a code that has already expired', async () => {
     replies['POST /api/qr/invoice'] = invoice(0);
+    open('boost');
+    byKey('boost-qr')!.click();
+    await settle();
+    expect(qr()).toBeNull();
+    expect(text()).toContain('already expired');
+  });
+
+  it('time spent on the way counts: an answer that took long is shown for less, or not at all', async () => {
+    // Made by the server with 1.5 s left, but it took 1 s to arrive: half a second is not shown.
+    replies['POST /api/qr/invoice'] = () => new Promise((ok) => setTimeout(() => ok(invoice(1500)()), 1000));
+    open('boost');
+    byKey('boost-qr')!.click();
+    await settle(1100);
+    expect(qr()).toBeNull();
+    expect(text()).toContain('already expired');
+  });
+
+  it('the server’s own expiry counts too, if it is sooner', async () => {
+    replies['POST /api/qr/invoice'] = () => ({ ...invoice(600_000)(), expiresAt: Date.now() + 500 });
     open('boost');
     byKey('boost-qr')!.click();
     await settle();

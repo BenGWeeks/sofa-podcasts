@@ -13,7 +13,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { CHARTS, CLIENT_HEADER, type ServerConfig } from '../shared/api.ts';
-import { PAYMENTS } from '../shared/features.ts';
+import { QR_BOOSTS, WALLET } from '../shared/features.ts';
 import { FileChartStore } from './charts.ts';
 import { dictate, dictationAvailable, dictationFailure, DICTATE_TIMEOUT_MS } from './dictate.ts';
 import { Discovery } from './discovery.ts';
@@ -22,7 +22,7 @@ import { log } from './log.ts';
 import { listOpmlFiles, OpmlFileError, readOpmlFile } from './opml-files.ts';
 import { FetchRefused, safeFetchText } from './safe-fetch.ts';
 import { LnurlError, type JsonFetch } from './payments/lnurl.ts';
-import { paymentMethod, paymentRoutes, type PaymentRoutesOptions } from './payments/routes.ts';
+import { paymentRoutes, type PaymentFeatures, type PaymentRoutesOptions } from './payments/routes.ts';
 
 export interface ApiDeps {
   env: Env;
@@ -31,7 +31,7 @@ export interface ApiDeps {
   allowedHosts: () => string[];
   fetchText?: typeof safeFetchText;
   /** Tests only: shared/features.ts decides. */
-  payments?: boolean;
+  features?: PaymentFeatures;
   /** Tests only: fakes for the keyring, wallet, clock and LAN address. */
   paymentFakes?: Pick<PaymentRoutesOptions, 'keyring' | 'newWallet' | 'clock' | 'lanAddress' | 'pairingPort'>;
   dictateTimeoutMs?: number;
@@ -55,7 +55,7 @@ export function isOwnRequest(req: Pick<IncomingMessage, 'headers' | 'method'>, a
 }
 
 export function createApi(deps: ApiDeps) {
-  const payments = deps.payments ?? PAYMENTS;
+  const features = deps.features ?? { qrBoosts: QR_BOOSTS, wallet: WALLET };
   const fetchText = deps.fetchText ?? safeFetchText;
   const getJson = async (url: string, headers?: Record<string, string>, timeoutMs = 15_000) => {
     const res = await fetch(url, { headers: headers ?? {}, signal: AbortSignal.timeout(timeoutMs) });
@@ -66,21 +66,25 @@ export function createApi(deps: ApiDeps) {
     new FileChartStore(join(deps.env.dataDir, 'charts.json'), (e) => log.warn('charts not saved:', e)));
   let listening = false;
   const importDir = join(deps.env.dataDir, 'import');
-  /** A Lightning address's JSON: https only, the whole way (redirects too), never a private address. */
+  /** A Lightning address's JSON: https only, every request of the way (each redirect is checked before it is followed), never a private address. */
   const lnurlJson: JsonFetch = async (target) => {
     if (!target.startsWith('https://')) throw new LnurlError('The Lightning address is not https');
-    const got = await fetchText(target, { maxBytes: 256 * 1024, timeoutMs: 15_000, accept: 'application/json' });
+    let got;
+    try { got = await fetchText(target, { maxBytes: 256 * 1024, timeoutMs: 15_000, accept: 'application/json', httpsOnly: true }); } catch (e) {
+      if (e instanceof FetchRefused && /https/.test(e.message)) throw new LnurlError('The Lightning address is not https');
+      throw e;
+    }
     if (!got.finalUrl.startsWith('https://')) throw new LnurlError('The Lightning address is not https');
     try { return JSON.parse(got.body) as unknown; } catch { throw new LnurlError('The Lightning address did not answer'); }
   };
-  // Not even made while payments are locked off: no wallet file is read, no keyring asked.
-  const pay = payments ? paymentRoutes({ env: deps.env, version: deps.version, getJson: lnurlJson, ...deps.paymentFakes }) : null;
+  // Not even made while both are locked off; without WALLET no wallet file is read, no keyring asked.
+  const pay = features.qrBoosts || features.wallet ? paymentRoutes({ features, env: deps.env, version: deps.version, getJson: lnurlJson, ...deps.paymentFakes }) : null;
 
   /** Handle /api/*. Returns false for any other path (the caller serves files). */
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const url = new URL(req.url ?? '/', 'http://local');
     if (!url.pathname.startsWith('/api/')) return false;
-    const methods = (pay && paymentMethod(url.pathname)) || [url.pathname === '/api/dictate' ? 'POST' : 'GET'];
+    const methods = pay?.methods(url.pathname) || [url.pathname === '/api/dictate' ? 'POST' : 'GET'];
     if (!methods.includes(req.method ?? '')) { send(res, 405, { error: `${methods.join(' or ')} only` }); return true; }
     // A browser always names the page's origin on a POST, so for those (Sofa listening, payments) it must be there.
     if (!isOwnRequest(req, deps.allowedHosts()) || (req.method !== 'GET' && !req.headers.origin)) { send(res, 403, { error: 'Not allowed' }); return true; }
