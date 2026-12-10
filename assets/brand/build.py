@@ -3,11 +3,13 @@ Build the brand images from logo.svg and the bundled Mulish font (no AI, no font
 
     uv run --with fonttools --with brotli --with uharfbuzz python assets/brand/build.py
 
-Writes tile.svg (the wordmark as outlines, so it needs no installed font), then renders
-logo-512.png and tile.png (1280x800, for Sofa's launcher tile) with rsvg-convert.
+Copies logo.svg to public/icon.svg (the favicon and the logo in the app), writes tile.svg (the
+wordmark as outlines, so it needs no installed font), then renders logo-512.png and tile.png
+(1280x800, for Sofa's launcher tile) with rsvg-convert.
 """
 import io
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -20,7 +22,7 @@ from fontTools.varLib.instancer import instantiateVariableFont
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 WOFF2 = ROOT / 'node_modules/@fontsource-variable/mulish/files/mulish-latin-wght-normal.woff2'
-LIME, TEXT, CHARCOAL = '#9dfe0a', '#f1f5f8', '#0f1216'
+TEXT, CHARCOAL = '#f1f5f8', '#0f1216'
 
 
 def load_font(weight: int) -> tuple[TTFont, bytes]:
@@ -62,36 +64,23 @@ def mark(x: float, y: float, size: float) -> str:
 def tile() -> str:
     font, data = load_font(800)
     w, h, size = 1280, 800, 104
-    word1, adv1 = outline(font, data, 'Sofa', size, 0, 0)
-    gap = size * 0.26
-    word2, adv2 = outline(font, data, 'Podcasts', size, adv1 + gap, 0)
-    total = adv1 + gap + adv2
-    tx, baseline = (w - total) / 2, 640
-    logo = 340
+    _, width = outline(font, data, 'Sofa Podcasts', size, 0, 0)
+    word, _ = outline(font, data, 'Sofa Podcasts', size, (w - width) / 2, 664)
+    logo = 480
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">
-  <defs>
-    <radialGradient id="glow" cx="50%" cy="40%" r="50%">
-      <stop offset="0" stop-color="{LIME}" stop-opacity="0.20"/>
-      <stop offset="0.45" stop-color="{LIME}" stop-opacity="0.06"/>
-      <stop offset="1" stop-color="{LIME}" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
   <rect width="{w}" height="{h}" fill="{CHARCOAL}"/>
-  <ellipse cx="{w / 2}" cy="300" rx="560" ry="380" fill="url(#glow)"/>
-  {mark((w - logo) / 2, 120, logo)}
-  <g transform="translate({tx:.1f} {baseline})">
-    <path fill="{LIME}" d="{word1}"/>
-    <path fill="{TEXT}" d="{word2}"/>
-  </g>
+  {mark((w - logo) / 2, 76, logo)}
+  <path fill="{TEXT}" d="{word}"/>
 </svg>
 '''
 
 
 def main() -> None:
+    shutil.copyfile(HERE / 'logo.svg', ROOT / 'public/icon.svg')
     (HERE / 'tile.svg').write_text(tile())
     subprocess.run(['rsvg-convert', '-w', '512', '-h', '512', str(HERE / 'logo.svg'), '-o', str(HERE / 'logo-512.png')], check=True)
     subprocess.run(['rsvg-convert', '-w', '1280', '-h', '800', str(HERE / 'tile.svg'), '-o', str(HERE / 'tile.png')], check=True)
-    print('wrote logo-512.png, tile.svg, tile.png')
+    print('wrote icon.svg, logo-512.png, tile.svg, tile.png')
 
 
 if __name__ == '__main__':
