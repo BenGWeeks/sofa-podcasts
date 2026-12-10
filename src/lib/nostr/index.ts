@@ -7,3 +7,4 @@ export * from './notes.ts';
 export * from './publisher.ts';
 export * from './signer.ts';
 export * from './status.ts';
+export * from './comments.ts';

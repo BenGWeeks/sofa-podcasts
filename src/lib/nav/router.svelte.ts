@@ -18,7 +18,8 @@ export type Dialog =
   | { kind: 'pair' }
   /** Sofa is listening for a search: Back (or Cancel) stops it. */
   | { kind: 'listen'; onText: (text: string) => void }
-  | { kind: 'episode'; episode: Episode; show?: Show };
+  /** `focus: 'comments'`: opened to read the comments (from Now Playing). */
+  | { kind: 'episode'; episode: Episode; show?: Show; focus?: 'comments' };
 
 interface OpenDialog {
   dialog: Dialog;

@@ -174,10 +174,13 @@ export class Library {
     return this.shows[key] ?? this.#browsed.get(key) ?? Object.values(this.#started).find((s) => s.episode.showKey === key)?.show;
   }
 
+  /** Told of every read of a feed from the network as it completes (not of a saved one handed back). */
+  onRead?: (parsed: ParsedFeed) => void;
+
   #fetch(feedUrl: string): Promise<ParsedFeed> {
     let fetching = this.#fetching.get(feedUrl);
     if (!fetching) {
-      fetching = this.#load(feedUrl).finally(() => this.#fetching.delete(feedUrl));
+      fetching = this.#load(feedUrl).then((parsed) => (this.onRead?.(parsed), parsed)).finally(() => this.#fetching.delete(feedUrl));
       this.#fetching.set(feedUrl, fetching);
     }
     return fetching;
