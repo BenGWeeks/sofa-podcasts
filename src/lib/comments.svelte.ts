@@ -331,6 +331,15 @@ export class Comments {
     return !!this.listed[showKey];
   }
 
+  /**
+   * Is this show known to be public, so its ids may be said in public (a zap request names them
+   * as comments ask about them)? The same check as for comments: opened from a public directory,
+   * or turned on on its page past the warning, as stored now.
+   */
+  idsArePublic(showKey: string): boolean {
+    return this.showAllowed(showKey) && this.#storedAllowed(showKey);
+  }
+
   /** May this show's episodes be asked about? */
   showAllowed(showKey: string): boolean {
     return !!this.listed[showKey] || !!this.allowed[showKey];

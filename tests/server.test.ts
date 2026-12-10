@@ -107,6 +107,28 @@ describe('who may call the API', () => {
     expect(calls).toEqual({ '/.well-known/lnurlp/alice': false, '/.well-known/nostr.json': true });
   });
 
+  it('a Lightning address answer counts only with a 2xx status: a 503 with a NIP-05 key in it, or a pay request, gives no zap target', async () => {
+    const [recipient, receipts] = [getPublicKey(generateSecretKey()), getPublicKey(generateSecretKey())];
+    const target = async (failing: string) => {
+      const fetchText = vi.fn(async (url: string) => {
+        const lnurlp = url.includes('/.well-known/lnurlp/');
+        const body = lnurlp
+          ? { tag: 'payRequest', callback: 'https://pay.example.com/cb', minSendable: 1000, maxSendable: 1e9, metadata: '[]', allowsNostr: true, nostrPubkey: receipts }
+          : { names: { alice: recipient } };
+        return { status: url.includes(failing) ? 503 : 200, contentType: 'application/json', body: JSON.stringify(body), finalUrl: url };
+      });
+      const value = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Alice', type: 'lnaddress', address: 'alice@pay.example.com', split: 100, fee: false }] };
+      const body = Buffer.from(JSON.stringify({ value }));
+      const request = Object.assign(Readable.from([body]), { headers: { host: '127.0.0.1:5177', origin: 'http://127.0.0.1:5177', 'x-sofa-podcasts': '1', 'content-length': String(body.length) }, method: 'POST', url: '/api/qr/zap-target' }) as unknown as IncomingMessage;
+      const reply = fakeRes();
+      await createApi({ env, version: 't', allowedHosts: () => HOSTS, features: { qrBoosts: true, wallet: false, zaps: true }, fetchText: fetchText as never })(request, reply.res);
+      return (JSON.parse(reply.out.body) as { target: unknown }).target;
+    };
+    expect(await target('nothing fails')).toEqual({ pubkey: recipient, address: 'alice@pay.example.com' });
+    expect(await target('/.well-known/nostr.json')).toBeNull();
+    expect(await target('/.well-known/lnurlp/')).toBeNull();
+  });
+
   it('answers 400 for a chart it does not have', async () => {
     const { res, out } = fakeRes();
     await createApi({ env, version: 't', allowedHosts: () => HOSTS })(req({ host: '127.0.0.1:5177', 'x-sofa-podcasts': '1' }, 'GET', '/api/trending?chart=nope'), res);

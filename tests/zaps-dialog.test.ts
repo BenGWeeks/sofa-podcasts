@@ -47,6 +47,8 @@ const { app } = await import('../src/lib/app.svelte.ts');
 const { TipFeeds } = await import('../src/lib/feed/tip-feeds.ts');
 const { memoryKV } = await import('../src/lib/kv.ts');
 const BoostDialog = (await import('../src/ui/dialogs/BoostDialog.svelte')).default;
+const { comments } = await import('../src/ui/comments.ts');
+const FEED = 'https://example.com/feed';
 
 const VALUE: ValueBlock = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Alice', type: 'lnaddress', address: ADDRESS, split: 100, fee: false }] };
 const episode = { id: EPISODE_ID, showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value: VALUE } as Episode;
@@ -63,6 +65,8 @@ beforeEach(() => {
   asked.length = 0;
   invoiceAsks.length = 0;
   localStorage.clear();
+  // The show was opened from a public directory, or its comments turned on: its ids may be named.
+  comments.setShowAllowed(FEED, true);
   flags.ZAPS = true;
   target = { pubkey: RECIPIENT, address: ADDRESS };
   targetGate = null;
@@ -130,6 +134,69 @@ describe('a zap, when everything is there', () => {
       await settle(150);
       expect(invoiceAsks).toEqual([]); // neither a zap nor a plain code
     } finally { app.router.dialogs = []; }
+  });
+});
+
+describe('only what may be public', () => {
+  it('a show not known to be public (added by address): no episode or show id, and the notice doesn’t say "this episode"', async () => {
+    comments.setShowAllowed(FEED, false);
+    await open();
+    expect(byKey('zap-public')!.textContent).toBe('Public on Nostr: your account and the amount.');
+    await showCode();
+    const template = sign.mock.calls[0]![0] as EventTemplate;
+    expect(template.tags.map((t) => t[0])).toEqual(['relays', 'amount', 'p']);
+  });
+
+  it('only relays with a path: never "Zap", nothing signed', async () => {
+    app.config = { ...app.config, nostrRelays: ['wss://relay.example.com/invite/synthetic-relay-code'] };
+    await open();
+    plain();
+    await showCode();
+    expect(sign).not.toHaveBeenCalled();
+    expect(invoiceAsks[0]).not.toHaveProperty('zap');
+  });
+});
+
+/** Opens the message editor, types `text` and presses Done; returns the hint it showed. */
+async function typeMessage(text: string): Promise<string> {
+  const opened = vi.spyOn(app.router, 'openDialog').mockReturnValue();
+  try {
+    [...document.querySelectorAll<HTMLElement>('button')].find((b) => /Add a message|“/.test(b.textContent ?? ''))!.click();
+    const dialog = opened.mock.calls[0]![0] as { hint: string; onSubmit: (v: string) => void };
+    dialog.onSubmit(text);
+    await settle();
+    return dialog.hint;
+  } finally { opened.mockRestore(); }
+}
+
+describe('a message is signed only if its editor said it could be public', () => {
+  it('edited while the zap target is still being looked up: the editor says it may be public; then it is a zap', async () => {
+    let release!: () => void;
+    targetGate = new Promise((r) => { release = r; });
+    await open();
+    expect(await typeMessage('Great show')).toBe('Optional. The podcaster sees it, and if this becomes a zap it is also public on Nostr with your account.');
+    release();
+    await settle(40);
+    expect(text()).toContain('Zap Alice');
+    await showCode();
+    expect((sign.mock.calls[0]![0] as EventTemplate).content).toBe('Great show');
+  });
+
+  it('edited when it couldn’t be a zap (the editor said only the podcaster): it never becomes one, even if it later could', async () => {
+    app.nostrApproved = false;
+    await open();
+    expect(await typeMessage('Great show')).toBe('Optional. The podcaster sees it with your boost, if their wallet takes messages.');
+    app.nostrApproved = true; // approved in another tab, say: the lookup runs, and the target comes
+    await settle(60);
+    plain();
+    await showCode();
+    expect(sign).not.toHaveBeenCalled();
+    expect(invoiceAsks[0]).not.toHaveProperty('zap');
+    // Edited again, now that the editor says so: it can be a zap.
+    byKey('boost-qr-done')!.click();
+    await settle();
+    expect(await typeMessage('Great show')).toBe('Optional. As a zap it is public on Nostr, with your account, as well as going to the podcaster.');
+    expect(text()).toContain('Zap Alice');
   });
 });
 

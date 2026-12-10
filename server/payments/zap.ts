@@ -77,7 +77,7 @@ export function checkZapRequest(json: unknown, want: ZapRequestCheck): Event | n
   if (Object.keys(event).join() !== FIELDS.join() || JSON.stringify(event, [...FIELDS]) !== json) return null;
   if (event.kind !== ZAP_REQUEST_KIND || !Array.isArray(event.tags) || typeof event.content !== 'string') return null;
   if (!event.tags.every((t) => Array.isArray(t) && t.length >= 2 && t.every((v) => typeof v === 'string'))) return null;
-  if (typeof event.created_at !== 'number' || Math.abs(event.created_at - want.now / 1000) > MAX_ZAP_REQUEST_AGE_S) return null;
+  if (!Number.isInteger(event.created_at) || Math.abs(event.created_at - want.now / 1000) > MAX_ZAP_REQUEST_AGE_S) return null;
   if (event.content !== want.message) return null;
   const named = (name: string) => event.tags.filter((t) => t[0] === name);
   if (!event.tags.every((t) => ['p', 'amount', 'relays', 'i', 'k'].includes(t[0]!))) return null;
@@ -87,13 +87,18 @@ export function checkZapRequest(json: unknown, want: ZapRequestCheck): Event | n
   if (relays.length !== 1 || relays[0]!.length > MAX_ZAP_RELAYS + 1) return null;
   const urls = relays[0]!.slice(1);
   if (!urls.every((r) => publicZapRelay(r) === r) || new Set(urls).size !== urls.length) return null;
-  // Podcast ids: each `i` a public id of a known kind, at most one of each, each with its `k`.
+  // Podcast ids: for each kind, at most one `i` (a public id of that kind) and exactly as many
+  // `k` saying that kind, element for element; no `k` of any other value (an empty one included).
   const ids = named('i'), kinds = named('k');
   if (ids.some((t) => t.length !== 2) || kinds.some((t) => t.length !== 2)) return null;
-  const kindOf = (id: string) => ZAP_ID_KINDS.find((k) => isZapPodcastId(k, id));
-  const idKinds = ids.map((t) => kindOf(t[1]!));
-  if (idKinds.some((k) => !k) || new Set(idKinds).size !== idKinds.length) return null;
-  if (kinds.map((t) => t[1]).sort().join() !== [...idKinds].sort().join()) return null;
+  if (!kinds.every((t) => (ZAP_ID_KINDS as readonly string[]).includes(t[1]!))) return null;
+  for (const kind of ZAP_ID_KINDS) {
+    const ofKind = ids.filter((t) => t[1]!.startsWith(`${kind}:`));
+    if (ofKind.length > 1 || !ofKind.every((t) => isZapPodcastId(kind, t[1]))) return null;
+    if (kinds.filter((t) => t[1] === kind).length !== ofKind.length) return null;
+  }
+  // Every `i` is of one of those kinds (an id of no known kind is refused).
+  if (!ids.every((t) => ZAP_ID_KINDS.some((kind) => t[1]!.startsWith(`${kind}:`) && isZapPodcastId(kind, t[1])))) return null;
   if (!isNostrPubkey(event.pubkey)) return null;
   try { return verifyEvent(event) ? event : null; } catch { return null; }
 }

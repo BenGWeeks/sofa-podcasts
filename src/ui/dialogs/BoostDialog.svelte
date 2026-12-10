@@ -13,8 +13,9 @@
   import { ApiError, qrApi, walletApi, zapApi } from '../../lib/api.ts';
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
-  import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost, ZapTarget } from '../../../shared/payments.ts';
+  import { cleanBoostMessage, type PaymentResult, type PreparedPayment, type QrInvoice, type RecentBoost, type ZapTarget } from '../../../shared/payments.ts';
   import { planZap, publicZapIds, signZap, zapDisclosure } from '../../lib/nostr/zap.ts';
+  import { comments } from '../comments.ts';
   import { episodeDetails, readPaymentFeed, sameFeed, type FeedRead } from '../../lib/feed/payment-details.ts';
   import { TipFeedChanged, type TipFeed } from '../../lib/feed/tip-feeds.ts';
   import { qrRecipient, UNUSABLE_MESSAGE, type ValueBlock } from '../../lib/value.ts';
@@ -59,13 +60,22 @@
    * anything on the way fails, it is a plain boost, and is called one. "Zap" is said only when it
    * can be one; the code itself says which it is (`invoice.zap`).
    */
+  let amount = $state(1000);
+  let message = $state('');
   let zapTarget = $state.raw<ZapTarget | null>(null);
   /** The episode's and show's ids, only as they may be said in public (as comments name them). */
-  const zapIds = ZAPS ? publicZapIds(episode, show) : {};
+  const zapIds = ZAPS ? publicZapIds(episode, show, (key) => comments.idsArePublic(key)) : {};
   /** The zap request this boost would sign now (relays and all), or null: then it is a plain boost. */
   const zapPlan = (now: number) => (ZAPS ? planZap({ enabled: ZAPS, target: zapTarget, address: recipient?.address, paired: app.nostrPaired, approved: app.nostrApproved, relays: app.config.nostrRelays, sats: amount, message, ...zapIds, now }) : null);
+  /**
+   * The message as last edited was said to be public if this is a zap (its editor's hint said so).
+   * A message whose editor didn't say that is never signed: the boost stays a plain one.
+   */
+  let messageDisclosed = $state(false);
+  /** The zap target is being looked up: it could still become a zap. */
+  let zapLookupPending = $state(false);
   /** What the screen says: "Zap" only when a zap request can really be made. */
-  const zapShown = $derived(ZAPS ? zapPlan(0) : null);
+  const zapShown = $derived(ZAPS && (!cleanBoostMessage(message) || messageDisclosed) ? zapPlan(0) : null);
   const canZap = $derived(ZAPS && !!zapShown);
   /** The first zap is public: said until a zap's code has been shown once. */
   const ZAP_NOTICE_SEEN = 'sofa-podcasts:zap-public-seen';
@@ -77,15 +87,16 @@
     $effect(() => {
       const address = recipient?.address, block = value;
       zapTarget = null;
+      zapLookupPending = false;
       if (!address || !block || !app.nostrPaired || !app.nostrApproved) return;
       let current = true;
-      void zapApi.zapTarget(block).then((r) => { if (current && r.target?.address === address) zapTarget = r.target; }).catch(() => undefined);
+      zapLookupPending = true;
+      void zapApi.zapTarget(block).then((r) => { if (current && r.target?.address === address) zapTarget = r.target; }).catch(() => undefined)
+        .finally(() => { if (current) zapLookupPending = false; });
       return () => { current = false; };
     });
   }
 
-  let amount = $state(1000);
-  let message = $state('');
   let alsoNostr = $state(false);
   /** The Nostr note, exactly as the review shows it: only that is posted, and only if all of it was paid. */
   let note = $state.raw<EventTemplate | null>(null);
@@ -174,11 +185,16 @@
   const left = $derived(invoice ? Math.max(0, Math.ceil((showUntil - now) / 1000)) : 0);
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
+  const MESSAGE_HINT = 'Optional. The podcaster sees it with your boost, if their wallet takes messages.';
+  const MESSAGE_HINT_ZAP = 'Optional. As a zap it is public on Nostr, with your account, as well as going to the podcaster.';
+  const MESSAGE_HINT_MAYBE_ZAP = 'Optional. The podcaster sees it, and if this becomes a zap it is also public on Nostr with your account.';
   function editMessage() {
+    // Said as it stands when the editor opens: a zap, possibly one (still being looked up), or not.
+    const couldZap = ZAPS && !!recipient && app.nostrPaired && app.nostrApproved && zapLookupPending;
+    const hint = ZAPS && zapPlan(0) ? MESSAGE_HINT_ZAP : couldZap ? MESSAGE_HINT_MAYBE_ZAP : MESSAGE_HINT;
     app.router.openDialog({
-      kind: 'keyboard', title: 'Boost message', value: message, submitLabel: 'Done',
-      hint: ZAPS && canZap ? 'Optional. As a zap it is public on Nostr, with your account, as well as going to the podcaster.' : 'Optional. The podcaster sees it with your boost, if their wallet takes messages.',
-      onSubmit: (v) => { message = v.slice(0, 500); app.router.closeDialog(); },
+      kind: 'keyboard', title: 'Boost message', value: message, submitLabel: 'Done', hint,
+      onSubmit: (v) => { message = v.slice(0, 500); messageDisclosed = hint !== MESSAGE_HINT; app.router.closeDialog(); },
     });
   }
 

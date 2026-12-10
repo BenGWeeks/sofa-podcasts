@@ -147,32 +147,43 @@ export interface PaymentResult {
 export const cleanBoostMessage = (message: unknown): string => (typeof message === 'string' ? message.replace(/\p{Cc}/gu, ' ').trim().slice(0, 500) : '');
 
 /**
- * A zap receipt's relay, as it may be named in public: wss only, without any login, query or
- * fragment (a relay address can carry an access token), normalised (lower-case host, no default
- * port, no lone "/"). null: not one.
+ * A zap receipt's relay, as it may be named in public: wss only, a host (and port) and nothing
+ * else. A relay address with a login, a query, a fragment or any path is left out, not cleaned: a
+ * path can be an invite or access code as well as a query. Normalised: lower-case host, no default
+ * port, no "/". null: not one.
  */
 export function publicZapRelay(raw: unknown): string | null {
   if (typeof raw !== 'string' || raw.length > 512) return null;
   let url: URL;
   try { url = new URL(raw.trim()); } catch { return null; }
-  if (url.protocol !== 'wss:' || !url.hostname) return null;
-  return `wss://${url.host}${url.pathname === '/' ? '' : url.pathname}`;
+  if (url.protocol !== 'wss:' || !url.hostname || url.username || url.password || url.search || url.hash || url.pathname !== '/') return null;
+  // "?" or "#" with nothing after them leave no search or hash: still not a plain address.
+  if (/[?#]/.test(raw)) return null;
+  return `wss://${url.host}`;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The podcast ids a zap request may name (NIP-73), by their `k`. */
 export const ZAP_ID_KINDS = ['podcast:item:guid', 'podcast:guid'] as const;
 /**
+ * An episode guid that, on its own (whatever feed it came from), may be named in public: 1 to 200
+ * characters, no control characters, not an address of any kind (`scheme://`, `www.`), and no
+ * word that is a long code (16 or more letters and digits, with a digit: a subscriber's token
+ * looks like that). The page also passes it through publicGuid and the show's provenance first.
+ */
+export function isPublicEpisodeGuid(guid: string): boolean {
+  if (guid.length < 1 || guid.length > 200 || /\p{Cc}/u.test(guid)) return false;
+  if (/[a-z][a-z0-9+.-]*:\/\/|\bwww\./i.test(guid)) return false;
+  return guid.split(/[^a-z0-9]+/i).every((word) => word.length < 16 || !/\d/.test(word));
+}
+
+/**
  * Is `value` a podcast id a zap request may carry in an `i` tag, for this `k`? The show's is its
- * podcast:guid, a lower-case UUID; the episode's a guid of at most 200 characters, with no
- * control characters (already passed by publicGuid on the page).
+ * podcast:guid, a lower-case UUID; the episode's a guid that isPublicEpisodeGuid passes.
  */
 export function isZapPodcastId(kind: string, value: unknown): boolean {
   if (typeof value !== 'string') return false;
   if (kind === 'podcast:guid') return value.startsWith('podcast:guid:') && UUID.test(value.slice('podcast:guid:'.length));
-  if (kind === 'podcast:item:guid') {
-    const id = value.slice('podcast:item:guid:'.length);
-    return value.startsWith('podcast:item:guid:') && id.length > 0 && id.length <= 200 && !/\p{Cc}/u.test(id);
-  }
+  if (kind === 'podcast:item:guid') return value.startsWith('podcast:item:guid:') && isPublicEpisodeGuid(value.slice('podcast:item:guid:'.length));
   return false;
 }

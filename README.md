@@ -441,8 +441,9 @@ one of these must hold, or it is a plain QR boost, said as "Boost to", with no e
 
 - The recipient's Lightning address takes zaps: its LNURL-pay answer has `allowsNostr: true`
   and a valid `nostrPubkey`. Its NIP-05 (`/.well-known/nostr.json?name=` on the same name and
-  domain, answered by that host itself: a redirect is refused) names a valid key for the
-  recipient, which is who is zapped.
+  domain, answered by that host itself with a 2xx status: a redirect is refused) names a valid
+  key for the recipient, which is who is zapped. Any Lightning address answer counts only with
+  a 2xx status.
 - A Nostr signer is paired, and posting from your account is approved.
 - At least one relay can be named in public (below).
 - The screen said "Zap" when OK was pressed. The choice is fixed then: a zap target that turns
@@ -452,23 +453,29 @@ one of these must hold, or it is a plain QR boost, said as "Boost to", with no e
 
 Everything in the zap request becomes public with the receipt, so it names only what may be:
 
-- The relays, wss only, with any login, query or fragment taken off.
+- The relays: only those that are a plain `wss://` host (and port). A relay address with a
+  login, a query, a fragment or any path is left out, because a path can be an invite code.
 - The amount in msats, and the recipient's `p`.
 - The boost message, as its content.
-- The episode and show, as NIP-73 `i` and `k` tags, only through the public-id checks comments
-  use: the show's podcast:guid (a UUID), and then the episode's guid if it may be said in
-  public. A private feed's ids are left out.
+- The episode and show, as NIP-73 `i` and `k` tags, only as comments name them. The show must
+  be known to be public, by every address it goes by: opened from a public directory, or its
+  comments turned on past the warning. Then come the show's podcast:guid (a UUID), and the
+  episode's guid if it may be said in public, and on its own is neither an address nor a long
+  code. Otherwise neither id is named.
 
 Before the first zap the screen says exactly that, for example "Public on Nostr: your account,
-the amount, your message and this episode." The message editor says a zap's message is public.
+the amount, your message and this episode." The message editor says a zap's message is public,
+or, while the zap target is still being looked up, that it will be if this becomes a zap. A
+message edited when the editor said neither is never signed: the boost stays a plain one.
 
 The server accepts the request only in exactly the form the page makes:
 
 - NIP-01's seven fields, in order, with no other bytes.
-- One `p` and one `amount` (two elements each), and one `relays` list (1 to 8, each in its
-  public form).
-- `i`/`k` pairs naming public podcast ids.
-- A valid signature, this amount, the message and a recent time.
+- One `p` and one `amount` (two elements each), and one `relays` list (1 to 8, each a plain
+  host, no repeats).
+- At most one `i` per kind, each a public podcast id (an episode id is also checked on its own:
+  no address, no long code), each with exactly one `k` naming its kind. No other `k`.
+- A valid signature, this amount, the message and a recent whole-second time.
 
 Only then are those exact bytes put in the LNURL callback's `nostr` parameter, with no comment.
 The invoice is then checked as for any QR boost, except that its description hash must be the

@@ -29,11 +29,15 @@ export interface ZapIds {
 }
 
 /**
- * The episode's and the show's ids for a zap, as comments name them: only with the show's public
- * podcast:guid (episode guids are reused), and only ids that may be said in public. A feed whose
- * ids could be the listener's own (a private feed's link as its guid) gives none.
+ * The episode's and the show's ids for a zap, as comments name them. Only for a show known to be
+ * public (`isPublicShow`: the comments' check, a public directory or turned on past the warning),
+ * for every address the show goes by: a feed added by address may be a private one whose ids are
+ * the listener's own. Then only with the show's public podcast:guid (episode guids are reused),
+ * and only ids that may be said in public. Anything less: no ids at all.
  */
-export function publicZapIds(episode: Episode, show?: Show): ZapIds {
+export function publicZapIds(episode: Episode, show: Show | undefined, isPublicShow: (showKey: string) => boolean): ZapIds {
+  const keys = [...new Set([episode.showKey, show?.key].filter((k): k is string => !!k))];
+  if (!keys.length || !keys.every((k) => isPublicShow(k))) return {};
   const showGuid = publicShowGuid(episode, show)?.toLowerCase();
   const episodeGuid = showGuid ? publicGuid(episode, show) : undefined;
   return { ...(showGuid ? { showGuid } : {}), ...(episodeGuid ? { episodeGuid } : {}) };

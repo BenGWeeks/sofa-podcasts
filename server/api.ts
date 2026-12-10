@@ -112,6 +112,9 @@ export function createApi(deps: ApiDeps) {
       throw e;
     }
     if (!got.finalUrl.startsWith('https://')) throw new LnurlError('The Lightning address is not https');
+    // Only a successful answer counts: an error page's JSON (a NIP-05 key, a pay request, an
+    // invoice) is not taken as the answer.
+    if (!(got.status >= 200 && got.status < 300)) throw new LnurlError('The Lightning address did not answer');
     try { return JSON.parse(got.body) as unknown; } catch { throw new LnurlError('The Lightning address did not answer'); }
   };
   // Not even made while both are locked off; without WALLET no wallet file is read, no keyring asked.
