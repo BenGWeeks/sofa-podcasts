@@ -4,20 +4,16 @@
    * name, short npub: shown, not focusable), then Nostr settings and Sign out. Up and Down move
    * between them; Back closes it, and focus goes back to the account button.
    */
-  import { onMount } from 'svelte';
   import { app } from '../../lib/app.svelte.ts';
+  import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import { accountName, shortNpub } from '../../lib/nostr/account.ts';
   import { focusEl } from '../../lib/nav/focus.ts';
   import Avatar from '../parts/Avatar.svelte';
 
+  let { dialog }: { dialog: Extract<Dialog, { kind: 'account' }> } = $props();
   const router = app.router;
   const pubkey = $derived(app.nostrPubkey ?? '');
   const name = $derived(pubkey ? accountName(pubkey, app.account) : '');
-
-  // Signed out in another window while this is open: nothing left to show.
-  onMount(() => {
-    if (!app.nostrPubkey) router.closeDialog();
-  });
 
   function settings() {
     const key = app.nostrPaired ? 'n-unpair' : 'n-pair';
@@ -35,6 +31,8 @@
       kind: 'confirm', title: 'Sign out?', confirmLabel: 'Sign out', danger: true,
       body: 'Sofa Podcasts forgets your signer and stops posting. Nothing is deleted; you can sign in again at any time.',
       onConfirm: () => { app.unpairNostr(); app.toast('Signed out'); },
+      // For the account this menu was opened for: if that changes, the question goes (App).
+      pairing: dialog.pairing,
     }));
   }
 </script>

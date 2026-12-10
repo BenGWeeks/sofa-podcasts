@@ -102,7 +102,7 @@ export const isProfile = (k: unknown): k is AccountProfile => typeof k === 'obje
 export const MAX_ACCOUNTS = 4;
 export const ACCOUNTS_KEY = 'sofa-podcasts:accounts';
 
-export interface AccountStore { load(pubkey: string): Kept | null; save(pubkey: string, kept: Kept): void }
+export interface AccountStore { load(pubkey: string): Kept | null; save(pubkey: string, kept: Kept): void; forget(pubkey: string): void }
 
 /** In localStorage, read back through the same rules: what is kept is never trusted more than what came. */
 export function localAccountStore(storage: Pick<Storage, 'getItem' | 'setItem'>, key = ACCOUNTS_KEY): AccountStore {
@@ -120,6 +120,10 @@ export function localAccountStore(storage: Pick<Storage, 'getItem' | 'setItem'>,
       const entries = Object.entries({ ...all(), [pubkey]: { ...kept, seen: Date.now() } })
         .sort(([, x], [, y]) => (Number(y.seen) || 0) - (Number(x.seen) || 0)).slice(0, MAX_ACCOUNTS);
       try { storage.setItem(key, JSON.stringify(Object.fromEntries(entries))); } catch { /* full: for this session only */ }
+    },
+    forget(pubkey) {
+      const { [pubkey]: _, ...rest } = all();
+      try { storage.setItem(key, JSON.stringify(rest)); } catch { /* unwritable: nothing more to do */ }
     },
   };
 }

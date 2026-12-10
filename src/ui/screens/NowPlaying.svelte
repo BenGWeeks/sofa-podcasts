@@ -98,7 +98,7 @@
         <button class="btn" data-focusable data-key="np-queue" onclick={() => router.openTab({ name: 'library' })}><Icon name="queue" />Up next ({upNext})</button>
         <!-- Whenever a way to tip is on: Boost's own read of the feed decides if this show can be tipped (never saved data). -->
         {#if (QR_BOOSTS || WALLET)}<button class="btn" data-focusable data-key="np-boost" disabled={!p.episode} onclick={() => router.openDialog({ kind: 'boost', episode: p.episode!, show: p.show })}><Icon name="bolt" />Boost</button>{/if}
-        <button class="btn" data-focusable data-key="np-share" onclick={() => router.openDialog({ kind: 'share', episode: p.episode!, show: p.show })}><Icon name="share" />Share</button>
+        <button class="btn" data-focusable data-key="np-share" onclick={() => router.openDialog({ kind: 'share', episode: p.episode!, show: p.show, pairing: app.pairing })}><Icon name="share" />Share</button>
         {#if said && (said.status === 'loading' || said.status === 'ready' || said.status === 'ready-partial' || said.status === 'failed')}<button class="btn" data-focusable data-key="np-comments" disabled={!said.comments.length} onclick={() => router.openDialog({ kind: 'episode', episode: p.episode!, show: p.show, focus: 'comments' })}><Icon name="comments" />Comments{said.comments.length ? ` (${said.comments.length})` : ''}</button>{/if}
       </div>
     </div>

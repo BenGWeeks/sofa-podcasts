@@ -63,10 +63,15 @@ async function back() {
 const sk = generateSecretKey(), ME = getPublicKey(sk);
 let relayProfile: Record<string, unknown> | null = { display_name: 'Ben W', name: 'ben', picture: 'https://pics.example/ben.jpg' };
 let answering = true;
+/** Set: the next lookup waits for it to be resolved. */
+let hold: Promise<void> | null = null;
 const asked: string[][] = [];
+const askedRelays: string[][] = [];
 const reader: RelayReader = {
-  query: async (_relays, filters) => {
+  query: async (relays, filters) => {
     asked.push(filters[0]!.authors!);
+    askedRelays.push(relays);
+    if (hold) await hold;
     if (!answering) throw new Error('No relay answered');
     const who = filters[0]!.authors![0]!;
     return { events: relayProfile && who === ME ? [finalizeEvent({ kind: 0, created_at: Math.floor(Date.now() / 1000) - 10, tags: [], content: JSON.stringify(relayProfile) }, sk)] : [], complete: true };
@@ -110,17 +115,45 @@ describe('the header', () => {
     expect(focused()).toBe('account');
   });
 
-  it('signed in, shows their picture and display name, asked for once a session', async () => {
-    asked.length = 0;
+  it('signed in, shows their picture and display name, asked once, of the configured relays only', async () => {
+    asked.length = askedRelays.length = 0;
     await signIn();
     expect(says()).toBe('Ben W');
     expect(account().querySelector('img')!.getAttribute('src')).toBe('https://pics.example/ben.jpg');
     expect(asked).toEqual([[ME]]);
+    expect(askedRelays).toEqual([['wss://relay.example']]);
+    // The same pairing written again by another window: not asked again.
+    const same = localStorage.getItem(NOSTR_KEY)!;
+    dispatchEvent(new StorageEvent('storage', { key: NOSTR_KEY, newValue: same }));
+    await settle();
+    expect(asked).toEqual([[ME]]);
+  });
+
+  it('signing out forgets the profile (kept and this session’s), so signing in again asks again', async () => {
+    asked.length = 0;
+    await signIn();
+    expect(JSON.parse(localStorage.getItem('sofa-podcasts:accounts')!)[ME].name).toBe('Ben W');
     app.unpairNostr(); await settle();
     expect(says()).toBe('Sign in');
+    expect(JSON.parse(localStorage.getItem('sofa-podcasts:accounts') ?? '{}')[ME]).toBeUndefined();
     await signIn();
     expect(says()).toBe('Ben W');
-    expect(asked).toEqual([[ME]]); // known this session (and kept on the TV): not asked again
+    expect(asked).toEqual([[ME], [ME]]);
+  });
+
+  it('a lookup still running when they sign out comes to nothing', async () => {
+    app.unpairNostr(); // (forgets what the last test kept)
+    let answer = () => {};
+    hold = new Promise((r) => { answer = r; });
+    await signIn();
+    expect(says()).toMatch(/^npub1/);
+    app.unpairNostr(); await settle();
+    hold = null;
+    answer();
+    await settle();
+    expect(JSON.parse(localStorage.getItem('sofa-podcasts:accounts') ?? '{}')[ME]).toBeUndefined();
+    expect(app.account).toBeNull();
+    expect(says()).toBe('Sign in');
   });
 
   it('with no profile, goes by a short npub and its initial', async () => {
@@ -242,5 +275,82 @@ describe('another window', () => {
     await settle();
     expect(app.nostrPaired).toBe(false);
     expect(says()).toBe('Sign in');
+  });
+});
+
+describe('a dialog for the signed-in account, when the account changes', () => {
+  const OTHER = getPublicKey(generateSecretKey());
+  /** Another window pairs someone else (or, with null, signs out). */
+  async function elsewhere(user: string | null) {
+    const value = JSON.stringify({ session: user ? { ...session(user), clientSecret: 'd'.repeat(64) } : null, settings: { approvedAt: null, shareStatus: false } });
+    localStorage.setItem(NOSTR_KEY, value);
+    dispatchEvent(new StorageEvent('storage', { key: NOSTR_KEY, newValue: value }));
+    await settle();
+  }
+  async function openSignOut() {
+    account().focus();
+    await ok();
+    layOut();
+    await press('ArrowDown');
+    await ok();
+    await settle();
+    expect(document.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe('Sign out?');
+  }
+
+  it('Sign out, open for one account, goes when another signs in elsewhere, and signs nobody out', async () => {
+    await signIn();
+    await openSignOut();
+    await elsewhere(OTHER);
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(app.toasts.map((t) => t.text)).toContain('Signed-in account changed');
+    expect(app.nostr.session?.userPubkey).toBe(OTHER);
+  });
+
+  it('Sign out confirmed in the moment the account changed: signs nobody out', async () => {
+    await signIn();
+    await openSignOut();
+    // Paired as someone else, and Sign out pressed before anything else has happened.
+    app.nostr.adopt(signer(), { ...session(OTHER), clientSecret: 'e'.repeat(64) });
+    app.nostrChanged();
+    [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((b) => b.textContent === 'Sign out')!.click();
+    await settle();
+    expect(app.nostr.session?.userPubkey).toBe(OTHER);
+    expect(app.toasts.map((t) => t.text)).toContain('Signed-in account changed');
+    expect(app.router.dialogs).toHaveLength(0);
+  });
+
+  it('the account menu goes when they are signed out in another window', async () => {
+    await signIn();
+    account().focus();
+    await ok();
+    expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['account']);
+    await elsewhere(null);
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(says()).toBe('Sign in');
+    expect(focused()).toBe('account');
+  });
+
+  it('Allow posting, open for one account, never allows another', async () => {
+    await signIn();
+    app.router.openTab({ name: 'settings' });
+    await settle();
+    byKey('n-approve')!.click();
+    await settle();
+    expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['confirm']);
+    await elsewhere(OTHER);
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(app.nostr.approved).toBe(false);
+  });
+
+  it('Share, open for one account, goes when another signs in, and posts nothing', async () => {
+    await signIn();
+    const publish = vi.spyOn(app.nostr, 'publish');
+    const episode = { id: 'e', showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false };
+    app.router.openDialog({ kind: 'share', episode, pairing: app.pairing });
+    await settle();
+    await elsewhere(OTHER);
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(publish).not.toHaveBeenCalled();
+    publish.mockRestore();
   });
 });

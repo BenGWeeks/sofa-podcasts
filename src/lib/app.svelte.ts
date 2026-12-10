@@ -13,6 +13,7 @@ import { Sources } from './sources.svelte.ts';
 import { NOSTR_KEY, NostrClient, RelayPublisher, SocketReader, StatusController, localNostrStorage, shareNote, boostNote, type SharedItem } from './nostr/index.ts';
 import { fetchAccount, isProfile, localAccountStore, NO_PROFILE, type AccountProfile, type Kept } from './nostr/account.ts';
 import type { RelayReader } from './nostr/comments.ts';
+import type { SavedSession } from './nostr/signer.ts';
 import { forgetBrowserPayments } from './payments/legacy.ts';
 import type { BoostRequest, PaymentMeta, PaymentResult, PreparedPayment, WalletStatus } from '../../shared/payments.ts';
 import { Player } from './player/player.svelte.ts';
@@ -45,6 +46,13 @@ class App {
   nostrApproved = $state(false);
   nostrShareStatus = $state(false);
   nostrPubkey = $state<string | null>(null);
+  /**
+   * Which pairing this is (an id, the same while the pairing is unchanged; null: none). An open
+   * dialog that acts for the signed-in account (Sign out, Allow posting, Share) is bound to it.
+   */
+  pairing = $state<string | null>(null);
+  #pairingIds = new WeakMap<SavedSession, string>();
+  #pairingCount = 0;
   /** The signed-in key's own profile (kind 0): its name and picture, for the header. */
   account = $state.raw<AccountProfile | null>(null);
   /** Reads the profile from the relays (tests put a pretend one here). */
@@ -63,7 +71,8 @@ class App {
   player: Player;
 
   #toastId = 0;
-  #started = false;
+  /** The server's config has loaded: its relays are the ones to ask (never the built-in ones). */
+  #relaysKnown = false;
   #accounts = localAccountStore(globalThis.localStorage);
   /**
    * What this session's profile lookups came to, per key: the profile (or the kept one, if newer),
@@ -71,7 +80,8 @@ class App {
    * looked up, is not asked about again this session. Only the newest few are remembered.
    */
   #accountOutcomes = new Map<string, Kept | { failed: true; profile: AccountProfile | null }>();
-  #accountAsking = new Set<string>();
+  /** Lookups running, per key: a lookup whose key was signed out of since comes to nothing. */
+  #accountAsking = new Map<string, symbol>();
   #retryTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
@@ -94,17 +104,19 @@ class App {
 
   async start(): Promise<void> {
     this.router.start();
+    // Paired or unpaired in another window (or tab) of this app: the header follows. Listened for
+    // before anything is waited for, then storage is read again for whatever changed before.
+    addEventListener('storage', (e) => { if (e.key === NOSTR_KEY || e.key === null) this.#reloadNostr(); });
+    this.#reloadNostr();
     try {
       this.config = await api.config();
       this.sources.fromServer(this.config.sources, !!this.config.sourcesUnreadable);
+      this.#relaysKnown = true;
     } catch {
       this.serverOk = false;
       this.sources.serverDown();
     }
-    this.#started = true;
     this.#knowAccount();
-    // Paired or unpaired in another window (or tab) of this app: the header follows.
-    addEventListener('storage', (e) => { if (e.key === NOSTR_KEY || e.key === null) { this.nostr.reload(); this.#syncNostr(); } });
     await this.refreshWallet();
     await this.library.load();
     if (Object.keys(this.library.shows).length) void this.refreshLibrary();
@@ -136,6 +148,11 @@ class App {
       this.config.sourcesUnreadable = config.sourcesUnreadable;
       this.sources.fromServer(config.sources, !!config.sourcesUnreadable);
       this.serverOk = true;
+    }
+    if (!this.#relaysKnown) {
+      this.config.nostrRelays = config.nostrRelays;
+      this.#relaysKnown = true;
+      this.#knowAccount();
     }
   }
 
@@ -218,7 +235,24 @@ class App {
 
   // --- Nostr ---
 
+  /** The id of the pairing the client holds now. */
+  #pairingId(): string | null {
+    const session = this.nostr.session;
+    if (!session) return null;
+    if (!this.#pairingIds.has(session)) this.#pairingIds.set(session, `pairing-${++this.#pairingCount}`);
+    return this.#pairingIds.get(session)!;
+  }
+
+  #reloadNostr(): void {
+    this.nostr.reload();
+    this.#syncNostr();
+  }
+
   #syncNostr(): void {
+    const was = this.nostrPubkey, now = this.nostr.session?.userPubkey ?? null;
+    // Signed out of (here, or in another window): this session's word on it goes too.
+    if (was && was !== now) this.#forgetAccount(was);
+    this.pairing = this.#pairingId();
     this.nostrPaired = this.nostr.paired;
     this.nostrApproved = this.nostr.approved;
     this.nostrShareStatus = this.nostr.settings.shareStatus;
@@ -232,10 +266,19 @@ class App {
     const outcome = this.#accountOutcomes.get(pubkey), kept = this.#accounts.load(pubkey);
     const known = outcome && 'failed' in outcome ? outcome.profile : outcome;
     this.account = isProfile(known) ? known : isProfile(kept) ? kept : null;
-    // Asked once the relays to ask are known (the server's config), once a session per key.
-    if (!this.#started || outcome || this.#accountAsking.has(pubkey)) return;
-    this.#accountAsking.add(pubkey);
-    void this.#askAccount(pubkey).finally(() => this.#accountAsking.delete(pubkey));
+    // Asked once the server's config has loaded, only of its relays (none: not asked), once a
+    // session per key.
+    if (!this.#relaysKnown || !this.config.nostrRelays.length || outcome || this.#accountAsking.has(pubkey)) return;
+    const token = Symbol(pubkey);
+    this.#accountAsking.set(pubkey, token);
+    void this.#askAccount(pubkey, token).finally(() => { if (this.#accountAsking.get(pubkey) === token) this.#accountAsking.delete(pubkey); });
+  }
+
+  /** Forget this session's lookup of a key (and one still running comes to nothing); `stored`: its kept profile too. */
+  #forgetAccount(pubkey: string, stored = false): void {
+    this.#accountOutcomes.delete(pubkey);
+    this.#accountAsking.delete(pubkey);
+    if (stored) this.#accounts.forget(pubkey);
   }
 
   #accountOutcome(pubkey: string, outcome: Kept | { failed: true; profile: AccountProfile | null }): void {
@@ -244,17 +287,20 @@ class App {
     for (const k of this.#accountOutcomes.keys()) { if (this.#accountOutcomes.size <= MAX_ACCOUNT_OUTCOMES) break; this.#accountOutcomes.delete(k); }
   }
 
-  async #askAccount(pubkey: string): Promise<void> {
-    const relays = (this.config.nostrRelays.length ? this.config.nostrRelays : DEFAULT_RELAYS).slice(0, MAX_PROFILE_RELAYS);
+  async #askAccount(pubkey: string, token: symbol): Promise<void> {
+    const relays = this.config.nostrRelays.slice(0, MAX_PROFILE_RELAYS);
     let newest: AccountProfile | null;
+    const current = () => this.#accountAsking.get(pubkey) === token;
     try {
       newest = await fetchAccount(pubkey, { relays, reader: this.accountReader });
     } catch {
+      if (!current()) return;
       // Nobody answered: what was shown stays shown, for the rest of the session.
       const kept = this.#accounts.load(pubkey);
       this.#accountOutcome(pubkey, { failed: true, profile: this.nostrPubkey === pubkey ? this.account : isProfile(kept) ? kept : null });
       return;
     }
+    if (!current()) return; // signed out of meanwhile: nothing kept
     const had = this.#accounts.load(pubkey);
     const now: Kept = isProfile(had) && (!newest || had.at >= newest.at) ? had : newest ?? had ?? NO_PROFILE;
     this.#accountOutcome(pubkey, now);
@@ -263,9 +309,19 @@ class App {
   }
 
   /** Forget the signer straight away. Clearing a live status is tried behind the scenes. */
+  /** Sign out: the pairing and approval go, and so does what this TV kept of the account's profile. */
   unpairNostr(): void {
+    const pubkey = this.nostrPubkey;
     void this.nostr.unpair(this.status.drop());
+    if (pubkey) this.#forgetAccount(pubkey, true);
     this.#syncNostr();
+  }
+
+  /** Is this still the pairing a dialog was opened with? If not, say so (the dialog acts for nobody). */
+  stillSignedIn(pairing: string | null | undefined): boolean {
+    if (pairing === this.#pairingId()) return true;
+    this.toast('Signed-in account changed');
+    return false;
   }
 
   /** Off stops a status that is still waiting to be signed, then clears the one that is showing. */

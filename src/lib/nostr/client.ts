@@ -110,13 +110,14 @@ export class NostrClient {
 
   /**
    * Another window changed what is saved (paired, unpaired, allowed posting): take it as it is
-   * now. A signer for a pairing that is no longer the saved one is let go.
+   * now. The same pairing keeps its session (the same object: a post waiting for the phone goes
+   * on); a signer for a pairing that is no longer the saved one is let go.
    */
   reload(): void {
     const loaded = this.#storage.load(), was = this.session, now = loaded.session;
     const same = !!was && !!now && was.clientSecret === now.clientSecret && was.userPubkey === now.userPubkey && was.bunker.pubkey === now.bunker.pubkey;
     if (!same && this.#signer) { const old = this.#signer; this.#signer = null; void old.close?.().catch(() => undefined); }
-    this.session = now;
+    this.session = same ? was : now;
     this.settings = loaded.settings;
   }
 

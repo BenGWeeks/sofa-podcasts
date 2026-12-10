@@ -25,7 +25,7 @@ beforeEach(() => {
   app.nostrPaired = app.nostrApproved = true;
   vi.spyOn(app.nostr, 'approve').mockReturnValue();
   vi.spyOn(app, 'nostrChanged').mockReturnValue();
-  component = mount(ShareDialog, { target: document.body, props: { dialog: { kind: 'share', episode, show: undefined } } });
+  component = mount(ShareDialog, { target: document.body, props: { dialog: { kind: 'share', episode, show: undefined, pairing: app.pairing } } });
   flushSync();
 });
 const press = () => { document.querySelector<HTMLElement>('.btn.primary')!.click(); flushSync(); };
@@ -70,7 +70,7 @@ describe('closing Share', () => {
     expect(template.tags).toEqual([]);
     expect(template.content).toBe('Listening to a podcast episode'); // no titles in posts, for now
     document.body.innerHTML = '';
-    const dialog = mount(ShareDialog, { target: document.body, props: { dialog: { kind: 'share', episode: ep, show } } });
+    const dialog = mount(ShareDialog, { target: document.body, props: { dialog: { kind: 'share', episode: ep, show, pairing: app.pairing } } });
     flushSync();
     expect([...document.querySelectorAll('.note')].map((n) => n.textContent)).toEqual([template.content]);
     expect(document.body.textContent).toContain('That is the whole post');

@@ -10,14 +10,21 @@
  */
 import type { Episode, Show } from '../types.ts';
 
+/**
+ * The Nostr pairing a dialog acts for (app.pairing: an id for it, never its contents; null: none).
+ * A dialog with one is closed if the pairing changes while it is open, and acts for nobody else
+ * (App, ConfirmDialog, ShareDialog).
+ */
+export type Pairing = string | null;
+
 export type Dialog =
   | { kind: 'keyboard'; title: string; value?: string; hint?: string; submitLabel?: string; secret?: boolean; onSubmit: (value: string) => void | Promise<void> }
-  | { kind: 'confirm'; title: string; body: string; confirmLabel: string; cancelLabel?: string; danger?: boolean; onConfirm: () => void | Promise<void> }
+  | { kind: 'confirm'; title: string; body: string; confirmLabel: string; cancelLabel?: string; danger?: boolean; onConfirm: () => void | Promise<void>; pairing?: Pairing }
   | { kind: 'boost'; episode: Episode; show?: Show }
-  | { kind: 'share'; episode: Episode; show?: Show }
+  | { kind: 'share'; episode: Episode; show?: Show; pairing: Pairing }
   | { kind: 'pair' }
   /** The header's account menu (signed in): who, Nostr settings, Sign out. */
-  | { kind: 'account' }
+  | { kind: 'account'; pairing: Pairing }
   | { kind: 'add-wallet' }
   /** Sofa is listening for a search: Back (or Cancel) stops it. */
   | { kind: 'listen'; onText: (text: string) => void }
@@ -109,6 +116,14 @@ export class Router {
     if (!this.dialogs.length) { after?.(); return; }
     this.#afterClose = after ?? null;
     this.back();
+  }
+
+  /** Close the dialog at `index` and every one above it, as Back would (each one's `whenLeaving` first). */
+  closeDialogsFrom(index: number): void {
+    const closing = this.dialogs.slice(Math.max(0, index));
+    if (!closing.length) return;
+    for (const d of closing.reverse()) d.onLeaving?.();
+    history.go(-closing.length);
   }
 
   /**

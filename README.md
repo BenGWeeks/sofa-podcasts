@@ -310,10 +310,17 @@ pressed the button (its bar shows). Don't run this on a PC whose other users you
 Relays come from `NOSTR_RELAYS` in `.env` (wss:// only).
 
 Once signed in, the top right shows your picture and name from your Nostr profile (kind 0:
-display name, else name, else a short npub). It is read from those relays only, once a session
-per account, and kept on the TV for the last four accounts. The picture is shown only from a
-public https address. Pressing it opens a menu with **Nostr settings** and **Sign out**, which
-asks first, then forgets the pairing, the same as Unpair.
+display name, else name, else a short npub). It is read only from those configured relays, once
+the server's config has loaded (with none configured, or the server not answering, it isn't
+asked for, and the short npub shows). It is asked once while you are signed in, and kept on the
+TV for the last four accounts. The picture is shown only from a public https address, loaded
+straight from there without a referrer. Pressing it opens a menu with **Nostr settings** and
+**Sign out**, which asks first, then forgets the pairing (the same as Unpair) and what the TV
+kept of your profile: signing in again reads it afresh.
+
+Sign out, Unpair, Allow posting, Share and the account menu each act only for the account
+signed in when they were opened: if another window pairs someone else or signs out meanwhile,
+they close and say "Signed-in account changed".
 
 ## Run it on the TV, inside Sofa
 

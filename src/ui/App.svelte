@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { QR_BOOSTS, WALLET } from '../../shared/features.ts';
   import { app } from '../lib/app.svelte.ts';
   import { focusContent, focusEl, focusInitial, focusables, moveFocus, topScope } from '../lib/nav/focus.ts';
@@ -119,6 +119,15 @@
     }, soon);
   }
 
+  // A dialog acting for the signed-in account (Sign out, Allow posting, Share, the account menu)
+  // goes if the account does: paired as someone else, or signed out, here or in another window.
+  $effect(() => {
+    const pairing = app.pairing;
+    const index = router.dialogs.findIndex(({ dialog }) => 'pairing' in dialog && dialog.pairing !== undefined && dialog.pairing !== pairing);
+    if (index < 0) return;
+    untrack(() => { router.closeDialogsFrom(index); app.toast('Signed-in account changed'); });
+  });
+
   // Place focus after every screen change, and in every newly opened dialog.
   let lastDialogs = 0;
   let lastEntry: unknown = null;
@@ -211,7 +220,7 @@
   {:else if dialog.kind === 'listen'}<ListenDialog {dialog} />
   {:else if dialog.kind === 'share'}<ShareDialog {dialog} />
   {:else if dialog.kind === 'pair'}<PairDialog />
-  {:else if dialog.kind === 'account'}<AccountMenu />
+  {:else if dialog.kind === 'account'}<AccountMenu {dialog} />
   {:else if dialog.kind === 'episode'}<EpisodeDialog {dialog} />
   {/if}
 {/each}

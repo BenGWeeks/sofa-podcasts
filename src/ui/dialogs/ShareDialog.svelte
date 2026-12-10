@@ -16,6 +16,8 @@
   onDestroy(() => closed.abort());
 
   async function post() {
+    // Prepared for the account signed in when it opened: another one never posts it.
+    if (!app.stillSignedIn(dialog.pairing)) { app.router.closeDialog(); return; }
     phase = 'signing';
     try {
       if (!app.nostr.approved) { app.nostr.approve(); app.nostrChanged(); }
