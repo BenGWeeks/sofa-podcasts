@@ -462,20 +462,21 @@ Payment settings an earlier version kept in the browser are deleted when the app
 and checks the server as built: the QR routes, and no wallet, boost or pairing route, with no
 wallet file, keyring, wallet pairing or NWC client ever made (a build with both off has no
 payment route at all). `tests/payments-qr-only.test.ts` checks the page in this state. After
-the build, `npm run check` scans `dist/` (`scripts/check-build.ts`): the QR paths must be
-there, and no wallet string (`nostr+walletconnect`, `/api/wallet`, `/api/boost`, the add-wallet
-screen, the wallet's steps) or zap string (`/api/qr/zap-target`, `sign_event:9734`, the zap
-notices) may be.
+the build, `npm run check` scans `dist/` (`scripts/check-build.ts`): the QR paths and the
+zaps' (`/api/qr/zap-target`, `sign_event:9734`) must be there, and no wallet string
+(`nostr+walletconnect`, `/api/wallet`, `/api/boost`, the add-wallet screen, the wallet's steps)
+may be.
 
 They stay off until Ben has approved a first real payment. For trying the screens there is a
 test build, `npm run build:unlocked` (into `dist-unlocked/`, with `shared/features.unlocked.ts`,
 both on); `npm start` never serves it, and its server must be made with
 `createApi({ features: { qrBoosts: true, wallet: true } })` and fakes, as the tests do.
 
-### Zaps (`ZAPS`, off)
+### Zaps (`ZAPS`, on)
 
-A third constant, `ZAPS`, is `false`. On, a QR boost goes as a NIP-57 zap where it can. Every
-one of these must hold, or it is a plain QR boost, said as "Boost to", with no error:
+A third constant, `ZAPS`, is `true` (Ben approved switching it on with the pairing fix). A QR
+boost goes as a NIP-57 zap where it can. Every one of these must hold, or it is a plain QR
+boost, said as "Boost to", with no error:
 
 - The recipient's Lightning address takes zaps: its LNURL-pay answer has `allowsNostr: true`
   and a valid `nostrPubkey`. Its NIP-05 (`/.well-known/nostr.json?name=` on the same name and
@@ -547,7 +548,8 @@ asked for `sign_event:9734` only when `ZAPS` is on. Zap receipts (kind 9735) are
 yet, so the screen never says "Zapped".
 
 With `ZAPS` off there is no `/api/qr/zap-target` route, and no zap request is made or passed
-on. The release scan requires `ZAPS = false` and that the build holds none of the zap code.
+on. The release scan requires `ZAPS = true` and that the app holds the zap target route and the
+zap permission; scanned as off, the build may hold none of the zap code.
 `tests/zaps.test.ts` and `tests/zaps-dialog.test.ts` cover it.
 
 Every answer from a Lightning address counts only with a 2xx status. This covers the LNURL pay

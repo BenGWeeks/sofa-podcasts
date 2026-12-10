@@ -4,12 +4,12 @@
 // on made-up builds.
 //
 // - The flags are the real exports of shared/features.ts (imported, not read as text), and must be
-//   exactly QR_BOOSTS = true, WALLET = false and ZAPS = false.
+//   exactly QR_BOOSTS = true, WALLET = false and ZAPS = true.
 // - The app is what index.html loads (comments taken out): its module script, then every script
 //   and stylesheet reachable from it. That app must hold the QR paths. No file anywhere in the
 //   build may hold the wallet's: no NWC connection string, no wallet or boost route, no add-wallet
-//   screen or steps. Nor the zaps': no zap target route, no signer permission for zap requests,
-//   no zap notice.
+//   screen or steps. The zaps are on: the app must hold the zap target route and the signer
+//   permission for zap requests.
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +21,8 @@ export const DIST = join(fileURLToPath(new URL('..', import.meta.url)), 'dist');
 export const WALLET_ONLY = ['nostr+walletconnect', '/api/wallet', '/api/boost', 'Add a wallet', 'Decide later', 'It went through', 'Sending through your wallet'];
 /** Strings only the zaps' code holds. */
 export const ZAP_ONLY = ['/api/qr/zap-target', 'sign_event:9734', 'Public on Nostr', 'Approve the zap', 'As a zap it is public', 'if this becomes a zap'];
+/** Strings the zaps' code must bring (ZAPS on). */
+export const ZAP_MARKERS = ['/api/qr/zap-target', 'sign_event:9734'];
 /** Strings only the QR boost's code holds. */
 export const QR_MARKERS = ['/api/qr/invoice', '/api/qr/paid', '/api/payment-details', 'Show QR code for'];
 
@@ -35,7 +37,7 @@ export function scanBuild(dir: string, flags: { QR_BOOSTS: boolean; WALLET: bool
   const problems: string[] = [];
   if (flags.QR_BOOSTS !== true) problems.push(`QR_BOOSTS must be true in this version (it is ${flags.QR_BOOSTS})`);
   if (flags.WALLET !== false) problems.push(`WALLET must be false in this version (it is ${flags.WALLET})`);
-  if (flags.ZAPS !== false) problems.push(`ZAPS must be false in this version (it is ${flags.ZAPS})`);
+  if (flags.ZAPS !== true) problems.push(`ZAPS must be true in this version (it is ${flags.ZAPS})`);
 
   /** A path the page asks for ("/assets/x.js", "./x.js", "assets/x.js"), as a file in the build, or null. */
   const inBuild = (ref: string, from: string): string | null => {
@@ -66,13 +68,14 @@ export function scanBuild(dir: string, flags: { QR_BOOSTS: boolean; WALLET: bool
   }
   const app = [...reachable].map((f) => readFileSync(f, 'utf8')).join('\n');
   for (const s of QR_MARKERS) if (!app.includes(s)) problems.push(`the app index.html loads lacks "${s}"`);
+  if (flags.ZAPS) for (const s of ZAP_MARKERS) if (!app.includes(s)) problems.push(`the app index.html loads lacks "${s}" (ZAPS is on)`);
 
   const files = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? files(join(d, f)) : [join(d, f)]));
   for (const file of existsSync(dir) ? files(dir) : []) {
     if (!/\.(js|mjs|html|css|json|webmanifest|svg|map|txt)$/.test(file)) continue;
     const text = readFileSync(file, 'utf8');
     for (const s of WALLET_ONLY) if (text.includes(s)) problems.push(`${file.slice(dir.length + 1)} holds "${s}" (WALLET is off)`);
-    for (const s of ZAP_ONLY) if (text.includes(s)) problems.push(`${file.slice(dir.length + 1)} holds "${s}" (ZAPS is off)`);
+    if (!flags.ZAPS) for (const s of ZAP_ONLY) if (text.includes(s)) problems.push(`${file.slice(dir.length + 1)} holds "${s}" (ZAPS is off)`);
   }
   return { problems, loaded: reachable.size };
 }
@@ -85,5 +88,5 @@ if (asScript) {
     console.error(problems.join('\n'));
     process.exit(1);
   }
-  console.log(`build matches this version: QR boosts on, wallet and zaps off (${loaded} files loaded from index.html)`);
+  console.log(`build matches this version: QR boosts and zaps on, wallet off (${loaded} files loaded from index.html)`);
 }
