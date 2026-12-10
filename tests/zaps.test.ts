@@ -14,7 +14,7 @@ vi.mock('nostr-tools/nip46', async (original) => ({ ...await original<Record<str
 import { NostrCancelled, NostrClient, NostrNotReady, DEFAULT_NOSTR_SETTINGS, type NostrStorage } from '../src/lib/nostr/client.ts';
 import type { SavedSession, Signer } from '../src/lib/nostr/signer.ts';
 import { isPublicEpisodeGuid } from '../shared/payments.ts';
-import { planZap, publicZapIds, signZap, ZAP_SIGN_TIMEOUT_MS, zapDisclosure, zapRequest, type ZapPlan } from '../src/lib/nostr/zap.ts';
+import { narrowZapIds, planZap, publicZapIds, signZap, ZAP_SIGN_TIMEOUT_MS, zapDisclosure, zapRequest, type ZapPlan } from '../src/lib/nostr/zap.ts';
 import type { Episode, Show } from '../src/lib/types.ts';
 import { QrBoosts } from '../server/payments/qr.ts';
 import { requestInvoice } from '../server/payments/lnurl.ts';
@@ -81,11 +81,13 @@ describe('the zap request (kind 9734)', () => {
   });
 
   it('an episode id must be public out of context too: no address, no long code', () => {
-    for (const ok of ['ep-1', 'e', '7d9f5b8e-3c1a-4b2e-9f60-1a2b3c4d5e6f', 'episode-32', 'tag:example.com,2024:ep-1']) expect(isPublicEpisodeGuid(ok), ok).toBe(true);
+    for (const ok of ['ep-1', 'e', '7d9f5b8e-3c1a-4b2e-9f60-1a2b3c4d5e6f', 'episode-32', 'ep_32', 'S01E05']) expect(isPublicEpisodeGuid(ok), ok).toBe(true);
     for (const no of [
       'https://example.com/ep/1', 'http://x.example.com', 'www.example.com', 'ep-3f9a8b7c6d5e4f3a2b1c', 'member0182episode32token', '', 'x'.repeat(201), 'a\u0000b',
       // Links without a scheme, and anything an address is made of.
       '//members.example/episode?token=member-0182', 'members.example/ep?x=1', 'ep/1', 'ep?1', 'ep#1', 'a&b', 'a=b', 'me@example.com', 'Episode 32', 'tab\there',
+      // A host name, or a scheme without slashes: no "." or ":" at all.
+      'member-0182.example.com', 'https:member-0182.example.com', 'tag:example.com,2024:ep-1', 'ep.32', 'urn:uuid:7d9f5b8e-3c1a-4b2e-9f60-1a2b3c4d5e6f', 'épisode-1',
     ]) expect(isPublicEpisodeGuid(no), no).toBe(false);
   });
 
@@ -157,6 +159,28 @@ describe('what the first zap says is public (zapDisclosure)', () => {
     expect(zapDisclosure(planZap(plan())!)).toBe('Public on Nostr: your account, the amount, your message and this episode.');
     expect(zapDisclosure(planZap(plan({ message: '' }))!)).toBe('Public on Nostr: your account, the amount and this episode.');
     expect(zapDisclosure(planZap(plan({ message: '', showGuid: undefined, episodeGuid: undefined }))!)).toBe('Public on Nostr: your account and the amount.');
+    // Only the show named (the episode's guid can't be): "this show", not "this episode".
+    expect(zapDisclosure(planZap(plan({ episodeGuid: 'member-0182.example.com' }))!)).toBe('Public on Nostr: your account, the amount, your message and this show.');
+    expect(zapDisclosure(planZap(plan({ message: '', episodeGuid: undefined }))!)).toBe('Public on Nostr: your account, the amount and this show.');
+  });
+});
+
+describe('the ids signed: never more than were shown at OK (narrowZapIds)', () => {
+  const both = { showGuid: SHOW_GUID, episodeGuid: 'ep-1' };
+  it('the same as shown: all of them', () => {
+    expect(narrowZapIds(both, both)).toEqual(both);
+  });
+  it('withdrawn since: removed', () => {
+    expect(narrowZapIds(both, {})).toEqual({});
+    expect(narrowZapIds(both, { showGuid: SHOW_GUID })).toEqual({ showGuid: SHOW_GUID });
+  });
+  it('granted since (none shown): still none', () => {
+    expect(narrowZapIds({}, both)).toEqual({});
+    expect(narrowZapIds({ showGuid: SHOW_GUID }, both)).toEqual({ showGuid: SHOW_GUID });
+  });
+  it('changed since: removed, and an episode never without its show', () => {
+    expect(narrowZapIds(both, { showGuid: SHOW_GUID, episodeGuid: 'ep-2' })).toEqual({ showGuid: SHOW_GUID });
+    expect(narrowZapIds(both, { showGuid: '00000000-0000-4000-8000-000000000000', episodeGuid: 'ep-1' })).toEqual({});
   });
 });
 
@@ -288,6 +312,8 @@ describe('the server’s check of a zap request', () => {
     ['a relay with a path parsing would tidy away', () => signedZap({ tags: [['relays', 'wss://relay.example.com/tenant/..'], ...without('relays')] })],
     ['an episode id without the show’s', () => signedZap({ tags: tags.filter((t) => !(t[0] === 'i' && t[1]!.startsWith('podcast:guid:')) && !(t[0] === 'k' && t[1] === 'podcast:guid')) })],
     ['an episode id that is a link without a scheme', () => signedZap({ tags: [...without('i').filter((t) => t[0] !== 'k'), ['i', 'podcast:item:guid://members.example/episode?token=member-0182'], ['k', 'podcast:item:guid'], ['i', `podcast:guid:${SHOW_GUID}`], ['k', 'podcast:guid']] })],
+    ['an episode id that is a host name', () => signedZap({ tags: [...without('i').filter((t) => t[0] !== 'k'), ['i', 'podcast:item:guid:member-0182.example.com'], ['k', 'podcast:item:guid'], ['i', `podcast:guid:${SHOW_GUID}`], ['k', 'podcast:guid']] })],
+    ['an episode id that is a scheme and host', () => signedZap({ tags: [...without('i').filter((t) => t[0] !== 'k'), ['i', 'podcast:item:guid:https:member-0182.example.com'], ['k', 'podcast:item:guid'], ['i', `podcast:guid:${SHOW_GUID}`], ['k', 'podcast:guid']] })],
     ['an episode id that is a bare host and path', () => signedZap({ tags: [...without('i').filter((t) => t[0] !== 'k'), ['i', 'podcast:item:guid:members.example/ep?x=1'], ['k', 'podcast:item:guid'], ['i', `podcast:guid:${SHOW_GUID}`], ['k', 'podcast:guid']] })],
   ])('%s: not used', (_why, json) => {
     expect(checkZapRequest(json(), want)).toBeNull();

@@ -43,6 +43,17 @@ export function publicZapIds(episode: Episode, show: Show | undefined, isPublicS
   return { ...(showGuid ? { showGuid } : {}), ...(episodeGuid ? { episodeGuid } : {}) };
 }
 
+/**
+ * The ids to sign: those disclosed when OK was pressed, less any whose permission has gone since
+ * (`now`). Never more: an id that turned public after OK was not shown, so it isn't named. An
+ * episode's id only with its show's.
+ */
+export function narrowZapIds(disclosed: ZapIds, now: ZapIds): ZapIds {
+  const showGuid = disclosed.showGuid && disclosed.showGuid === now.showGuid ? disclosed.showGuid : undefined;
+  const episodeGuid = showGuid && disclosed.episodeGuid && disclosed.episodeGuid === now.episodeGuid ? disclosed.episodeGuid : undefined;
+  return { ...(showGuid ? { showGuid } : {}), ...(episodeGuid ? { episodeGuid } : {}) };
+}
+
 export interface ZapRequestInput extends ZapIds {
   /** Who is zapped: the recipient's Nostr key (hex), from the server's zap target. */
   pubkey: string;
@@ -95,7 +106,9 @@ export function planZap(plan: ZapPlan): EventTemplate | null {
 export function zapDisclosure(template: EventTemplate): string {
   const parts = ['your account', 'the amount'];
   if (template.content) parts.push('your message');
-  if (template.tags.some((t) => t[0] === 'i')) parts.push('this episode');
+  const named = (prefix: string) => template.tags.some((t) => t[0] === 'i' && t[1]!.startsWith(prefix));
+  if (named('podcast:item:guid:')) parts.push('this episode');
+  else if (named('podcast:guid:')) parts.push('this show');
   return `Public on Nostr: ${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}.`;
 }
 

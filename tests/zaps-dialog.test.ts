@@ -187,6 +187,21 @@ describe('permission for the ids, withdrawn while the dialog is open', () => {
   });
 });
 
+describe('permission for the ids, granted while OK is being handled', () => {
+  it('granted during the feed check (another tab): the ids shown at OK were none, so none are signed', async () => {
+    comments.setShowAllowed(FEED, false);
+    await open();
+    expect(byKey('zap-public')!.textContent).toBe('Public on Nostr: your account and the amount.');
+    // The feed check on the way is slow; the permission comes during it.
+    const get = app.tipFeeds.get.bind(app.tipFeeds);
+    app.tipFeeds.get = (async (key: string) => { comments.setShowAllowed(FEED, true); await new Promise((r) => setTimeout(r, 30)); return get(key); }) as typeof app.tipFeeds.get;
+    byKey('boost-qr')!.click();
+    await settle(100);
+    const template = sign.mock.calls[0]![0] as EventTemplate;
+    expect(template.tags.map((t) => t[0])).toEqual(['relays', 'amount', 'p']);
+  });
+});
+
 describe('a message is signed only if its editor said it could be public', () => {
   it('edited while the zap target is still being looked up: the editor says it may be public; then it is a zap', async () => {
     let release!: () => void;

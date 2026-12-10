@@ -454,20 +454,25 @@ Everything in the zap request becomes public with the receipt, so it names only 
 
 - The relays: only those written as a plain `wss://` host (and port), then nothing or a single
   "/". A relay address with a login, a query, a fragment or any path is left out, read as
-  written (so `/tenant/..` counts as a path), because a path can be an invite code.
+  written (so `/tenant/..` counts as a path), because a path can be an invite code. The host
+  must be written in plain ASCII letters, digits, dots and hyphens: an IPv6 address or an
+  international (IDN) name in the relay list doesn't count, and with no other relay the boost
+  is a plain one. This is deliberate.
 - The amount in msats, and the recipient's `p`.
 - The boost message, as its content.
 - The episode and show, as NIP-73 `i` and `k` tags, only as comments name them. The show must
   be known to be public, by every address it goes by: opened from a public directory, or its
-  comments turned on past the warning. That permission is read again from storage just before
-  signing: withdrawn in the meantime, even in another tab, and no id is named. Then come the
-  show's podcast:guid (a UUID), and the episode's guid if it may be said in public. On its own
-  the episode's guid must also hold nothing an address is made of (`/ ? # & = @` or white space)
-  and no long code, so a guid that is a link is not named; the show's id still is. Otherwise
-  neither id is named.
+  comments turned on past the warning. Then come the show's podcast:guid (a UUID), and the
+  episode's guid if it may be said in public. On its own the episode's guid must also be a
+  plain token (letters, digits, `-` and `_`, no long code), so a guid that is a link or a host
+  name is not named; the show's id still is. Otherwise neither id is named. The ids signed are
+  at most those on screen when OK was pressed. Permission is read again from storage just
+  before signing, and can only remove them: withdrawn in the meantime, even in another tab, an
+  id is left out; granted in the meantime, it is still not named.
 
 Before the first zap the screen says exactly that, for example "Public on Nostr: your account,
-the amount, your message and this episode." The message editor says a zap's message is public,
+the amount, your message and this episode." It says "this show" when only the show's id is
+named, and neither when no id is. The message editor says a zap's message is public,
 or, while the zap target is still being looked up, that it will be if this becomes a zap. A
 message edited when the editor said neither is never signed: the boost stays a plain one.
 

@@ -168,17 +168,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The podcast ids a zap request may name (NIP-73), by their `k`. */
 export const ZAP_ID_KINDS = ['podcast:item:guid', 'podcast:guid'] as const;
 /**
- * An episode guid that, on its own (whatever feed it came from), may be named in public: 1 to 200
- * characters, no control characters, nothing an address is made of (`/ ? # & = @` or white space,
- * so no link of any kind, with or without a scheme or `//`), not `scheme://` or `www.`, and no
- * word that is a long code (16 or more letters and digits, with a digit: a subscriber's token
- * looks like that). A guid that is a link is then simply not named; the show's id still is. The
- * page also passes it through publicGuid and the show's provenance first.
+ * An episode guid that, on its own (whatever feed it came from), may be named in public: a plain
+ * opaque token of 1 to 200 letters, digits, `-` and `_` (a UUID is one), with no word that is a
+ * long code (16 or more letters and digits, with a digit: a subscriber's token looks like that).
+ * Nothing else: no `.` or `:`, so no host name or link of any kind, with or without a scheme. A
+ * guid like that is simply not named; the show's id still is. The page also passes it through
+ * publicGuid and the show's provenance first.
  */
 export function isPublicEpisodeGuid(guid: string): boolean {
-  if (guid.length < 1 || guid.length > 200 || /\p{Cc}/u.test(guid)) return false;
-  if (/[/?#&=@\s]/u.test(guid)) return false;
-  if (/[a-z][a-z0-9+.-]*:\/\/|\bwww\./i.test(guid)) return false;
+  if (!/^[a-z0-9_-]{1,200}$/i.test(guid)) return false;
   return guid.split(/[^a-z0-9]+/i).every((word) => word.length < 16 || !/\d/.test(word));
 }
 

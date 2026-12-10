@@ -14,7 +14,7 @@
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import { cleanBoostMessage, type PaymentResult, type PreparedPayment, type QrInvoice, type RecentBoost, type ZapTarget } from '../../../shared/payments.ts';
-  import { planZap, publicZapIds, signZap, zapDisclosure } from '../../lib/nostr/zap.ts';
+  import { narrowZapIds, planZap, publicZapIds, signZap, zapDisclosure } from '../../lib/nostr/zap.ts';
   import { comments } from '../comments.ts';
   import { episodeDetails, readPaymentFeed, sameFeed, type FeedRead } from '../../lib/feed/payment-details.ts';
   import { TipFeedChanged, type TipFeed } from '../../lib/feed/tip-feeds.ts';
@@ -208,6 +208,8 @@
     // Zap or Boost is what the screen said when OK was pressed: a zap target that arrives after
     // that never turns a "Boost" into a signature.
     const asZap = ZAPS && canZap;
+    // The ids as on screen now: the most that may be signed (the check before signing only removes).
+    const disclosedIds = asZap ? zapIdsNow() : {};
     error = '';
     busy = true;
     if (check !== 'done' || !value || value.unusable || !(await stillConfirmed())) { busy = false; return; }
@@ -218,8 +220,9 @@
       // of that, and it goes as a plain boost.
       let zap: string | null = null;
       if (asZap) {
-        // Permission for the ids read again now, from storage: withdrawn since, they're left out.
-        const template = zapPlan(Date.now(), zapIdsNow());
+        // Permission for the ids read again now, from storage: withdrawn since, they're left out;
+        // granted since (not shown at OK), they still aren't named.
+        const template = zapPlan(Date.now(), narrowZapIds(disclosedIds, zapIdsNow()));
         if (template) {
           signing = true;
           signAbort = new AbortController();
