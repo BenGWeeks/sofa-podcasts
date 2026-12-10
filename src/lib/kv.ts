@@ -4,6 +4,10 @@ export interface KV {
   get<T>(key: string): Promise<T | undefined>;
   set(key: string, value: unknown): Promise<void>;
   del(key: string): Promise<void>;
+  /** Everything whose key starts with `prefix`, by the rest of its key. */
+  list<T>(prefix: string): Promise<Record<string, T>>;
+  /** Save and delete together: all of it, or none. */
+  change(save: Record<string, unknown>, remove?: string[]): Promise<void>;
 }
 
 export function memoryKV(): KV {
@@ -12,6 +16,12 @@ export function memoryKV(): KV {
     get: async <T>(key: string) => structuredClone(map.get(key)) as T | undefined,
     set: async (key, value) => { map.set(key, structuredClone(value)); },
     del: async (key) => { map.delete(key); },
+    list: async <T>(prefix: string) => Object.fromEntries([...map].filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k.slice(prefix.length), structuredClone(v) as T])),
+    change: async (save, remove = []) => {
+      const copy = structuredClone(save);
+      for (const key of remove) map.delete(key);
+      for (const [key, value] of Object.entries(copy)) map.set(key, value);
+    },
   };
 }
 
@@ -36,5 +46,29 @@ export function idbKV(name = 'sofa-podcasts', store = 'kv'): KV {
     get: <T>(key: string) => run<T | undefined>('readonly', (s) => s.get(key)),
     set: async (key, value) => { await run('readwrite', (s) => s.put(value, key)); },
     del: async (key) => { await run('readwrite', (s) => s.delete(key)); },
+    list: async <T>(prefix: string) => {
+      const out: Record<string, T> = {};
+      await run('readonly', (s) => {
+        const req = s.openCursor(IDBKeyRange.bound(prefix, `${prefix}\uffff`));
+        req.addEventListener('success', () => {
+          const cursor = req.result;
+          if (!cursor) return;
+          out[String(cursor.key).slice(prefix.length)] = cursor.value as T;
+          cursor.continue();
+        });
+        return req;
+      });
+      return out;
+    },
+    change: async (save, remove = []) => {
+      const entries = Object.entries(save);
+      if (!entries.length && !remove.length) return;
+      await run('readwrite', (s) => {
+        let last!: IDBRequest;
+        for (const key of remove) last = s.delete(key);
+        for (const [key, value] of entries) last = s.put(value, key);
+        return last;
+      });
+    },
   };
 }

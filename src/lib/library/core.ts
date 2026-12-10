@@ -27,6 +27,15 @@ export function setPlayed(previous: Progress | undefined, played: boolean, now: 
   return { position: 0, duration: previous?.duration ?? 0, played, updatedAt: now };
 }
 
+/** Progress of episodes that are in no list any more is kept this long. */
+export const KEEP_PROGRESS_DAYS = 180;
+
+/** Ids of progress nothing needs: the episode is in no list, and was last heard long ago. */
+export function staleProgress(progress: Record<string, Progress>, known: (id: string) => boolean, now: number): string[] {
+  const oldest = now - KEEP_PROGRESS_DAYS * 86_400_000;
+  return Object.entries(progress).filter(([id, p]) => p.updatedAt < oldest && !known(id)).map(([id]) => id);
+}
+
 /** Started, not finished, most recently listened first. */
 export function inProgress(progress: Record<string, Progress>, episodes: Map<string, Episode>, limit = 12): Episode[] {
   return Object.entries(progress)
