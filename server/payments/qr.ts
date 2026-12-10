@@ -3,13 +3,15 @@
  * (checked in full by lnurl.ts) and the TV shows it; the person pays it with their phone's
  * wallet, approving it there. Nothing that can spend is on the TV, so no budget is needed. One
  * code pays one recipient: the Lightning address with the largest split. A boost message goes in
- * the invoice's comment only.
+ * the invoice's comment only, or, for a zap (`zaps` on: server/payments/zap.ts), the signed zap
+ * request's content.
  */
 import { createHash } from 'node:crypto';
-import type { QrBoostRequest, QrInvoice } from '../../shared/payments.ts';
+import { cleanBoostMessage, type QrBoostRequest, type QrInvoice, type ZapTarget } from '../../shared/payments.ts';
 import { cleanValueBlock, isUnusable, qrRecipient, UNUSABLE_MESSAGE, type ValueRecipient } from '../../src/lib/value.ts';
 import { clockSynced as systemClockSynced, type ClockSynced } from './clock-sync.ts';
-import { DEFAULT_EXPIRY_SECONDS, requestInvoice, type JsonFetch } from './lnurl.ts';
+import { DEFAULT_EXPIRY_SECONDS, readPayParams, requestInvoice, type JsonFetch } from './lnurl.ts';
+import { checkZapRequest, recipientKey, zapReceiptKey } from './zap.ts';
 
 export const MAX_QR_SATS = 1_000_000;
 /** A code is shown for this long at most, even if its invoice lasts longer. */
@@ -29,9 +31,11 @@ export class QrBoosts {
   #now: () => number;
   #clockSynced: ClockSynced;
   #open = new Map<string, Open>();
+  #zaps: boolean;
 
-  constructor(getJson: JsonFetch, now: () => number = Date.now, synced: ClockSynced = systemClockSynced()) {
+  constructor(getJson: JsonFetch, now: () => number = Date.now, synced: ClockSynced = systemClockSynced(), zaps = false) {
     this.#getJson = getJson;
+    this.#zaps = zaps;
     this.#clockSynced = synced;
     this.#now = now;
   }
@@ -47,14 +51,34 @@ export class QrBoosts {
     return best;
   }
 
+  /**
+   * Can a boost to this value block's QR recipient be a zap? Who it would zap, or null (then it
+   * is a plain boost). Never throws: anything missing or wrong is just "not a zap".
+   */
+  async zapTarget(valueInput: unknown): Promise<ZapTarget | null> {
+    if (!this.#zaps) return null;
+    try {
+      const { address } = QrBoosts.recipient(valueInput);
+      if (!zapReceiptKey((await readPayParams(address, this.#getJson)).raw)) return null;
+      const pubkey = await recipientKey(address, this.#getJson);
+      return pubkey ? { pubkey, address } : null;
+    } catch { return null; }
+  }
+
   async invoice(req: QrBoostRequest): Promise<QrInvoice> {
     const sats = req?.sats;
     if (typeof sats !== 'number' || !Number.isInteger(sats) || sats < 1 || sats > MAX_QR_SATS) throw new QrRefused('Choose a whole number of sats');
     const recipient = QrBoosts.recipient(req?.value);
-    const message = typeof req.message === 'string' ? req.message.replace(/\p{Cc}/gu, ' ').trim().slice(0, 500) : '';
+    const message = cleanBoostMessage(req.message);
     // A code is timed by this PC's clock: only when it is set automatically (NTP) is that trusted.
     if (!await this.#clockSynced()) throw new QrRefused(CLOCK_NOT_SET);
-    const got = await requestInvoice(recipient.address, sats * 1000, message || undefined, this.#getJson, this.#now);
+    // A zap only if the request is exactly one for this boost, to whoever the address names now.
+    let zapRequest: string | undefined;
+    if (this.#zaps && typeof req.zap === 'string') {
+      const target = await this.zapTarget(req.value);
+      if (target && checkZapRequest(req.zap, { p: target.pubkey, amountMsats: sats * 1000, message, now: this.#now() })) zapRequest = req.zap;
+    }
+    const got = await requestInvoice(recipient.address, sats * 1000, message || undefined, this.#getJson, this.#now, zapRequest);
     const now = this.#now();
     this.#sweep();
     const id = crypto.randomUUID();
@@ -64,7 +88,7 @@ export class QrBoosts {
     // Never shown for longer than the invoice's whole signed life (`x`) either: a PC clock that is
     // behind would otherwise think it has longer left than it ever had.
     const lifetimeMs = (got.decoded.expirySeconds ?? DEFAULT_EXPIRY_SECONDS) * 1000;
-    return { id, invoice: got.invoice, recipient: recipient.name || recipient.address, address: recipient.address, sats, expiresAt: got.expiresAt, expiresInMs, showForMs: Math.min(expiresInMs, lifetimeMs, MAX_QR_MS), verifiable: !!got.verify };
+    return { id, invoice: got.invoice, recipient: recipient.name || recipient.address, address: recipient.address, sats, expiresAt: got.expiresAt, expiresInMs, showForMs: Math.min(expiresInMs, lifetimeMs, MAX_QR_MS), verifiable: !!got.verify, zap: got.zap };
   }
 
   /**
@@ -74,7 +98,9 @@ export class QrBoosts {
   async paid(id: unknown): Promise<boolean | null> {
     const open = typeof id === 'string' ? this.#open.get(id) : undefined;
     if (!open?.verify || open.expiresAt < this.#now()) return null;
-    const answer = await this.#getJson(open.verify) as Record<string, unknown>;
+    // Any answer that isn't one (an error status, a failed request): not known yet, asked again.
+    let answer: Record<string, unknown>;
+    try { answer = await this.#getJson(open.verify) as Record<string, unknown>; } catch { return null; }
     if (!answer || typeof answer !== 'object' || answer.status === 'ERROR' || answer.settled !== true) return null;
     if (typeof answer.preimage !== 'string' || !/^[0-9a-f]{64}$/i.test(answer.preimage)) return null;
     return createHash('sha256').update(Buffer.from(answer.preimage, 'hex')).digest('hex') === open.paymentHash ? true : null;

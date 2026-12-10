@@ -8,6 +8,7 @@
  * pairing code or bunker:// string is used to connect and then dropped. There is no code
  * here that accepts, stores or uses an nsec.
  */
+import { ZAPS } from '../../../shared/features.ts';
 import { generateSecretKey, getPublicKey, type EventTemplate, type VerifiedEvent } from 'nostr-tools/pure';
 import { BunkerSigner, createNostrConnectURI, parseBunkerInput, type BunkerPointer } from 'nostr-tools/nip46';
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
@@ -58,8 +59,15 @@ async function finishPairing(signer: BunkerSigner, clientSecret: Uint8Array, sig
   }
 }
 
-/** What this app asks the signer for: notes and statuses, nothing else. */
-export const PERMISSIONS = ['get_public_key', 'sign_event:1', 'sign_event:30315'];
+/**
+ * How long one request to the phone's signer may wait (signing a note, a status, a zap request).
+ * Set on every signer made here, not left to the library's 30 s default: approving a zap on the
+ * phone can take longer.
+ */
+export const NIP46_TIMEOUT_MS = 45_000;
+
+/** What this app asks the signer for: notes and statuses, and zap requests when ZAPS is on; nothing else. */
+export const PERMISSIONS = ['get_public_key', 'sign_event:1', 'sign_event:30315', ...(ZAPS ? ['sign_event:9734'] : [])];
 
 export class SignerInputError extends Error {}
 
@@ -102,7 +110,7 @@ export function startPairing(options: PairingOptions): Pairing {
   const uri = pairingUri(clientSecret, secret, options);
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), options.timeoutMs ?? 5 * 60_000);
-  const session = BunkerSigner.fromURI(clientSecret, uri, {}, abort.signal)
+  const session = BunkerSigner.fromURI(clientSecret, uri, { timeout: NIP46_TIMEOUT_MS }, abort.signal)
     .then((signer) => finishPairing(signer, clientSecret, abort.signal))
     .finally(() => clearTimeout(timer));
   return { uri, session, cancel: () => { clearTimeout(timer); abort.abort(); } };
@@ -115,12 +123,12 @@ export async function connectBunker(input: string, signal: AbortSignal = new Abo
   if (!pointer) throw new SignerInputError('That bunker:// string could not be read');
   if (signal.aborted) throw new PairingCancelled('Pairing was cancelled');
   const clientSecret = generateSecretKey();
-  const signer = BunkerSigner.fromBunker(clientSecret, pointer);
+  const signer = BunkerSigner.fromBunker(clientSecret, pointer, { timeout: NIP46_TIMEOUT_MS });
   return finishPairing(signer, clientSecret, signal, () => signer.connect());
 }
 
 export function resumeSession(saved: SavedSession): Signer {
-  return BunkerSigner.fromBunker(hexToBytes(saved.clientSecret), saved.bunker) as Signer;
+  return BunkerSigner.fromBunker(hexToBytes(saved.clientSecret), saved.bunker, { timeout: NIP46_TIMEOUT_MS }) as Signer;
 }
 
 export function isSavedSession(value: unknown): value is SavedSession {

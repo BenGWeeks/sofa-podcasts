@@ -26,7 +26,7 @@ import type { Wallet } from './wallet.ts';
 
 export const MAX_BODY = 64 * 1024;
 
-export interface PaymentFeatures { qrBoosts: boolean; wallet: boolean }
+export interface PaymentFeatures { qrBoosts: boolean; wallet: boolean; /** QR boosts as NIP-57 zaps where possible (ZAPS). */ zaps?: boolean }
 
 export interface PaymentRoutesOptions {
   features: PaymentFeatures;
@@ -68,10 +68,12 @@ export const WALLET_ROUTES: ReadonlyArray<readonly [string, string]> = [
   ['POST', '/api/wallet/settings'],
   ['POST', '/api/boost/prepare'], ['POST', '/api/boost/confirm'], ['POST', '/api/boost/cancel'], ['POST', '/api/boost/resolve'], ['POST', '/api/boost/recent'],
 ];
-const routesFor = (f: PaymentFeatures) => [...(f.qrBoosts ? QR_ROUTES : []), ...(f.wallet ? WALLET_ROUTES : [])];
+export const ZAP_ROUTES: ReadonlyArray<readonly [string, string]> = [['POST', '/api/qr/zap-target']];
+const routesFor = (f: PaymentFeatures) => [...(f.qrBoosts ? QR_ROUTES : []), ...(f.qrBoosts && f.zaps ? ZAP_ROUTES : []), ...(f.wallet ? WALLET_ROUTES : [])];
 
 export function paymentRoutes(opts: PaymentRoutesOptions) {
-  const qr = opts.features.qrBoosts ? new QrBoosts(opts.getJson, Date.now, opts.clockSynced) : null;
+  const zaps = !!(opts.features.qrBoosts && opts.features.zaps);
+  const qr = opts.features.qrBoosts ? new QrBoosts(opts.getJson, Date.now, opts.clockSynced, zaps) : null;
   // Not even made without WALLET: no wallet file is read, no keyring asked, no pairing page.
   const wallet = opts.features.wallet ? walletRoutes(opts) : null;
   const prefix = new RegExp(`^/api/(${[...(qr ? ['qr'] : []), ...(wallet ? ['wallet', 'boost'] : [])].join('|') || '(?!)'})(/|$)`);
@@ -79,6 +81,7 @@ export function paymentRoutes(opts: PaymentRoutesOptions) {
   async function handle(method: string, path: string, url: URL, req: IncomingMessage): Promise<unknown> {
     if (qr && path === '/api/qr/invoice') return qr.invoice((await readJson(req)) as never);
     if (qr && path === '/api/qr/paid') return { paid: await qr.paid(url.searchParams.get('id')) };
+    if (qr && zaps && path === '/api/qr/zap-target') return { target: await qr.zapTarget(((await readJson(req)) as { value?: unknown } | null)?.value) };
     if (wallet) return wallet.handle(method, path, url, req);
     throw new HttpError(404, 'Unknown');
   }

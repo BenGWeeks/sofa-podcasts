@@ -9,11 +9,13 @@
    * the server handed out for it.
    */
   import { onMount, untrack } from 'svelte';
-  import { QR_BOOSTS, WALLET } from '../../../shared/features.ts';
-  import { ApiError, qrApi, walletApi } from '../../lib/api.ts';
+  import { QR_BOOSTS, WALLET, ZAPS } from '../../../shared/features.ts';
+  import { ApiError, qrApi, walletApi, zapApi } from '../../lib/api.ts';
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
-  import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost } from '../../../shared/payments.ts';
+  import { cleanBoostMessage, type PaymentResult, type PreparedPayment, type QrInvoice, type RecentBoost, type ZapTarget } from '../../../shared/payments.ts';
+  import { idsWithin, narrowZapIds, planZap, publicZapIds, signZap, zapCategories, zapDisclosure, zapIdsOf, type ZapCategory } from '../../lib/nostr/zap.ts';
+  import { comments } from '../comments.ts';
   import { episodeDetails, readPaymentFeed, sameFeed, type FeedRead } from '../../lib/feed/payment-details.ts';
   import { TipFeedChanged, type TipFeed } from '../../lib/feed/tip-feeds.ts';
   import { qrRecipient, UNUSABLE_MESSAGE, type ValueBlock } from '../../lib/value.ts';
@@ -52,8 +54,67 @@
   const recipient = $derived(QR_BOOSTS && check === 'done' ? qrRecipient(value) : null);
   const AMOUNTS = [100, 500, 1000, 2100, 5000, 10000];
 
+  /**
+   * ZAPS: a QR boost goes as a zap (NIP-57) when the recipient's Lightning address takes zaps and
+   * names their Nostr account, and a signer is paired with posting approved. Otherwise, or if
+   * anything on the way fails, it is a plain boost, and is called one. "Zap" is said only when it
+   * can be one; the code itself says which it is (`invoice.zap`).
+   */
   let amount = $state(1000);
   let message = $state('');
+  let zapTarget = $state.raw<ZapTarget | null>(null);
+  /**
+   * The episode's and show's ids, only as they may be said in public (as comments name them), as
+   * the show's permission stands now: on screen it follows the comments store, and just before
+   * signing it is read again from storage (another tab may have withdrawn it).
+   */
+  const zapIdsNow = () => (ZAPS ? publicZapIds(episode, show, (key) => comments.idsArePublic(key)) : {});
+  /** The zap request this boost would sign (relays and all), or null: then it is a plain boost. */
+  /** The Nostr pairing (signed-in account) this dialog was opened for: a zap is only ever for it. */
+  const openedFor = untrack(() => app.pairing);
+  const zapPlan = (now: number, ids = zapIdsNow()) => (ZAPS ? planZap({ enabled: ZAPS, target: zapTarget, address: recipient?.address, paired: app.nostrPaired && app.pairing === openedFor, approved: app.nostrApproved, relays: app.config.nostrRelays, sats: amount, message, ...ids, now }) : null);
+  /**
+   * The message as last edited was said to be public if this is a zap (its editor's hint said so).
+   * A message whose editor didn't say that is never signed: the boost stays a plain one.
+   */
+  let messageDisclosed = $state(false);
+  /** The zap target is being looked up: it could still become a zap. */
+  let zapLookupPending = $state(false);
+  /** What the screen says: "Zap" only when a zap request can really be made. */
+  const zapShown = $derived(ZAPS && (!cleanBoostMessage(message) || messageDisclosed) ? zapPlan(0) : null);
+  const canZap = $derived(ZAPS && !!zapShown);
+  /** The first zap is public: said until a zap's code has been shown once. */
+  /**
+   * What the notice has said will be public, by kind (account and amount, message, show, episode).
+   * It is said again whenever a zap would first make a kind public that it hasn't said yet.
+   */
+  const ZAP_NOTICE_SEEN = 'sofa-podcasts:zap-public-seen';
+  const readSeen = (): ZapCategory[] => {
+    try { const v = JSON.parse(localStorage.getItem(ZAP_NOTICE_SEEN) ?? '[]') as unknown; return Array.isArray(v) ? v.filter((c): c is ZapCategory => typeof c === 'string') : []; } catch { return []; }
+  };
+  let zapSeen = $state<ZapCategory[]>(ZAPS ? readSeen() : []);
+  const zapNoticeDue = $derived(ZAPS && !!zapShown && zapCategories(zapShown).some((c) => !zapSeen.includes(c)));
+  function noteSeen(categories: ZapCategory[]) {
+    zapSeen = [...new Set([...readSeen(), ...zapSeen, ...categories])];
+    try { localStorage.setItem(ZAP_NOTICE_SEEN, JSON.stringify(zapSeen)); } catch { /* said again next time */ }
+  }
+  /** Waiting for the phone's signer: Back stops the wait (and no zap is made). */
+  let signing = $state(false);
+  let signAbort: AbortController | null = null;
+  if (ZAPS) {
+    $effect(() => {
+      const address = recipient?.address, block = value;
+      zapTarget = null;
+      zapLookupPending = false;
+      if (!address || !block || !app.nostrPaired || !app.nostrApproved) return;
+      let current = true;
+      zapLookupPending = true;
+      void zapApi.zapTarget(block).then((r) => { if (current && r.target?.address === address) zapTarget = r.target; }).catch(() => undefined)
+        .finally(() => { if (current) zapLookupPending = false; });
+      return () => { current = false; };
+    });
+  }
+
   let alsoNostr = $state(false);
   /** The Nostr note, exactly as the review shows it: only that is posted, and only if all of it was paid. */
   let note = $state.raw<EventTemplate | null>(null);
@@ -142,25 +203,73 @@
   const left = $derived(invoice ? Math.max(0, Math.ceil((showUntil - now) / 1000)) : 0);
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
+  const MESSAGE_HINT = 'Optional. The podcaster sees it with your boost, if their wallet takes messages.';
+  const MESSAGE_HINT_ZAP = 'Optional. As a zap it is public on Nostr, with your account, as well as going to the podcaster.';
+  const MESSAGE_HINT_MAYBE_ZAP = 'Optional. The podcaster sees it, and if this becomes a zap it is also public on Nostr with your account.';
   function editMessage() {
+    // Said as it stands when the editor opens: a zap, possibly one (still being looked up), or not.
+    const couldZap = ZAPS && !!recipient && app.nostrPaired && app.nostrApproved && zapLookupPending;
+    const hint = ZAPS && zapPlan(0) ? MESSAGE_HINT_ZAP : couldZap ? MESSAGE_HINT_MAYBE_ZAP : MESSAGE_HINT;
     app.router.openDialog({
-      kind: 'keyboard', title: 'Boost message', value: message, submitLabel: 'Done', hint: 'Optional. The podcaster sees it with your boost, if their wallet takes messages.',
-      onSubmit: (v) => { message = v.slice(0, 500); app.router.closeDialog(); },
+      kind: 'keyboard', title: 'Boost message', value: message, submitLabel: 'Done', hint,
+      onSubmit: (v) => { message = v.slice(0, 500); messageDisclosed = hint !== MESSAGE_HINT; app.router.closeDialog(); },
     });
   }
 
   /** The invoice for the phone to pay. The amount and message can't change while it is fetched. */
   async function showCode() {
     if (busy) return;
+    // Zap or Boost is what the screen said when OK was pressed: a zap target that arrives after
+    // that never turns a "Boost" into a signature.
+    const asZap = ZAPS && canZap;
+    // The ids of the very request the screen (and its notice) shows now: the most that may be
+    // signed. The checks before and after signing only remove.
+    const disclosedIds = asZap && zapShown ? zapIdsOf(zapShown) : {};
     error = '';
     busy = true;
     if (check !== 'done' || !value || value.unusable || !(await stillConfirmed())) { busy = false; return; }
     const asked = { amount, message, address: recipient?.address };
-    // Timed from when it was asked for, not when the answer came: time on the way only shortens it.
-    const askedAt = performance.now(), askedAtWall = Date.now();
     try {
       const using = read;
-      const got = await qrApi.qrInvoice({ sats: amount, message, value });
+      // A zap if it was one on screen: the phone's signer signs the request first. Anything short
+      // of that, and it goes as a plain boost.
+      let zap: string | null = null;
+      let zapped: ZapCategory[] = [];
+      // Still signed in to the account the dialog was opened for (read from storage now)?
+      if (asZap && app.stillSignedIn(openedFor)) {
+        // Permission for the ids read again now, from storage: withdrawn since, they're left out;
+        // granted since (not shown at OK), they still aren't named.
+        const template = zapPlan(Date.now(), narrowZapIds(disclosedIds, zapIdsNow()));
+        if (template) {
+          signing = true;
+          signAbort = new AbortController();
+          zap = await signZap(template, (t, o) => app.nostr.sign(t, o), { signal: signAbort.signal });
+          signing = false;
+          signAbort = null;
+          if (gone) return;
+          zapped = zapCategories(template);
+        }
+      }
+      if (zap) {
+        // Signed: before anything goes to the recipient, everything again. The tip feed and who it
+        // pays must be the same, or nothing is sent at all.
+        const tipFeed = read !== using ? 'changed' : await confirmedIs(using);
+        if (gone) return;
+        if (tipFeed !== 'same' || recipient?.address !== asked.address) {
+          // No code was asked for: there is none on the phone to warn about.
+          if (tipFeed === 'unknown') { codeNotice = cantCheck(); return; }
+          codeNotice = FEED_CHANGED_PLAIN;
+          void checkDetails();
+          return;
+        }
+        // Signed out since, or the ids' permission withdrawn while the phone was signing: that
+        // signature is not used, and it goes as a plain boost.
+        if (!app.stillSignedIn(openedFor) || !idsWithin(zapIdsOf(JSON.parse(zap) as EventTemplate), narrowZapIds(disclosedIds, zapIdsNow()))) { zap = null; zapped = []; }
+      }
+      // Timed from when it was asked for (after any signing), not when the answer came: time on
+      // the way only shortens it.
+      const askedAt = performance.now(), askedAtWall = Date.now();
+      const got = await qrApi.qrInvoice({ sats: amount, message, value, ...(zap ? { zap } : {}) });
       // The feed confirmed for tips changed while it was asked for: this code isn't shown.
       const tipFeed = gone ? 'same' : read !== using ? 'changed' : await confirmedIs(using);
       if (!gone && tipFeed !== 'same') {
@@ -181,11 +290,12 @@
       if (Math.min(showUntil - at, leftOnWall) <= 1000 || clocksDisagree()) { error = 'That code had too little time left. Make a new one.'; return; }
       now = at;
       invoice = got;
+      if (ZAPS && got.zap) noteSeen(zapped);
       codeNotice = ''; // a code that can be vouched for is on screen now
       step = 'qr';
     } catch (e) {
       error = (e as Error).message;
-    } finally { busy = false; }
+    } finally { busy = false; signing = false; signAbort = null; }
   }
 
   /** A sleep, or the PC's clock set, since the code was asked for. */
@@ -364,6 +474,7 @@
   function leave() {
     if (gone) return;
     gone = true;
+    signAbort?.abort();
     hideCode();
     if (WALLET && prepared && step === 'review') void walletApi.cancelBoost(prepared.confirmId).catch(() => undefined);
   }
@@ -524,7 +635,7 @@
     </div>
   {:else if step === 'choose'}
     <p class="muted">
-      {#if recipient}Boost to <b>{recipient.name || recipient.address}</b> ({recipient.address}), paid with your phone’s wallet.{:else}Paid from your wallet.{/if}
+      {#if recipient}{ZAPS && canZap ? 'Zap' : 'Boost to'} <b>{recipient.name || recipient.address}</b> ({recipient.address}), paid with your phone’s wallet.{:else}Paid from your wallet.{/if}
       {#if WALLET && wallet}From the wallet, it is split between {value.recipients.length} recipient{value.recipients.length === 1 ? '' : 's'} as the show asks.{/if}
     </p>
     <div class="row amounts">
@@ -539,6 +650,8 @@
       {/if}
     </div>
     {#if WALLET && wallet}{#each recent as r, i (i)}<p class="warn">{recentText(r)}</p>{/each}{/if}
+    {#if ZAPS && zapShown && zapNoticeDue}<p class="warn" data-key="zap-public">{zapDisclosure(zapShown)}</p>{/if}
+    {#if ZAPS && signing}<p class="muted" data-key="zap-signing">Approve the zap on your phone’s Nostr signer…</p>{/if}
     {#if error}<p class="err">{noRetry(error)}</p>{/if}
     <div class="row">
       <button class="btn" data-focusable onclick={close}>Cancel</button>
@@ -549,7 +662,7 @@
     <div class="pay">
       <QrCode text={`lightning:${invoice.invoice}`.toUpperCase()} />
       <div class="side">
-        <p>Boost to <b>{invoice.recipient}</b>: <b class="amt">{sats(invoice.sats)}</b></p>
+        <p data-key="qr-kind">{ZAPS && invoice.zap ? 'Zap' : 'Boost to'} <b>{invoice.recipient}</b>: <b class="amt">{sats(invoice.sats)}</b></p>
         <p class="muted small address">{invoice.address}</p>
         <p class="muted">Scan it with your phone’s wallet and approve it there.</p>
         <p class="muted small">{invoice.verifiable ? 'This screen will say when the recipient confirms it is paid.' : 'Paid on your phone? Thanks!'} The code goes in {clock(left)}.</p>
