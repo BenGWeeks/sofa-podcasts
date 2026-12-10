@@ -322,6 +322,15 @@ Sign out, Unpair, Allow posting, Share and the account menu each act only for th
 signed in when they were opened: if another window pairs someone else or signs out meanwhile,
 they close and say "Signed-in account changed".
 
+Comments on episodes are read from those relays and also from Fountain's, `wss://relay.fountain.fm`,
+where most podcast comments are. That relay is only read from, for comments: nothing is posted
+to it, and it is never asked about your account or your "now listening" status.
+
+A show whose feed has no `podcast:guid` is matched by the guid the Podcasting 2.0 spec derives
+from its feed address (or Podcast Index's guid for it), but only for shows opened from a public
+directory (Apple or Podcast Index). A show added by its address never is: the derived guid is a
+hash of the address, and a private feed's address could be guessed back from it.
+
 ## Run it on the TV, inside Sofa
 
 Sofa opens web apps in a Chromium app window with a profile of their own, and allows plain

@@ -19,11 +19,11 @@ export function openShow(feedUrl: string, title?: string, image?: string): void 
  * public directory, so its episodes may be asked about on Nostr (Settings → Nostr comments).
  */
 export async function openSummary(r: PodcastSummary): Promise<void> {
-  if (r.feedUrl) { comments.markListed(r.feedUrl, r.source); openShow(r.feedUrl, r.title, r.image); return; }
+  if (r.feedUrl) { comments.markListed(r.feedUrl, r.source, r.podcastGuid); openShow(r.feedUrl, r.title, r.image); return; }
   const from = app.router.current;
   try {
     const feedUrl = await api.feedUrl(r.itunesId ?? '');
-    comments.markListed(feedUrl, r.source);
+    comments.markListed(feedUrl, r.source, r.podcastGuid);
     if (app.router.current === from) openShow(feedUrl, r.title, r.image);
   } catch (e) { app.toast(`Couldn’t open ${r.title}: ${(e as Error).message}`, 'error'); }
 }

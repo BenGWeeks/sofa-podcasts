@@ -596,10 +596,17 @@ describe('fetching', () => {
     expect(reader.calls).toHaveLength(1);
   });
 
-  it('reads from the app’s wss relays, else two public ones', () => {
-    expect(readRelays(['wss://relay.example.com', 'ws://insecure.example.com', 'https://example.com', 'nonsense', 'wss://relay.example.com'])).toEqual(['wss://relay.example.com']);
-    expect(readRelays([])).toEqual(FALLBACK_RELAYS);
+  it('reads from the app’s wss relays, else two public ones, and Fountain’s either way', () => {
+    expect(readRelays(['wss://relay.example.com', 'ws://insecure.example.com', 'https://example.com', 'nonsense', 'wss://relay.example.com'])).toEqual(['wss://relay.example.com', 'wss://relay.fountain.fm']);
+    expect(readRelays([])).toEqual([...FALLBACK_RELAYS, 'wss://relay.fountain.fm']);
     expect(FALLBACK_RELAYS.length).toBeLessThanOrEqual(2);
+    // Fountain's once, even if configured too; at most six configured ones besides.
+    expect(readRelays(['wss://relay.fountain.fm', 'wss://a.example'])).toEqual(['wss://relay.fountain.fm', 'wss://a.example']);
+    expect(readRelays(Array.from({ length: 9 }, (_, i) => `wss://r${i}.example`))).toHaveLength(7);
+    // Read from only: the configured list itself (posting, status, the account) is left as it is.
+    const configured = ['wss://relay.example.com'];
+    readRelays(configured);
+    expect(configured).toEqual(['wss://relay.example.com']);
   });
 });
 
@@ -1100,11 +1107,13 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     expect(a.isListed('https://shows.example.com/2000') && b.isListed('https://shows.example.com/1999')).toBe(true);
   });
 
-  it('a show without a guid: replies to its socialInteract root are still found', async () => {
-    const noGuid = { ...SHOW, podcastGuid: undefined } as Show;
+  it('a show without a guid (added by address, turned on): replies to its socialInteract root are still found', async () => {
+    // (A directory show without one has the spec's derived guid: tests/podcast-guid.test.ts.)
+    const noGuid = { ...SHOW, key: 'https://typed.example.com/feed.xml', feedUrl: 'https://typed.example.com/feed.xml', podcastGuid: undefined } as Show;
     const reader = new FakeReader([sign(alice, 1, [['e', ROOT, '', 'root']], 'Reply to the show'), sign(bob, 1, about, 'Ids only')]);
     const c = store(reader);
-    const s = c.open(ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }), noGuid);
+    c.setShowAllowed(noGuid.key, true);
+    const s = c.open(ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }, noGuid), noGuid);
     await settle();
     expect(s.state.status).toBe('ready');
     expect(s.state.comments.map((x) => x.text)).toEqual(['Reply to the show']);
