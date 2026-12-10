@@ -315,12 +315,16 @@ export class Discovery {
    * looked up (for another chart, or a card being opened) shares that lookup; only the rest are
    * asked for. An address found is never replaced by a lookup that found none.
    */
-  async #lookup(ids: string[]): Promise<Map<string, string>> {
-    const fresh = [...new Set(ids)].filter((id) => !this.#looking.has(id));
-    const shared = [...new Set(ids.flatMap((id) => (this.#looking.has(id) ? [this.#looking.get(id)!] : [])))];
-    let job: Promise<Map<string, string>> | undefined;
+  /**
+   * Feed addresses for these Apple ids: one lookup for those no lookup is under way for, sharing
+   * the ones under way. Each id answers for itself: a lookup that failed (or timed out) fails only
+   * its own ids (in `failed`, with why); what another lookup found is kept.
+   */
+  async #lookup(ids: string[]): Promise<{ feeds: Map<string, string>; failed: Map<string, unknown> }> {
+    const want = [...new Set(ids)];
+    const fresh = want.filter((id) => !this.#looking.has(id));
     if (fresh.length) {
-      job = (async () => {
+      const job = (async () => {
         const found = fromItunes(await this.#apple(`https://itunes.apple.com/lookup?id=${fresh.join(',')}&entity=podcast`, CHART_TIMEOUT_MS));
         return new Map(found.flatMap((r) => (r.itunesId && r.feedUrl ? [[r.itunesId, r.feedUrl] as const] : [])));
       })();
@@ -328,24 +332,33 @@ export class Discovery {
       const done = () => { for (const id of fresh) if (this.#looking.get(id) === job) this.#looking.delete(id); };
       job.then(done, done);
     }
-    // A lookup that failed (or timed out) is passed on, shared or not: "Apple couldn't be reached", never "no feed".
-    const maps = await Promise.all([...(job ? [job] : []), ...shared]);
-    const merged = new Map<string, string>();
-    for (const map of maps) for (const [id, url] of map) if (url && !merged.has(id)) merged.set(id, url);
-    return merged;
+    const asked = new Map(want.map((id) => [id, this.#looking.get(id)!]));
+    const jobs = [...new Set(asked.values())];
+    const settled = new Map(jobs.map((job, i) => [job, i]));
+    const outcomes = await Promise.allSettled(jobs);
+    const feeds = new Map<string, string>();
+    for (const o of outcomes) if (o.status === 'fulfilled') for (const [id, url] of o.value) if (url && !feeds.has(id)) feeds.set(id, url);
+    const failed = new Map<string, unknown>();
+    for (const [id, job] of asked) {
+      const o = outcomes[settled.get(job)!]!;
+      if (!feeds.has(id) && o.status === 'rejected') failed.set(id, o.reason);
+    }
+    return { feeds, failed };
   }
 
   /** Look up the chart's missing feed addresses and save it with them; the list it ends with. */
   async #fillFeeds(id: ChartId, results: PodcastSummary[]): Promise<PodcastSummary[]> {
     try {
       const missing = results.flatMap((r) => (!r.feedUrl && r.itunesId ? [r.itunesId] : []));
-      const feeds = await this.#lookup(missing);
-      if (!feeds.size && missing.length > 5) return results; // an empty answer, not a page of feedless shows
+      const { feeds, failed } = await this.#lookup(missing);
+      if (!feeds.size && !failed.size && missing.length > 5) return results; // an empty answer, not a page of feedless shows
       // Shows Apple lists without a public feed (subscriber-only ones) can't be played here: leave them out.
-      // An address another chart found meanwhile counts too.
-      const filled = this.#withKnownFeeds(results.map((r) => (r.feedUrl ? r : { ...r, feedUrl: feeds.get(r.itunesId!) ?? '' }))).filter((r) => r.feedUrl);
-      // Never a chart without playable cards in place of one that has them.
-      if (!filled.length) return this.#charts.get(this.#key(id))?.results ?? results;
+      // An address another chart found meanwhile counts too. A show whose lookup failed stays, with no
+      // address yet: opening it looks again (and says so if Apple still can't be reached).
+      const filled = this.#withKnownFeeds(results.map((r) => (r.feedUrl ? r : { ...r, feedUrl: feeds.get(r.itunesId!) ?? '' })))
+        .filter((r) => r.feedUrl || failed.has(r.itunesId!));
+      if (!filled.some((r) => r.feedUrl)) return this.#charts.get(this.#key(id))?.results ?? results;
+      // (Never a chart without playable cards in place of one that has them: above.)
       this.#save(id, filled);
       return filled;
     } catch { return results; /* tried again with the next request */ }
@@ -358,9 +371,10 @@ export class Discovery {
     if (known?.feedUrl) return known.feedUrl;
     // The chart's lookup for it is under way: its answer, not a second lookup.
     const saved = () => this.#withKnownFeeds([{ feedUrl: '', itunesId: id, title: '', author: '', image: '', source: 'itunes' }])[0]?.feedUrl || '';
-    let found: string | undefined;
     // A lookup that failed: one another chart's lookup saved meanwhile, else the failure (never "no feed").
-    try { found = (await this.#lookup([id])).get(id); } catch (e) { if (saved()) return saved(); throw e; }
+    const { feeds, failed } = await this.#lookup([id]);
+    const found = feeds.get(id);
+    if (!found && failed.has(id)) { if (saved()) return saved(); throw failed.get(id); }
     // None found: one another chart's lookup saved meanwhile, if any.
     return found || saved();
   }

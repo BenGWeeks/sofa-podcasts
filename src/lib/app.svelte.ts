@@ -92,7 +92,7 @@ class App {
     this.router.start();
     try {
       this.config = await api.config();
-      this.sources.fromServer(this.config.sources);
+      this.sources.fromServer(this.config.sources, !!this.config.sourcesUnreadable);
       // Rebuild with the .env budget default now that we know it.
       this.payments = new PaymentService({
         state: storageStateStore(localStorage),
@@ -117,17 +117,28 @@ class App {
 
   /** Is voice search there now? (Sofa may have started after this page asked.) */
   async checkDictation(): Promise<void> {
-    try {
-      const config = await api.config();
-      this.config.dictation = config.dictation;
-      // The server didn't answer at start: its switches now (until then no source is asked for anything).
-      if (!this.sources.known) {
-        this.config.discovery = config.discovery;
-        this.config.sources = config.sources;
-        this.sources.fromServer(config.sources);
-        this.serverOk = true;
-      }
-    } catch { /* keep what we knew */ }
+    try { this.#useConfig(await api.config()); } catch { /* keep what we knew */ }
+  }
+
+  /**
+   * The config again, if it hasn't loaded yet (the server didn't answer at start): Search and
+   * Settings ask on opening, until it has. Its switches and whether there is a key are used then.
+   */
+  async loadConfig(): Promise<void> {
+    if (this.sources.known) return;
+    try { this.#useConfig(await api.config()); } catch { /* asked again next time */ }
+  }
+
+  #useConfig(config: ServerConfig): void {
+    this.config.dictation = config.dictation;
+    // Not loaded at start: the discovery config now (until then no source is asked for anything).
+    if (!this.sources.known) {
+      this.config.discovery = config.discovery;
+      this.config.sources = config.sources;
+      this.config.sourcesUnreadable = config.sourcesUnreadable;
+      this.sources.fromServer(config.sources, !!config.sourcesUnreadable);
+      this.serverOk = true;
+    }
   }
 
   /**

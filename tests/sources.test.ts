@@ -105,6 +105,18 @@ describe('the switches', () => {
     expect([s.apple, s.lightning, s.failed]).toEqual([true, false, true]); // as the server has it, not the page's last copy
   });
 
+  it('nothing is switched before the config is in, and only the config makes the switches known', async () => {
+    const save = vi.fn(async (c: Partial<{ apple: boolean; lightning: boolean }>) => ({ apple: true, lightning: true, ...c }));
+    const s = new Sources(storage(), () => true, save);
+    await s.set('apple', false);
+    expect(save).not.toHaveBeenCalled();
+    expect(s.known).toBe(false);
+    s.fromServer({ apple: false, lightning: true }, true);
+    expect([s.known, s.unreadable, s.apple]).toEqual([true, true, false]);
+    await s.set('apple', true);
+    expect([s.apple, s.unreadable]).toEqual([true, false]); // saved over: no longer unreadable
+  });
+
   it('a test version’s copy in the browser is removed, never read', () => {
     const st = storage();
     st.setItem(SOURCES_KEY, '{"apple":false,"lightning":false}');
@@ -342,6 +354,46 @@ describe('the screens', () => {
     expect(byKey('search-off')).toBeNull();
     expect(text()).toContain('The app’s server is not answering');
     app.sources.known = true;
+  });
+
+  it('the reviewer’s case: start-up config failed, a Settings press, then Search: the config is asked for and its switches and key used', async () => {
+    const search = vi.spyOn(api, 'search').mockResolvedValue(LIGHTNING);
+    const save = vi.spyOn(api, 'saveSource');
+    app.config = config(false); // nothing known of the key either
+    app.sources.known = false;
+    const fetched = vi.spyOn(api, 'config').mockRejectedValue(new Error('down'));
+    component = mount(Settings, { target: document.body });
+    await settle();
+    expect(fetched).toHaveBeenCalledTimes(1); // Settings asks on opening
+    expect(byKey('src-unknown')).not.toBeNull();
+    expect(byKey('src-apple')!.hasAttribute('disabled')).toBe(true);
+    byKey('src-apple')!.click();
+    await settle();
+    expect(save).not.toHaveBeenCalled(); // no switch is changed before the config is in
+    expect(app.sources.known).toBe(false);
+    await unmount(component);
+    component = null;
+    // The server answers now: Apple off, Lightning on, with a key.
+    fetched.mockResolvedValue({ ...config(true), sources: { apple: false, lightning: true } });
+    (app.router.current as { kept?: unknown }).kept = undefined;
+    component = mount(Search, { target: document.body, props: { query: 'bitcoin' } });
+    await settle();
+    expect(search).toHaveBeenCalledWith('bitcoin', 'podcastindex');
+    expect([app.sources.known, app.sources.apple, app.sources.lightning, app.sources.lightningAvailable]).toEqual([true, false, true, true]);
+  });
+
+  it('Settings says when the saved sources couldn’t be read (both off), until one is changed', async () => {
+    app.config = { ...config(true), sources: { apple: false, lightning: false }, sourcesUnreadable: true };
+    app.sources.fromServer(app.config.sources, true);
+    vi.spyOn(api, 'saveSource').mockImplementation(async (c) => ({ apple: false, lightning: false, ...c }));
+    component = mount(Settings, { target: document.body });
+    await settle();
+    expect(byKey('src-unreadable')!.textContent).toBe('Couldn’t read saved sources; both are off until you change them.');
+    expect([byKey('src-apple')!.textContent, byKey('src-lightning')!.textContent]).toEqual(['Off', 'Off']);
+    byKey('src-apple')!.click();
+    await settle();
+    expect(byKey('src-unreadable')).toBeNull();
+    expect(app.sources.apple).toBe(true);
   });
 
   it('Search with both sources off: says so and asks no one; a pasted feed address still opens', async () => {

@@ -18,6 +18,8 @@
     try { opml = await api.opmlFiles(); } catch { opml = null; }
   }
   void loadOpmlFiles();
+  // The server's config, if it didn't load at start: the switches (and the key) only count once it has.
+  void app.loadConfig();
 
   async function importText(text: string, label: string) {
     const feeds = parseOpml(text);
@@ -162,24 +164,30 @@
       <div><h3>Apple Podcasts (charts and search)</h3>
         <p class="muted small">Trending, News, Comedy and more on Home, and Search while Lightning shows are off.</p>
       </div>
-      <button class="btn" class:on={app.sources.apple} data-focusable data-key="src-apple" aria-pressed={app.sources.apple} onclick={() => void app.sources.set('apple', !app.sources.apple)}>{app.sources.apple ? 'On' : 'Off'}</button>
+      <button class="btn" class:on={app.sources.apple} data-focusable data-key="src-apple" aria-pressed={app.sources.apple} disabled={!app.sources.known} onclick={() => void app.sources.set('apple', !app.sources.apple)}>{app.sources.apple ? 'On' : 'Off'}</button>
     </div>
     <div class="item">
       <div><h3>Lightning shows (Podcast Index)</h3>
-        {#if app.sources.lightningAvailable}
+        {#if !app.sources.known}
+          <p class="muted small">Shown once the app’s server answers.</p>
+        {:else if app.sources.lightningAvailable}
           <p class="muted small">A row of shows whose feeds carry Lightning payment details, so they can be tipped. While this is on, Search uses Podcast Index too.</p>
         {:else}
           <p class="muted small">Add <code>PODCASTINDEX_API_KEY</code> and <code>PODCASTINDEX_API_SECRET</code> to <code>.env</code> on the TV PC, then restart.</p>
         {/if}
       </div>
-      {#if app.sources.lightningAvailable}
+      {#if !app.sources.known}
+        <span class="pill" data-key="src-lightning-waiting">Waiting</span>
+      {:else if app.sources.lightningAvailable}
         <button class="btn" class:on={app.sources.lightning} data-focusable data-key="src-lightning" aria-pressed={app.sources.lightning} onclick={() => void app.sources.set('lightning', !app.sources.lightning)}>{app.sources.lightning ? 'On' : 'Off'}</button>
       {:else}
         <span class="pill needs" data-key="src-lightning-needs">Needs a Podcast Index key</span>
       {/if}
     </div>
+    {#if !app.sources.known}<p class="muted small note" data-key="src-unknown">The app’s server hasn’t answered yet, so no source is contacted. These switch once it does.</p>{/if}
+    {#if app.sources.unreadable}<p class="muted small note" data-key="src-unreadable">Couldn’t read saved sources; both are off until you change them.</p>{/if}
     {#if app.sources.failed}<p class="muted small note" data-key="src-failed">Couldn’t save that setting. Nothing changed.</p>{/if}
-    {#if !app.sources.apple && !app.sources.lightning}<p class="muted small note">Both off: Home shows only your own shows, and Search only opens a pasted feed address. Neither source is contacted.</p>{/if}
+    {#if app.sources.known && !app.sources.apple && !app.sources.lightning}<p class="muted small note">Both off: Home shows only your own shows, and Search only opens a pasted feed address. Neither source is contacted.</p>{/if}
   </div>
 
   {#if PAYMENTS}

@@ -59,6 +59,8 @@ export interface SourceSwitches {
 export interface ServerConfig {
   /** The discovery switches as the server keeps them. */
   sources: SourceSwitches;
+  /** The saved switches couldn't be read at start: both are off until the owner changes one. */
+  sourcesUnreadable?: true;
   /** Sofa's control socket is there: voice search can be offered. */
   dictation: boolean;
   /** `podcastindex` when a Podcast Index key is set in .env (only that: the key never reaches the page). */

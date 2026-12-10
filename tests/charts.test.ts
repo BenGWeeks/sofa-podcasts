@@ -183,6 +183,39 @@ describe('charts', () => {
     expect(await d.feedFor('1')).toBe('https://example.com/1');
   });
 
+  it('a shared lookup that times out fails only its own shows: another lookup’s feed address is kept, and each card answers for itself', async () => {
+    const pending: { ok: (v: unknown) => void; no: (e: Error) => void }[] = [];
+    const lookups: string[] = [];
+    let appleDown = false;
+    const get = vi.fn((url: string) => {
+      if (url.includes('/rss/toppodcasts')) return Promise.resolve({ feed: { entry: url.includes('genre=') ? [entry('1', 'One'), entry('2', 'Two')] : [entry('1', 'One')] } });
+      if (url.includes('/lookup')) {
+        lookups.push(url);
+        if (appleDown) return Promise.reject(new Error('Apple unavailable'));
+        return new Promise((ok, no) => { pending.push({ ok, no }); });
+      }
+      return Promise.reject(new Error('no'));
+    });
+    const d = new Discovery({ country: 'gb' }, get);
+    await d.chart('top');
+    await settle();
+    await d.chart('news'); // shares show 1's lookup, asks for show 2 alone
+    await settle();
+    expect(lookups.map((u) => new URL(u).searchParams.get('id'))).toEqual(['1', '2']);
+    pending[1]!.ok({ results: [{ collectionId: 2, feedUrl: 'https://example.com/2', collectionName: 'Two' }] });
+    await settle();
+    pending[0]!.no(new Error('timed out'));
+    await settle();
+    appleDown = true;
+    // Show 2's address was kept: no lookup needed, even with Apple down.
+    const before = lookups.length;
+    expect(await d.feedFor('2')).toBe('https://example.com/2');
+    expect(lookups.length).toBe(before);
+    // Show 1 is still on News (its lookup failed, not "no feed"), and opening it says Apple can't be reached.
+    expect((await d.chart('news')).map((r) => [r.title, r.feedUrl])).toEqual([['One', ''], ['Two', 'https://example.com/2']]);
+    await expect(d.feedFor('1')).rejects.toThrow('Apple unavailable');
+  });
+
   it('two charts with the same show share one lookup for it; a feed address found is never replaced by an empty answer', async () => {
     const answers: ((v: unknown) => void)[] = [];
     const lookups: string[] = [];

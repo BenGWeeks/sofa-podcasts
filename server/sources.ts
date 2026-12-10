@@ -45,16 +45,41 @@ export class Switches implements SourceGate {
   #state: SourceSwitches;
   #controllers: Record<DiscoverySource, AbortController> = { itunes: new AbortController(), podcastindex: new AbortController() };
   #onError: (e: unknown) => void;
+  /** The saved file is there but couldn't be read: both are off until the owner changes one. */
+  #unreadable = false;
 
-  /** `file`: where they are kept (null: only in memory). Both are on until switched off. */
+  /**
+   * `file`: where they are kept (null: only in memory). With no file yet, both are on until
+   * switched off. A file that is there but can't be read or understood fails closed: both off
+   * (an opt-out may be in it), said in Settings, until a change is saved over it.
+   */
   constructor(file: string | null, hasKey: boolean, onError: (e: unknown) => void = () => undefined) {
     this.#file = file;
     this.#hasKey = hasKey;
     this.#onError = onError;
-    let saved: Partial<SourceSwitches> = {};
-    try { if (file) saved = cleanSwitches(JSON.parse(readFileSync(file, 'utf8'))); } catch { /* none yet, or damaged: both on */ }
-    this.#state = { apple: true, lightning: true, ...saved };
+    this.#state = { apple: true, lightning: true };
+    if (!file) return;
+    let text: string;
+    try { text = readFileSync(file, 'utf8'); } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return; // none saved yet
+      this.#failClosed(e);
+      return;
+    }
+    try {
+      const saved: unknown = JSON.parse(text);
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('not a set of switches');
+      this.#state = { ...this.#state, ...cleanSwitches(saved) };
+    } catch (e) { this.#failClosed(e); }
   }
+
+  #failClosed(e: unknown): void {
+    this.#state = { apple: false, lightning: false };
+    this.#unreadable = true;
+    this.#onError(e);
+  }
+
+  /** The saved switches couldn't be read at start, and none has been changed since. */
+  get unreadable(): boolean { return this.#unreadable; }
 
   /** The switches as saved (Lightning's is kept even without a key; it only counts with one). */
   get(): SourceSwitches { return { ...this.#state }; }
@@ -78,6 +103,7 @@ export class Switches implements SourceGate {
         writeFileSync(`${this.#file}.tmp`, JSON.stringify(next));
         renameSync(`${this.#file}.tmp`, this.#file);
       } catch (e) { this.#onError(e); throw new SwitchesNotSaved(); }
+      this.#unreadable = false;
     }
     const before = { itunes: this.allowed('itunes'), podcastindex: this.allowed('podcastindex') };
     this.#state = next;

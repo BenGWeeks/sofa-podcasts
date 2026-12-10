@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -202,6 +202,37 @@ describe('the switches: kept by the server, asked at every send', () => {
     const { res, out } = fakeRes();
     await again(Object.assign(Readable.from([Buffer.from('{"apple":true}')]), { headers: { host: '127.0.0.1:5177', 'x-sofa-podcasts': '1' }, method: 'PATCH', url: '/api/sources' }) as unknown as IncomingMessage, res);
     expect(out.status).toBe(403);
+  });
+
+  it('a saved file that is there but can’t be read or understood fails closed: both off, said in the config, until a change is saved', async () => {
+    const damaged: [string, (dir: string) => void][] = [
+      ['not JSON', (dir) => writeFileSync(join(dir, 'sources.json'), '{"apple": fal')],
+      ['not a set of switches', (dir) => writeFileSync(join(dir, 'sources.json'), '[false]')],
+      ['can’t be read', (dir) => mkdirSync(join(dir, 'sources.json'))], // EISDIR: not "none saved yet"
+    ];
+    for (const [label, damage] of damaged) {
+      const dir = mkdtempSync(join(tmpdir(), 'sofa-src-'));
+      damage(dir);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const fetch = directory();
+      vi.stubGlobal('fetch', fetch);
+      try {
+        const api = fresh(dir);
+        const config = JSON.parse((await ask(api, '/api/config')).body);
+        expect([label, config.sources, config.sourcesUnreadable]).toEqual([label, { apple: false, lightning: false }, true]);
+        for (const path of ['/api/search?q=x&source=itunes', '/api/trending', '/api/lightning']) expect((await ask(api, path)).status).toBe(403);
+        expect(fetch).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalled(); // logged
+        if (label === 'can’t be read') continue;
+        // The owner changes one: saved over the damaged file; the other stays off.
+        expect(JSON.parse((await ask(api, '/api/sources', 'PATCH', { apple: true })).body)).toEqual({ apple: true, lightning: false });
+        expect(JSON.parse((await ask(api, '/api/config')).body).sourcesUnreadable).toBeUndefined();
+        expect(JSON.parse((await ask(fresh(dir), '/api/config')).body)).toMatchObject({ sources: { apple: true, lightning: false } });
+      } finally { vi.unstubAllGlobals(); warn.mockRestore(); }
+    }
+    // No file at all yet: both on, nothing said.
+    const none = JSON.parse((await ask(fresh(), '/api/config')).body);
+    expect([none.sources, none.sourcesUnreadable]).toEqual([{ apple: true, lightning: true }, undefined]);
   });
 
   it('a change names one switch and is merged: another tab’s choice of the other is kept', async () => {

@@ -73,7 +73,7 @@ export function createApi(deps: ApiDeps) {
     if (!res.ok) throw new Error(`Directory answered ${res.status}`);
     return res.json() as Promise<unknown>;
   };
-  const switches = new Switches(join(deps.env.dataDir, 'sources.json'), Boolean(deps.env.podcastIndexKey && deps.env.podcastIndexSecret), (e) => log.warn('switches not saved:', e));
+  const switches = new Switches(join(deps.env.dataDir, 'sources.json'), Boolean(deps.env.podcastIndexKey && deps.env.podcastIndexSecret), (e) => log.warn('discovery switches: couldn’t read or save sources.json:', e));
   const discovery = new Discovery({ key: deps.env.podcastIndexKey, secret: deps.env.podcastIndexSecret, country: deps.env.country }, getJson, undefined,
     new FileChartStore(join(deps.env.dataDir, 'charts.json'), (e) => log.warn('charts not saved:', e)), switches);
   /** Refuse a source switched off, whichever tab asks. */
@@ -99,6 +99,7 @@ export function createApi(deps: ApiDeps) {
           const config: ServerConfig = {
             discovery: discovery.mode,
             sources: switches.get(),
+            ...(switches.unreadable ? { sourcesUnreadable: true as const } : {}),
             nostrRelays: deps.env.nostrRelays,
             envWallet: payments && Boolean(deps.env.nwcUrl),
             mockWallet: payments && deps.env.nwcMock,

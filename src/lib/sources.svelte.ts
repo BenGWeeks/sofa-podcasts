@@ -27,8 +27,14 @@ export class Sources {
   #queue: Promise<void> = Promise.resolve();
   #hasKey: () => boolean;
   #save: (change: Partial<SourceSwitches>) => Promise<SourceSwitches>;
-  /** The server has said what they are: until then no source is asked for anything. */
+  /**
+   * The server's config has been loaded (its switches and whether it has a key): until then no
+   * source is asked for anything, and nothing can be switched. Only the config sets this, never
+   * the answer to a change.
+   */
   known = $state(false);
+  /** The server couldn't read the saved switches at start: both off until the owner changes one. */
+  unreadable = $state(false);
   #answered: () => void = () => undefined;
   /** Done when the server has said (or isn't answering: then nothing is known). */
   ready = new Promise<void>((done) => { this.#answered = done; });
@@ -45,16 +51,22 @@ export class Sources {
     this.#save = save;
   }
 
-  /** What the server keeps (its config, or its answer to a change). A switch with a change of ours still on its way keeps showing that. */
-  fromServer(switches: Partial<SourceSwitches> | undefined): void {
+  /** The switches from the server's config: from now on they are known. */
+  fromServer(switches: Partial<SourceSwitches> | undefined, unreadable = false): void {
     if (!switches) return;
+    this.#apply(switches);
+    this.unreadable = unreadable;
+    this.known = true;
+    this.#answered();
+  }
+
+  /** What the server keeps (its config, or its answer to a change). A switch with a change of ours still on its way keeps showing that. */
+  #apply(switches: Partial<SourceSwitches>): void {
     this.#server = { apple: switches.apple ?? true, lightning: switches.lightning ?? true };
     this.#shown = {
       apple: this.#pending.apple ? this.#shown.apple : this.#server.apple,
       lightning: this.#pending.lightning ? this.#shown.lightning : this.#server.lightning,
     };
-    this.known = true;
-    this.#answered();
   }
 
   /** The server didn't answer at start: nothing is asked of any source (it couldn't be anyway). */
@@ -73,17 +85,19 @@ export class Sources {
    * shown as the server keeps it, a refusal (500) too: its answer carries what it still keeps.
    */
   set(name: Switch, on: boolean): Promise<void> {
+    if (!this.known) return Promise.resolve(); // not before the config is in (Settings asks for it)
     this.#pending[name]++;
     this.#shown = { ...this.#shown, [name]: on };
     const job = this.#queue.then(async () => {
       try {
         const kept = await this.#save({ [name]: on });
         this.#pending[name]--;
-        this.fromServer(kept);
+        this.#apply(kept);
+        this.unreadable = false; // saved over
         this.failed = false;
       } catch (e) {
         this.#pending[name]--;
-        this.fromServer((e as { switches?: SourceSwitches }).switches ?? this.#server);
+        this.#apply((e as { switches?: SourceSwitches }).switches ?? this.#server);
         this.failed = true;
       }
     });
