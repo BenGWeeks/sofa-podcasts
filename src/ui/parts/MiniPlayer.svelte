@@ -18,9 +18,9 @@
     </div>
     <div class="small muted time">{formatClock(p.position)} / {formatClock(p.duration)}</div>
     <div class="row">
-      <button class="btn skip" data-focusable data-key="mini-back" onclick={() => p.skip(-SKIP_BACK)} aria-label="Back {SKIP_BACK} seconds"><SkipIcon dir="back" seconds={SKIP_BACK} size="3.2rem" /></button>
+      <button class="btn skip" data-focusable data-key="mini-back" onclick={() => p.skip(-SKIP_BACK)} aria-label="Back {SKIP_BACK} seconds"><SkipIcon dir="back" seconds={SKIP_BACK} size="3.64rem" /></button>
       <button class="btn primary" data-focusable data-key="mini-play" onclick={() => p.toggle()} aria-label={p.playing ? 'Pause' : 'Play'}><Icon name={p.playing ? 'pause' : 'play'} /></button>
-      <button class="btn skip" data-focusable data-key="mini-fwd" onclick={() => p.skip(SKIP_FORWARD)} aria-label="Forward {SKIP_FORWARD} seconds"><SkipIcon dir="forward" seconds={SKIP_FORWARD} size="3.2rem" /></button>
+      <button class="btn skip" data-focusable data-key="mini-fwd" onclick={() => p.skip(SKIP_FORWARD)} aria-label="Forward {SKIP_FORWARD} seconds"><SkipIcon dir="forward" seconds={SKIP_FORWARD} size="3.64rem" /></button>
       <button class="btn" data-focusable data-key="mini-open" onclick={() => app.router.push({ name: 'player' })}>Now playing</button>
     </div>
   </footer>

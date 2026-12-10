@@ -94,6 +94,17 @@ describe.each([
     expect(byKey(`${prefix}-fwd`).querySelector('svg')!.dataset.dir).toBe('forward');
   });
 
+  it('the digits are at least 24 px at 1080p (the app’s minimum; 1rem is 1% of the width)', () => {
+    for (const k of [`${prefix}-back`, `${prefix}-fwd`]) {
+      const svg = byKey(k).querySelector<SVGSVGElement>('svg.skip')!;
+      const rem = /^([\d.]+)rem$/.exec(svg.style.width)?.[1];
+      expect(rem).toBeDefined();
+      const viewBox = Number(svg.getAttribute('viewBox')!.split(' ')[2]);
+      const digits = (Number(rem) * 19.2 * Number(svg.querySelector('text')!.getAttribute('font-size'))) / viewBox;
+      expect(digits).toBeGreaterThanOrEqual(24);
+    }
+  });
+
   it('OK on each skips by its amount', () => {
     const skip = vi.spyOn(app.player, 'skip').mockReturnValue();
     byKey(`${prefix}-back`).click();
