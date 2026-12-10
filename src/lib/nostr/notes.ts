@@ -6,6 +6,7 @@
 import type { EventTemplate } from 'nostr-tools/pure';
 
 export interface SharedItem {
+  /** '' when the titles can't be posted (a private feed's): the post then names no episode. */
   title: string;
   by: string;
   link?: string;
@@ -29,16 +30,22 @@ function externalIds(item: SharedItem): string[][] {
   return tags;
 }
 
+const named = (item: SharedItem): string => (item.title ? `“${item.title}”${item.by ? ` from ${item.by}` : ''}` : 'a podcast episode');
+
 export function shareNote(item: SharedItem, nowSeconds: number): EventTemplate {
   const at = item.position && item.position > 0 ? ` (at ${clock(item.position)})` : '';
-  const lines = [`Listening to “${item.title}” from ${item.by}${at}`];
+  const lines = [`Listening to ${named(item)}${at}`];
   if (item.link) lines.push(item.link);
   return { kind: 1, created_at: nowSeconds, tags: externalIds(item), content: lines.join('\n\n') };
 }
 
-export function boostNote(item: SharedItem, sats: number, message: string, nowSeconds: number): EventTemplate {
-  const lines = [`Boosted “${item.title}” from ${item.by} with ${sats.toLocaleString('en')} sats`];
+/**
+ * A boost's note: only the amount, the owner's message, and the episode's and show's titles (none
+ * for a private feed: see publicTitles). No link, no ids and no tags: what is shown before Send
+ * is all of it.
+ */
+export function boostNote(titles: { title: string; by: string } | undefined, sats: number, message: string, nowSeconds: number): EventTemplate {
+  const lines = [`Boosted ${named({ title: titles?.title ?? '', by: titles?.by ?? '' })} with ${sats.toLocaleString('en')} sats`];
   if (message.trim()) lines.push(`“${message.trim()}”`);
-  if (item.link) lines.push(item.link);
-  return { kind: 1, created_at: nowSeconds, tags: [...externalIds(item), ['t', 'boostagram']], content: lines.join('\n\n') };
+  return { kind: 1, created_at: nowSeconds, tags: [], content: lines.join('\n\n') };
 }

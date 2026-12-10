@@ -8,6 +8,11 @@ export class ApiError extends Error {
   constructor(message: string, status = 0) { super(message); this.status = status; }
 }
 
+/** The server's x-final-url header (encodeURI'd there), or '' if it is missing or bad. */
+function finalUrlOf(res: Response): string {
+  try { return decodeURI(res.headers.get('x-final-url') ?? ''); } catch { return ''; }
+}
+
 async function get(path: string, init: RequestInit = {}): Promise<Response> {
   let res: Response;
   const headers: Record<string, string> = { [CLIENT_HEADER]: '1' };
@@ -31,6 +36,11 @@ export const api = {
   dictate: async (signal: AbortSignal): Promise<DictationReply> => (await get('/api/dictate', { method: 'POST', signal })).json(),
   /** Anything public on the internet, through the server (podcast hosts rarely allow CORS). */
   fetchText: async (url: string): Promise<string> => (await get(`/api/fetch?url=${encodeURIComponent(url)}`)).text(),
+  /** A feed, and the address it was finally read from (after redirects). */
+  fetchFeed: async (url: string): Promise<{ text: string; finalUrl: string }> => {
+    const res = await get(`/api/fetch?url=${encodeURIComponent(url)}`);
+    return { text: await res.text(), finalUrl: finalUrlOf(res) };
+  },
   fetchJson: async (url: string): Promise<unknown> => JSON.parse(await (await get(`/api/fetch?url=${encodeURIComponent(url)}`)).text()),
   opmlFiles: async (): Promise<{ folder: string; files: string[] }> => (await get('/api/opml/local')).json(),
   opmlFile: async (name: string): Promise<string> => (await get(`/api/opml/local?name=${encodeURIComponent(name)}`)).text(),
@@ -61,6 +71,10 @@ export const payApi = {
   cancelBoost: (confirmId: string) => call<{ ok: true }>('POST', '/api/boost/cancel', { confirmId }),
   qrInvoice: (req: QrBoostRequest) => call<QrInvoice>('POST', '/api/qr/invoice', req),
   /** A feed's XML for reading who to pay (https on every hop, never cached). */
-  paymentFeed: async (feedUrl: string): Promise<string> => (await get(`/api/payment-details?feed=${encodeURIComponent(feedUrl)}`)).text(),
+  /** The feed read again for a boost, and the https address it was finally read from. */
+  paymentFeed: async (feedUrl: string): Promise<{ xml: string; finalUrl: string }> => {
+    const res = await get(`/api/payment-details?feed=${encodeURIComponent(feedUrl)}`);
+    return { xml: await res.text(), finalUrl: finalUrlOf(res) };
+  },
   qrPaid: (id: string) => call<{ paid: boolean | null }>('GET', `/api/qr/paid?id=${encodeURIComponent(id)}`),
 };

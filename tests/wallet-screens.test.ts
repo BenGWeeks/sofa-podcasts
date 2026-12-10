@@ -4,7 +4,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Episode, Show } from '../src/lib/types.ts';
 import { VALUE_FORMAT, type ValueBlock } from '../src/lib/value.ts';
-import { EPISODE_ID, feedXml, xmlOf } from './value-feed.ts';
+import { EPISODE_ID, FEED_URL, feedXml, xmlOf } from './value-feed.ts';
 
 vi.mock('../shared/features.ts', () => ({ QR_BOOSTS: true, WALLET: true, AUTO_STATUS: false }));
 vi.mock('../src/lib/kv.ts', async (original) => {
@@ -15,6 +15,8 @@ vi.mock('../src/lib/kv.ts', async (original) => {
 let replies: Record<string, (init?: RequestInit) => unknown> = {};
 /** Replies with a status other than 200. */
 let statuses: Record<string, number> = {};
+/** Where the payment feed was finally read from (after redirects). */
+let finalUrl = FEED_URL;
 const asked: string[] = [];
 vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
   const key = `${init?.method ?? 'GET'} ${path.split('?')[0]}`;
@@ -23,7 +25,9 @@ vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
   const body = reply ? await reply(init) : undefined;
   // { raw }: sent as it is (a feed's XML).
   const text = body && typeof body === 'object' && 'raw' in body ? String((body as { raw: string }).raw) : JSON.stringify(body);
-  return reply ? new Response(text, { status: statuses[key] ?? 200 }) : new Response('{"error":"Unknown"}', { status: 404 });
+  // The payment feed says where it was finally read from: by default, where the episode was opened from.
+  const headers = key === 'GET /api/payment-details' ? { 'x-final-url': finalUrl } : undefined;
+  return reply ? new Response(text, { status: statuses[key] ?? 200, headers }) : new Response('{"error":"Unknown"}', { status: 404 });
 });
 
 const { app } = await import('../src/lib/app.svelte.ts');
@@ -35,7 +39,7 @@ const lnaddress: ValueBlock = { type: 'lightning', method: 'lnaddress', recipien
   { name: 'Bob', type: 'lnaddress', address: 'bob@pay.example.com', split: 30, fee: false },
 ] };
 const keysendOnly: ValueBlock = { type: 'lightning', method: 'keysend', format: VALUE_FORMAT, recipients: [{ name: 'Host', type: 'node', address: `02${'a'.repeat(64)}`, split: 100, fee: false }] };
-const episode = (value: ValueBlock | undefined) => ({ id: EPISODE_ID, showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value }) as Episode;
+const episode = (value: ValueBlock | undefined) => ({ id: EPISODE_ID, showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value, feed: { finalUrl: FEED_URL } }) as Episode;
 const NOT_ADDED = { configured: false, walletLabel: null, keptIn: null, enabled: false, dailyBudgetSats: 1000, spentSats: 0, maxPaymentSats: 500 };
 
 const settle = async (ms = 20) => { await new Promise((r) => setTimeout(r, ms)); flushSync(); };
@@ -80,6 +84,7 @@ beforeEach(() => {
   // The wallet as the page has it (a test that sets app.wallet sets what the server says too).
   replies = { 'GET /api/wallet': () => app.wallet, 'POST /api/wallet/pairing/renew': () => ({ ...NOT_ADDED, pairing: true }) };
   statuses = {};
+  finalUrl = FEED_URL;
 });
 afterEach(async () => {
   if (component) await unmount(component);
@@ -360,10 +365,10 @@ describe('boost by QR code', () => {
     byKey('boost-qr-done')!.click();
     flushSync();
     byKey('boost-qr')!.click();
-    await settle(3500);
+    // Asked every three seconds by the wall clock: under load a tick can come late.
+    await vi.waitFor(() => { flushSync(); expect(text()).toContain('Paid. Thank you'); }, { timeout: 8000, interval: 100 });
     expect(made).toBe(2);
     expect(paidAsks).toBeGreaterThan(1);
-    expect(text()).toContain('Paid. Thank you');
   });
 
   it('a wallet that is there but switched off: Open Settings opens Settings, not Add wallet', async () => {
@@ -396,6 +401,77 @@ describe('boost by QR code', () => {
     await settle();
     expect(text()).toContain('Bob bob@pay.example.com');
     expect(asked).not.toContain('POST /api/boost/confirm'); // nothing paid until Send
+  });
+
+  it('a subscription that now redirects to another show (same episode guid and audio): no way to pay', async () => {
+    app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…' };
+    finalUrl = 'https://other.example.com/feed';
+    await open('boost');
+    expect(text()).toContain('This episode can’t be tipped from here.');
+    expect(text()).toContain('Open the show again');
+    expect(byKey('boost-qr')).toBeNull();
+    expect(byKey('boost-wallet')).toBeNull();
+    expect(text()).not.toContain('alice@pay.example.com');
+  });
+
+  it('an episode saved before its feed’s address was kept: no way to pay until the show is read again', async () => {
+    await openSaved({ ...episode(lnaddress), feed: undefined }, undefined, feedXml(lnaddress));
+    expect(text()).toContain('This episode can’t be tipped from here.');
+    expect(byKey('boost-qr')).toBeNull();
+  });
+
+  describe('the Nostr note', () => {
+    const PREPARED = { confirmId: 'c1', totalSats: 1000, splits: [{ name: 'Alice', address: 'alice@pay.example.com', sats: 700, type: 'lnaddress' }, { name: 'Bob', address: 'bob@pay.example.com', sats: 300, type: 'lnaddress' }], budgetLeftSats: 5000 };
+    const paid = (paidSats: number) => () => ({ paidSats, unknownSats: 0, budgetLeftSats: 4000, outcomes: [
+      { name: 'Alice', address: 'alice@pay.example.com', sats: 700, status: 'paid', note: '' },
+      { name: 'Bob', address: 'bob@pay.example.com', sats: 300, status: paidSats === 1000 ? 'paid' : 'unpaid', note: paidSats === 1000 ? '' : 'Not paid' },
+    ] });
+    const SHOW = { key: FEED_URL, feedUrl: FEED_URL, title: 'The Show', author: '', image: '', description: '', link: '' } as Show;
+
+    async function reviewWithNote() {
+      app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…' };
+      app.nostrPaired = true;
+      app.nostrApproved = true;
+      replies['POST /api/boost/prepare'] = () => PREPARED;
+      const publish = vi.spyOn(app.nostr, 'publish').mockResolvedValue({ event: {} as never, result: { ok: ['r'], failed: [] } });
+      await openSaved(episode(lnaddress), SHOW, feedXml(lnaddress));
+      [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith('Also post on Nostr'))!.click();
+      flushSync();
+      byKey('boost-wallet')!.click();
+      await settle();
+      return publish;
+    }
+    const sendButton = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith('Send'))!;
+    afterEach(() => { app.nostrPaired = false; app.nostrApproved = false; });
+
+    it('is shown, exactly, before Send; what is posted is that text and nothing else', async () => {
+      const built = vi.spyOn(app, 'boostTemplate');
+      const publish = await reviewWithNote();
+      const shown = byKey('boost-note')!.textContent;
+      expect(shown).toBe('Boosted “One” from The Show with 1,000 sats');
+      expect(sendButton().textContent).toContain('and post');
+      expect(publish).not.toHaveBeenCalled();
+      replies['POST /api/boost/confirm'] = paid(1000);
+      sendButton().click();
+      await settle();
+      expect(publish).toHaveBeenCalledTimes(1);
+      const posted = publish.mock.calls[0]![0];
+      expect(posted.content).toBe(shown);
+      // The very note built for the review, not one made again after paying.
+      expect(built).toHaveBeenCalledTimes(1);
+      expect(posted).toBe(built.mock.results[0]!.value);
+      expect(posted.tags).toEqual([]);
+      expect(JSON.stringify(posted)).not.toContain(FEED_URL);
+    });
+
+    it('if not all of it was paid, the note shown isn’t true: nothing is posted', async () => {
+      const publish = await reviewWithNote();
+      replies['POST /api/boost/confirm'] = paid(700);
+      sendButton().click();
+      await settle();
+      expect(publish).not.toHaveBeenCalled();
+      expect(text()).toContain('Not posted to Nostr');
+    });
   });
 
   it('after Send, what may have gone is said plainly, never “nothing was sent”', async () => {

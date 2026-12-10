@@ -166,6 +166,8 @@ export function createApi(deps: ApiDeps) {
           if (!target.startsWith('https://')) { send(res, 400, { error: 'The feed is not https' }); return true; }
           const got = await fetchText(target, { httpsOnly: true, utf8Only: true, accept: 'application/rss+xml, application/xml;q=0.9, */*;q=0.5' });
           if (!got.finalUrl.startsWith('https://')) { send(res, 400, { error: 'The feed is not https' }); return true; }
+          // Where it was finally read from: the boost pays only if that is where the show was opened from.
+          res.setHeader('x-final-url', encodeURI(got.finalUrl));
           send(res, got.status >= 200 && got.status < 300 ? 200 : 502, got.status >= 200 && got.status < 300 ? got.body : { error: 'Could not fetch that' }, 'application/xml; charset=utf-8');
           return true;
         }

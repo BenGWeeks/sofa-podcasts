@@ -31,10 +31,13 @@ function secretsOf(episode: Episode, show?: Show): string[] {
     }
   }
   for (const url of feeds) {
-    for (const part of url?.pathname.split('/') ?? []) if (/^[\w.~-]{16,}$/.test(part) && /\d/.test(part) && /[a-z]/i.test(part) && !/^[a-z]+(?:-[a-z]+)+/i.test(part)) found.add(decoded(part));
+    for (const part of url?.pathname.split('/') ?? []) if (looksLikeToken(part)) found.add(decoded(part));
   }
   return [...found];
 }
+
+/** A long, random-looking piece of a feed address's path: possibly the listener's own token. */
+const looksLikeToken = (part: string): boolean => /^[\w.~-]{16,}$/.test(part) && /\d/.test(part) && /[a-z]/i.test(part) && !/^[a-z]+(?:-[a-z]+)+/i.test(part);
 
 /**
  * Plain: https, with no login, nothing after a "?" or "#", and no piece of the path that is a long
@@ -53,6 +56,20 @@ function isPrivate(text: string, episode: Episode, show?: Show): boolean {
   if (url && (url.username || url.password)) return true;
   const plain = decoded(text);
   return secretsOf(episode, show).some((secret) => text.includes(secret) || plain.includes(secret));
+}
+
+/**
+ * The episode's and the show's titles, for a post: none at all if the feed's address (as
+ * subscribed or as finally read) has a login or anything after a "?", or a piece that looks like
+ * a private token, or if either title quotes a feed address or one of those tokens. A private
+ * feed's titles can carry the listener's own link.
+ */
+export function publicTitles(episode: Episode, show?: Show): { title: string; by: string } | undefined {
+  const feeds = [episode.showKey, show?.key, show?.feedUrl, show?.finalUrl, episode.feed?.finalUrl].filter((a): a is string => !!a);
+  if (feeds.some((address) => { const url = parse(address); return !url || url.username || url.password || /[?#]/.test(address) || url.pathname.split('/').some(looksLikeToken); })) return undefined;
+  const title = episode.title, by = show?.title ?? '';
+  if ([title, by].some((text) => feeds.some((address) => text.includes(address)) || isPrivate(text, episode, show))) return undefined;
+  return { title, by };
 }
 
 /** The episode's web page, else the show's, if it is plain; never the audio or the feed. */

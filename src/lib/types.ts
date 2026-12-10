@@ -11,6 +11,13 @@ export interface Show {
   description: string;
   link: string;
   podcastGuid?: string;
+  /**
+   * The feed's own identity when this copy was fetched: the https address it was finally read
+   * from (after redirects) and its `podcast:guid`, if it has one. A boost pays only from a feed
+   * read again from that same address (and with that guid): never another show's.
+   */
+  finalUrl?: string;
+  feedGuid?: string;
   /** podcast:medium (podcast, music, video, audiobook…). */
   medium?: string;
   value?: ValueBlock;
@@ -43,7 +50,15 @@ export interface Episode {
   season?: number;
   episode?: number;
   isVideo: boolean;
+  /**
+   * The feed this copy was read from (its show's finalUrl and feedGuid then). Kept with the
+   * episode, so a copy in the queue or the player still knows it after the show has moved.
+   */
+  feed?: SavedFeed;
 }
+
+/** A feed's identity: the https address it was finally read from (after redirects), and its podcast:guid. */
+export interface SavedFeed { finalUrl?: string; feedGuid?: string }
 
 export interface Progress {
   /** Seconds into the episode. */

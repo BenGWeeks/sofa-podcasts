@@ -11,6 +11,7 @@ vi.mock('../src/lib/kv.ts', async (original) => {
 const { app } = await import('../src/lib/app.svelte.ts');
 const { NostrCancelled } = await import('../src/lib/nostr/index.ts');
 const ShareDialog = (await import('../src/ui/dialogs/ShareDialog.svelte')).default;
+const { publicTitles } = await import('../src/lib/public-links.ts');
 
 const episode = { id: 'e', showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false } as Episode;
 const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); flushSync(); };
@@ -78,5 +79,33 @@ describe('closing Share', () => {
     const odd = shown('https://paid.example/me?token=SECRET');
     expect(odd.tags).toEqual(['e']);
     expect(odd.text).not.toContain('SECRET');
+  });
+});
+
+describe('what a post may say about a private feed', () => {
+  const show = (feedUrl: string, extra = {}) => ({ key: feedUrl, feedUrl, title: 'The Show', author: '', image: '', description: '', link: '', ...extra });
+  const ep = (showKey: string, extra = {}) => ({ ...episode, showKey, ...extra }) as Episode;
+
+  it('titles only when no feed address has a login, a query or a token-like piece, and neither title quotes one', () => {
+    const plain = 'https://example.com/feed.xml';
+    expect(publicTitles(ep(plain), show(plain))).toEqual({ title: 'One', by: 'The Show' });
+    for (const address of ['https://example.com/feed.xml?auth=x', 'https://me:pw@example.com/feed.xml', 'https://example.com/feeds/a8f3k2m9q7x1z4w6/rss', 'https://example.com/feed.xml#me']) {
+      expect(publicTitles(ep(address), show(address))).toBeUndefined();
+    }
+    // Where it was finally read from counts too.
+    expect(publicTitles(ep(plain), show(plain, { finalUrl: 'https://cdn.example.com/feed.xml?token=abc123' }))).toBeUndefined();
+    expect(publicTitles(ep(plain, { feed: { finalUrl: 'https://cdn.example.com/feed.xml?token=abc123' } }), show(plain))).toBeUndefined();
+    // A title that quotes the feed's address (the reviewer's private subscription in a show title).
+    expect(publicTitles(ep(plain), show(plain, { title: `My feed ${plain}` }))).toBeUndefined();
+  });
+
+  it('Share follows the same rule, and shows all it posts: no titles, no feed address', () => {
+    const secret = 'https://example.com/feed.xml?token=sub7f3k9q2';
+    const t = app.shareTemplate(ep(secret, { title: `Ep for ${secret}` }), show(secret, { title: `Private ${secret}` }));
+    expect(t.content).toBe('Listening to a podcast episode');
+    expect(JSON.stringify(t)).not.toContain('sub7f3k9q2');
+    const b = app.boostTemplate(ep(secret), show(secret), 2100, 'Great');
+    expect(b.content).toBe('Boosted a podcast episode with 2,100 sats\n\n“Great”');
+    expect(b.tags).toEqual([]);
   });
 });

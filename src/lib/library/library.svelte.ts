@@ -24,7 +24,16 @@ interface Started {
 
 export type FeedLoader = (feedUrl: string) => Promise<ParsedFeed>;
 
-export const loadFeedViaServer: FeedLoader = async (feedUrl) => parseFeed(await api.fetchText(feedUrl), feedUrl);
+/** A feed through the server, with its identity: where it was finally read from, and its podcast:guid. */
+export const loadFeedViaServer: FeedLoader = async (feedUrl) => {
+  const { text, finalUrl } = await api.fetchFeed(feedUrl);
+  const parsed = parseFeed(text, feedUrl);
+  if (finalUrl.startsWith('https://')) parsed.show.finalUrl = finalUrl;
+  if (parsed.show.podcastGuid) parsed.show.feedGuid = parsed.show.podcastGuid;
+  const feed = { ...(parsed.show.finalUrl ? { finalUrl: parsed.show.finalUrl } : {}), ...(parsed.show.feedGuid ? { feedGuid: parsed.show.feedGuid } : {}) };
+  for (const episode of parsed.episodes) episode.feed = feed;
+  return parsed;
+};
 
 /** Run `fn` over `items`, `limit` at a time. */
 async function pool<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {

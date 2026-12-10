@@ -2,9 +2,9 @@
 // exact names (the podcast namespace exactly, case counting, direct children only), and the
 // episode found as the one item whose guid AND audio address are the opened episode's, exactly.
 // The reviewers' cases.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MAX_EPISODES, MAX_GUID, parseFeed } from '../src/lib/feed/parse.ts';
-import { paymentDetails } from '../src/lib/feed/payment-details.ts';
+import { paymentDetails, paymentDetailsFrom } from '../src/lib/feed/payment-details.ts';
 
 const FEED_URL = 'https://example.com/feed';
 const NS = 'https://podcastindex.org/namespace/1.0';
@@ -145,5 +145,63 @@ describe('the episode’s payment details, read strictly', () => {
     expect(paymentDetails(`<rss xmlns="https://example.com/ns"><channel><item><guid>g</guid></item></channel></rss>`, opened('g'))).toEqual({ found: false, reason: 'not-a-feed' });
     expect(paymentDetails('<rss><channel><item><guid>g</guid>', opened('g'))).toEqual({ found: false, reason: 'not-xml' });
     expect(paymentDetails(feed(item('g', GUEST)), opened(''))).toEqual({ found: false, reason: 'cut-short' });
+  });
+});
+
+describe('only from the feed the episode was opened from', () => {
+  const A = 'https://a.example.com/feed.xml', B = 'https://b.example.com/feed.xml';
+  const guidTag = (g: string) => `<podcast:guid>${g}</podcast:guid>`;
+  // The same syndicated interview (same guid, same audio) in two shows, each paying its own host.
+  const showA = feed(item('interview'), { show: guidTag('guid-a') + block('Alice') });
+  const showB = feed(item('interview'), { show: guidTag('guid-b') + block('Bob') });
+  const addresses = (r: ReturnType<typeof paymentDetailsFrom>) => (r.found ? r.value?.recipients.map((x) => x.address) : r.reason);
+
+  it('the reviewer’s case: the subscription now redirects to another show with the same episode: refused', () => {
+    // Opened from A; the subscription address now leads to B.
+    expect(addresses(paymentDetailsFrom({ xml: showB, finalUrl: B }, { finalUrl: A, feedGuid: 'guid-a' }, opened('interview')))).toBe('other-feed');
+    // Even if B claimed A's guid, its address is not A's.
+    expect(addresses(paymentDetailsFrom({ xml: showB.replace('guid-b', 'guid-a'), finalUrl: B }, { finalUrl: A, feedGuid: 'guid-a' }, opened('interview')))).toBe('other-feed');
+    // From A itself: A's host.
+    expect(addresses(paymentDetailsFrom({ xml: showA, finalUrl: A }, { finalUrl: A, feedGuid: 'guid-a' }, opened('interview')))).toEqual(['alice@pay.example.com']);
+  });
+
+  it('the address must be exactly the same; a podcast:guid, where both have one, too', () => {
+    expect(addresses(paymentDetailsFrom({ xml: showA, finalUrl: `${A}?x=1` }, { finalUrl: A }, opened('interview')))).toBe('other-feed');
+    expect(addresses(paymentDetailsFrom({ xml: showA, finalUrl: A.replace('https', 'HTTPS') }, { finalUrl: A }, opened('interview')))).toBe('other-feed');
+    expect(addresses(paymentDetailsFrom({ xml: showA, finalUrl: '' }, { finalUrl: A }, opened('interview')))).toBe('other-feed');
+    // Same address, but the channel's guid changed: refused.
+    expect(addresses(paymentDetailsFrom({ xml: showA.replace('guid-a', 'guid-x'), finalUrl: A }, { finalUrl: A, feedGuid: 'guid-a' }, opened('interview')))).toBe('other-feed');
+    // Only one side has a guid: the address decides.
+    expect(addresses(paymentDetailsFrom({ xml: showA, finalUrl: A }, { finalUrl: A }, opened('interview')))).toEqual(['alice@pay.example.com']);
+    expect(addresses(paymentDetailsFrom({ xml: feed(item('interview'), { show: block('Alice') }), finalUrl: A }, { finalUrl: A, feedGuid: 'guid-a' }, opened('interview')))).toEqual(['alice@pay.example.com']);
+  });
+
+  it('an episode saved before the address was kept can’t be tipped until its show is read again', () => {
+    expect(addresses(paymentDetailsFrom({ xml: showA, finalUrl: A }, undefined, opened('interview')))).toBe('other-feed');
+    expect(addresses(paymentDetailsFrom({ xml: showA, finalUrl: A }, {}, opened('interview')))).toBe('other-feed');
+  });
+
+  it('the channel’s guid is read strictly: exactly one, in the podcast namespace, directly in the channel', () => {
+    const guidOf = (xml: string) => { const r = paymentDetails(xml, opened('interview')); return r.found ? r.feedGuid : r.reason; };
+    expect(guidOf(showA)).toBe('guid-a');
+    expect(guidOf(feed(item('interview'), { show: guidTag('one') + guidTag('two') }))).toBeUndefined();
+    expect(guidOf(feed(item('interview'), { show: '<guid>plain</guid>' }))).toBeUndefined();
+    expect(guidOf(feed(item('interview'), { show: '<podcast:guid>x</podcast:guid>', ns: 'xmlns:podcast="https://podcastindex.org/namespace/1.0/"' }))).toBeUndefined();
+    expect(guidOf(feed(item('interview', guidTag('in-item'))))).toBeUndefined();
+  });
+
+  it('the library keeps where each copy came from: the show’s address after redirects and its guid, on the show and on every episode', async () => {
+    const { api } = await import('../src/lib/api.ts');
+    const { loadFeedViaServer } = await import('../src/lib/library/library.svelte.ts');
+    const spy = vi.spyOn(api, 'fetchFeed').mockResolvedValue({ text: showA, finalUrl: A });
+    const parsed = await loadFeedViaServer('https://subscribe.example.com/show');
+    expect(parsed.show).toMatchObject({ key: 'https://subscribe.example.com/show', finalUrl: A, feedGuid: 'guid-a' });
+    expect(parsed.episodes.map((e) => e.feed)).toEqual([{ finalUrl: A, feedGuid: 'guid-a' }]);
+    // An http final address is no identity.
+    spy.mockResolvedValue({ text: showA, finalUrl: 'http://a.example.com/feed.xml' });
+    const plain = await loadFeedViaServer('https://subscribe.example.com/show');
+    expect(plain.show.finalUrl).toBeUndefined();
+    expect(plain.episodes[0]!.feed).toEqual({ feedGuid: 'guid-a' });
+    spy.mockRestore();
   });
 });

@@ -152,6 +152,8 @@ describe('the payment-details feed (read for a boost only)', () => {
     expect(out.headers['content-type']).toMatch(/^application\/xml/);
     expect(out.headers['cache-control']).toBe('no-store');
     expect(fetchText.mock.calls[0]![1]).toMatchObject({ httpsOnly: true, utf8Only: true });
+    // Where it was finally read from, for the page to check against where the show was opened from.
+    expect(out.headers['x-final-url']).toBe('https://example.com/feed');
   });
 
   it('an https feed redirected to http: refused before the http request is made (the token in its path never sent)', async () => {

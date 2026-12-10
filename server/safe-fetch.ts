@@ -46,7 +46,12 @@ export interface PinnedResponse {
   body: Readable;
   /** How many Content-Type header fields came (Node's `headers` keeps only the first). */
   contentTypeFields?: number;
+  /** As many header fields came as Node collects: any after those (a second Content-Type, say) went unseen. */
+  headersCapped?: boolean;
 }
+
+/** The most response header fields collected (Node's default, set here so it is known). */
+export const MAX_HEADER_FIELDS = 2000;
 
 export type PinnedRequest = (target: CheckedUrl, options: { headers: Record<string, string>; signal: AbortSignal }) => Promise<PinnedResponse>;
 
@@ -73,8 +78,9 @@ export const requestPinned: PinnedRequest = ({ url, addresses }, { headers, sign
     // A failure on the way (either stream) ends the body with that error, for whoever reads it.
     const body: Readable = decoder ? pipeline(res, decoder, () => undefined) : res;
     const contentTypeFields = res.rawHeaders.filter((_, i) => i % 2 === 0).filter((name) => name.toLowerCase() === 'content-type').length;
-    resolve({ status: res.statusCode ?? 0, headers: res.headers, body, contentTypeFields });
+    resolve({ status: res.statusCode ?? 0, headers: res.headers, body, contentTypeFields, headersCapped: res.rawHeaders.length / 2 >= MAX_HEADER_FIELDS });
   });
+  req.maxHeadersCount = MAX_HEADER_FIELDS;
   req.on('error', reject);
   // An answer that is no answer ("101 Switching Protocols", or just hanging up): never wait for more.
   req.on('upgrade', (_res, socket) => { socket.destroy(); reject(new Error('That server did not send a page')); });
@@ -153,6 +159,8 @@ export async function safeFetchText(raw: string, options: SafeFetchOptions = {})
       let body: string;
       // Two Content-Type fields: which one is meant can't be known.
       if (options.utf8Only && (res.contentTypeFields ?? 0) > 1) throw new FetchRefused('The feed has two Content-Types');
+      // So many header fields that the rest weren't collected: a second Content-Type could be among them.
+      if (options.utf8Only && res.headersCapped) throw new FetchRefused('The feed sent too many headers');
       try { body = options.utf8Only ? strictUtf8(bytes, contentType) : decodeText(bytes, contentType); } catch (e) {
         throw e instanceof NotUtf8 ? new FetchRefused(e.message) : e;
       }

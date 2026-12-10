@@ -98,6 +98,14 @@ there is no budget for this: every payment is approved on the phone.
   takes recipients from another feed, pays nothing when it can't tell which item is meant, and
   shows who will be paid before anything is. What a publisher contradicts in their own feed
   (two items sharing an audio file, an XHTML guid beside a real one) is accepted as theirs.
+- **Only the feed the episode was opened from.** Each time the library reads a feed it keeps,
+  on the show and on every episode, the https address the feed was finally read from (after
+  redirects) and the channel's `podcast:guid`, if it has one. Boost reads the feed again and
+  pays only if it was finally read from exactly that address, and, where both have a
+  `podcast:guid` (exactly one, in the podcast namespace, directly in the channel), the same one.
+  So a subscription that now redirects to another show carrying the same episode pays nothing.
+  An episode saved before this was kept says "This episode can't be tipped from here" until
+  its show is read again.
 - **Who to pay comes only from the feed, read again when Boost opens.** The TV fetches the feed
   through its own route (`/api/payment-details`: https on every hop, a redirect to http refused
   before it is followed) and reads it there and then, and both the QR code and the wallet use
@@ -107,7 +115,7 @@ there is no budget for this: every payment is approved on the phone.
   - The feed must be UTF-8 and say nothing else (a UTF-8 byte order mark or none; an XML
     declaration, `<?xml` and whitespace at the very start, naming UTF-8 or no encoding; a
     Content-Type, read structurally, with one readable `charset` of utf-8 or none, and only one
-    Content-Type field), decoded strictly. It is then
+    Content-Type field, and fewer header fields than the server collects), decoded strictly. It is then
     parsed exactly as received as XML: any error (an unescaped `&`, an undeclared prefix, even
     whitespace before the declaration) and nothing is paid. No HTML recovery, no repairs.
   - Names are exact: `podcast:value` and `podcast:valueRecipient` count only in the namespace
@@ -525,11 +533,19 @@ music player.
   and after two minutes paused.
 - **Share**: a kind 1 note, "Listening to “Episode” from Show (at 12:34)", with the episode link
   and NIP-73 `i`/`k` tags (`podcast:item:guid`, `podcast:guid`). It shows you the note first.
+- **Titles only from public feeds**: if the feed's address (as subscribed, or as finally read)
+  has a login, anything after a `?` or `#`, or a long random-looking piece, or if a title quotes
+  a feed address, a post names no episode or show ("Listening to a podcast episode"). A feed
+  address is never posted.
+- **Every post is shown before it is sent, exactly, and nothing else is posted.**
 - **Never a private address**: paid feeds carry a personal token in their feed and audio
   addresses, so those are never posted as a link or an id. A web page is linked only if its
   address is plain: https, nothing after a `?` or `#`, and no long random code in it. Otherwise
   the show's page is linked, or nothing (`src/lib/public-links.ts`).
-- **Boosts to Nostr**: on the boost screen, "Also post on Nostr" (after posting is allowed).
+- **Boosts to Nostr**: on the boost screen, "Also post on Nostr" (after posting is allowed). The
+  note holds only the amount, your message and the titles (by the rule above): no link, no ids,
+  no tags. The review shows its exact text above "Send … and post"; that text is what is posted,
+  and only if all of the boost was paid (otherwise nothing is posted, and it says why).
 - Tests use a mock publisher and fake signers: they never reach a relay.
 
 ## The local server

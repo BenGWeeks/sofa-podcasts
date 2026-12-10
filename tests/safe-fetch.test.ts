@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addressBytes, isPublicAddress } from '../server/address.ts';
-import { checkUrl, requestPinned, safeFetchText, type PinnedRequest } from '../server/safe-fetch.ts';
+import { checkUrl, MAX_HEADER_FIELDS, requestPinned, safeFetchText, type PinnedRequest } from '../server/safe-fetch.ts';
 
 const PUBLIC = '93.184.216.34';
 const toPublic = async () => [PUBLIC];
@@ -208,6 +208,22 @@ describe('the payment-details fetch: https before any lookup, UTF-8 only', () =>
 
   it('a charset the parser can’t read (`charset =windows-1252`) is refused, never taken as none', async () => {
     await expect(fetchAs(bytes('<rss>Café</rss>'), 'application/rss+xml; charset =windows-1252')).rejects.toThrow(/charset can’t be read/);
+  });
+
+  it('as many header fields as Node collects: refused (a second Content-Type could be past them)', async () => {
+    const request: PinnedRequest = async () => ({ status: 200, headers: { 'content-type': 'application/rss+xml; charset=utf-8' }, body: Readable.from([Buffer.from('<rss/>')]), contentTypeFields: 1, headersCapped: true });
+    await expect(safeFetchText('https://example.com/feed', { resolve: toPublic, httpsOnly: true, utf8Only: true, request })).rejects.toThrow(/too many headers/);
+    // The real transport: 2,000 fields reach the limit; 1,900 (with the server's own few) don't.
+    for (const [fields, capped] of [[MAX_HEADER_FIELDS - 100, false], [MAX_HEADER_FIELDS, true]] as const) {
+      const server = createServer((_req, res) => { res.setHeader('content-type', 'application/rss+xml; charset=utf-8'); res.setHeader('x', Array<string>(fields).fill('1')); res.end('<rss/>'); });
+      await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+      try {
+        const port = (server.address() as AddressInfo).port;
+        const got = await requestPinned({ url: new URL(`http://test.example:${port}/`), addresses: ['127.0.0.1'] }, { headers: {}, signal: AbortSignal.timeout(5000) });
+        got.body.resume();
+        expect(got.headersCapped).toBe(capped);
+      } finally { server.close(); }
+    }
   });
 
   it('two Content-Type header fields are refused (Node keeps only the first)', async () => {

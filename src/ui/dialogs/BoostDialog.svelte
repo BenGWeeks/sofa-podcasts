@@ -14,8 +14,9 @@
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost } from '../../../shared/payments.ts';
-  import { paymentDetails } from '../../lib/feed/payment-details.ts';
+  import { paymentDetailsFrom } from '../../lib/feed/payment-details.ts';
   import { qrRecipient, UNUSABLE_MESSAGE, type ValueBlock } from '../../lib/value.ts';
+  import type { EventTemplate } from 'nostr-tools/pure';
   import { sats } from '../actions.ts';
   import Icon from '../parts/Icon.svelte';
   import QrCode from '../parts/QrCode.svelte';
@@ -30,6 +31,8 @@
    * Until that is done there is nothing to choose; if it can't be done, nothing can be paid.
    */
   let check = $state<'checking' | 'failed' | 'untippable' | 'done'>('checking');
+  /** Untippable because the feed read again isn't the one the show was opened from. */
+  let otherFeed = $state(false);
   let value = $state<ValueBlock | undefined>(undefined);
   let checks = 0;
   // Each way to pay only when it is unlocked in the build. The QR choice is named from the same
@@ -40,6 +43,8 @@
   let amount = $state(1000);
   let message = $state('');
   let alsoNostr = $state(false);
+  /** The Nostr note, exactly as the review shows it: only that is posted, and only if all of it was paid. */
+  let note = $state.raw<EventTemplate | null>(null);
   // A wallet payment that may or may not have gone is shown first, until the owner says.
   let step = $state<'unresolved' | 'choose' | 'qr' | 'paid' | 'review' | 'sending' | 'done'>(WALLET && app.wallet.unresolved?.length ? 'unresolved' : 'choose');
   let invoice = $state<QrInvoice | null>(null);
@@ -149,11 +154,16 @@
     value = undefined;
     error = '';
     try {
-      const xml = await payApi.paymentFeed(episode.showKey);
+      const fetched = await payApi.paymentFeed(episode.showKey);
       if (gone || mine !== checks) return;
-      // The episode as it was opened: its saved guid and audio address must both match one item.
-      const found = paymentDetails(xml, { guid: episode.guid, audioUrl: episode.enclosure.url });
-      if (!found.found) { check = found.reason === 'not-xml' || found.reason === 'not-a-feed' ? 'failed' : 'untippable'; return; }
+      // The same feed the show was opened from, and in it the episode as it was opened: its saved
+      // guid, unique, with its saved audio address.
+      const found = paymentDetailsFrom(fetched, episode.feed, { guid: episode.guid, audioUrl: episode.enclosure.url });
+      if (!found.found) {
+        otherFeed = found.reason === 'other-feed';
+        check = found.reason === 'not-xml' || found.reason === 'not-a-feed' ? 'failed' : 'untippable';
+        return;
+      }
       value = found.value;
       check = 'done';
     } catch {
@@ -170,6 +180,7 @@
       const got = await app.prepareBoost({ sats: amount, message, value, meta: app.meta(episode, show) });
       if (gone || asked.amount !== amount || asked.message !== message || got.totalSats > amount) { void payApi.cancelBoost(got.confirmId).catch(() => undefined); return; }
       prepared = got;
+      note = alsoNostr && app.nostrPaired && app.nostrApproved ? app.boostTemplate(episode, show, got.totalSats, message) : null;
       recent = got.recent ?? [];
       step = 'review';
     } catch (e) {
@@ -180,20 +191,25 @@
   function backToChoose() {
     if (prepared) void payApi.cancelBoost(prepared.confirmId).catch(() => undefined);
     prepared = null;
+    note = null;
     step = 'choose';
   }
 
   async function send() {
     if (!prepared) return;
+    // What the review showed: the note is posted as it is, or not at all.
+    const shown = note, total = prepared.totalSats;
     step = 'sending';
     try {
       result = await app.confirmBoost(prepared.confirmId);
       step = 'done';
-      if (alsoNostr && result.paidSats > 0) {
+      if (shown && result.paidSats === total && !result.unknownSats) {
         noteStatus = 'Posting to Nostr (sign on your phone)…';
-        app.nostr.publish(app.boostTemplate(episode, show, result.paidSats, message))
+        app.nostr.publish(shown)
           .then(() => { noteStatus = 'Posted to Nostr.'; })
           .catch((e) => { noteStatus = `Not posted to Nostr: ${(e as Error).message}`; });
+      } else if (shown) {
+        noteStatus = 'Not posted to Nostr: not all of it was paid, so the note shown wouldn’t be true.';
       }
     } catch (e) {
       // 400: refused before anything was sent. Anything else (the server unreachable or failing
@@ -290,7 +306,7 @@
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if check === 'untippable'}
     <p>This episode can’t be tipped from here.</p>
-    <p class="muted small">Its feed has no single item with both its id and its audio address, or that item’s payment details are given more than once.</p>
+    <p class="muted small">{otherFeed ? 'Its feed now comes from somewhere other than where this show was opened from (or this copy is too old to tell). Open the show again to refresh it.' : 'Its feed has no single item with both its id and its audio address, or that item’s payment details are given more than once.'}</p>
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if check === 'failed'}
     <p>Couldn’t check this episode’s payment details. Try again.</p>
@@ -361,12 +377,16 @@
       {#each prepared.splits as s, i (i)}<li><span>{s.name} <span class="muted small address">{short(s.address)}{#if s.account}{' · '}account {s.account}{/if}</span></span><span>{sats(s.sats)}</span></li>{/each}
     </ul>
     {#if message}<p class="muted">Message: “{message}”</p>{/if}
+    {#if note}
+      <p class="muted small">Once it is all paid, this is posted on Nostr, exactly (public and permanent; your phone signs it):</p>
+      <pre class="note" data-key="boost-note">{note.content}</pre>
+    {/if}
     {#each recent as r, i (i)}<p class="warn" data-key="boost-recent">{recentText(r)}</p>{/each}
     <p class="muted small">Left in the daily budget after this: {sats(prepared.budgetLeftSats - prepared.totalSats)} (tips, not counting network fees). Lightning payments can't be undone.</p>
     <div class="row">
       <!-- Back has focus first: OK alone never sends money. -->
       <button class="btn" data-focusable data-autofocus onclick={backToChoose}>Back</button>
-      <button class="btn primary danger" data-focusable onclick={send}><Icon name="bolt" />Send {sats(prepared.totalSats)}</button>
+      <button class="btn primary danger" data-focusable onclick={send}><Icon name="bolt" />Send {sats(prepared.totalSats)}{note ? ' and post' : ''}</button>
     </div>
   {:else if step === 'sending'}
     <p class="muted">Sending through your wallet…</p>
@@ -382,6 +402,7 @@
 
 <style>
   .amounts { gap: 1rem; }
+  .note { white-space: pre-wrap; font-family: var(--sans); font-size: 1.6rem; padding: 1.2rem 1.6rem; margin: 0; border-radius: var(--radius); background: var(--bg); }
   .amount { min-width: 9rem; justify-content: center; font-variant-numeric: tabular-nums; }
   .amt { font-size: 2.4rem; }
   .pay { display: grid; grid-template-columns: auto 1fr; gap: 3rem; align-items: center; }

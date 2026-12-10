@@ -12,7 +12,7 @@ import { NostrClient, RelayPublisher, StatusController, localNostrStorage, share
 import { forgetBrowserPayments } from './payments/legacy.ts';
 import type { BoostRequest, PaymentMeta, PaymentResult, PreparedPayment, WalletStatus } from '../../shared/payments.ts';
 import { Player } from './player/player.svelte.ts';
-import { publicGuid, publicLink, publicShowGuid } from './public-links.ts';
+import { publicGuid, publicLink, publicShowGuid, publicTitles } from './public-links.ts';
 import type { Episode, Show } from './types.ts';
 
 declare const __APP_VERSION__: string;
@@ -192,7 +192,8 @@ class App {
   }
 
   sharedItem(episode: Episode, show: Show | undefined, withTime: boolean): SharedItem {
-    const item: SharedItem = { title: episode.title, by: show?.title ?? '', link: publicLink(episode, show) };
+    const titles = publicTitles(episode, show);
+    const item: SharedItem = { title: titles?.title ?? '', by: titles?.by ?? '', link: publicLink(episode, show) };
     const itemGuid = publicGuid(episode, show), showGuid = publicShowGuid(episode, show);
     if (itemGuid) item.itemGuid = itemGuid;
     if (showGuid) item.showGuid = showGuid;
@@ -205,7 +206,7 @@ class App {
   }
 
   boostTemplate(episode: Episode, show: Show | undefined, sats: number, message: string) {
-    return boostNote(this.sharedItem(episode, show, false), sats, message, Math.floor(Date.now() / 1000));
+    return boostNote(publicTitles(episode, show), sats, message, Math.floor(Date.now() / 1000));
   }
 }
 

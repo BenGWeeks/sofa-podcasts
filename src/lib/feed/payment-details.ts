@@ -26,13 +26,14 @@
  * is paid), else the show's, else none.
  */
 import { MAX_GUID } from './parse.ts';
+import type { SavedFeed } from '../types.ts';
 import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../value.ts';
 
 export const PODCAST_NS = 'https://podcastindex.org/namespace/1.0';
 
 export type PaymentLookup =
-  | { found: true; value: ValueBlock | undefined }
-  | { found: false; reason: 'not-xml' | 'not-a-feed' | 'not-found' | 'ambiguous' | 'cut-short' | 'several-blocks' };
+  | { found: true; value: ValueBlock | undefined; feedGuid?: string }
+  | { found: false; reason: 'not-xml' | 'not-a-feed' | 'not-found' | 'ambiguous' | 'cut-short' | 'several-blocks' | 'other-feed' };
 
 /** The opened episode, as it was saved: the two things that must both match one item. */
 export interface SavedIdentity { guid: string; audioUrl: string }
@@ -79,10 +80,31 @@ export function paymentDetails(xml: string, saved: SavedIdentity): PaymentLookup
   const g = guidOf(byGuid[0]!), e = named(byGuid[0]!, null, 'enclosure');
   if (g.length !== 1 || e.length !== 1 || e[0]!.getAttribute('url') !== audioUrl) return { found: false, reason: 'ambiguous' };
   const matches = byGuid;
+  // The channel's own podcast:guid: exactly one, in this namespace, directly in the channel; else none.
+  const guids = named(channel, PODCAST_NS, 'guid');
+  const feedGuid = guids.length === 1 ? (guids[0]!.textContent ?? '').trim() || undefined : undefined;
+  const ids = feedGuid ? { feedGuid } : {};
   // Both counted before either is chosen.
   const own = named(matches[0]!, PODCAST_NS, 'value');
   const show = named(channel, PODCAST_NS, 'value');
   if (own.length > 1 || show.length > 1) return { found: false, reason: 'several-blocks' };
-  if (own.length === 1) return { found: true, value: readBlock(own[0]!) ?? unusableValue((own[0]!.getAttribute('method') ?? '').trim().toLowerCase().slice(0, 40) || 'unknown') };
-  return { found: true, value: show.length ? readBlock(show[0]!) ?? undefined : undefined };
+  if (own.length === 1) return { found: true, value: readBlock(own[0]!) ?? unusableValue((own[0]!.getAttribute('method') ?? '').trim().toLowerCase().slice(0, 40) || 'unknown'), ...ids };
+  return { found: true, value: show.length ? readBlock(show[0]!) ?? undefined : undefined, ...ids };
+}
+
+
+/**
+ * The episode's payment details, only from the same feed it was opened from. The publisher
+ * decides who gets paid for their show, so recipients never come from another feed: the feed
+ * read again must have been finally read from exactly the address the opened copy was (after
+ * redirects), and if both have a podcast:guid, the same one. A copy saved before that address
+ * was kept has none, so nothing is paid until the show is read again. `opened` is the episode's
+ * own record of its feed (Episode.feed), so a copy in the queue or the player can't borrow the
+ * identity of whatever the show's address leads to now.
+ */
+export function paymentDetailsFrom(fetched: { xml: string; finalUrl: string }, opened: SavedFeed | undefined, saved: SavedIdentity): PaymentLookup {
+  if (!opened?.finalUrl || !fetched.finalUrl || fetched.finalUrl !== opened.finalUrl) return { found: false, reason: 'other-feed' };
+  const found = paymentDetails(fetched.xml, saved);
+  if (found.found && opened.feedGuid && found.feedGuid && found.feedGuid !== opened.feedGuid) return { found: false, reason: 'other-feed' };
+  return found;
 }
