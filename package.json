@@ -16,7 +16,7 @@
     "start": "node server/main.ts",
     "test": "vitest run",
     "typecheck": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-    "check": "npm run typecheck && npm test && npm run build"
+    "check": "npm run typecheck && npm test && npm run build && node scripts/check-build.mjs"
   },
   "dependencies": {
     "@fontsource-variable/mulish": "^5.3.1",

@@ -10,7 +10,7 @@
    */
   import { onMount, untrack } from 'svelte';
   import { QR_BOOSTS, WALLET } from '../../../shared/features.ts';
-  import { ApiError, payApi } from '../../lib/api.ts';
+  import { ApiError, qrApi, walletApi } from '../../lib/api.ts';
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost } from '../../../shared/payments.ts';
@@ -137,7 +137,7 @@
   /** The owner checked their wallet: it went through (it stays counted), or it didn't (released). */
   async function settle(id: string, wentThrough: boolean) {
     error = '';
-    if (await app.walletCall(() => payApi.resolvePayment(id, wentThrough)) && !app.wallet.unresolved?.length) step = 'choose';
+    if (await app.walletCall(() => walletApi.resolvePayment(id, wentThrough)) && !app.wallet.unresolved?.length) step = 'choose';
   }
   const left = $derived(invoice ? Math.max(0, Math.ceil((showUntil - now) / 1000)) : 0);
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -160,7 +160,7 @@
     const askedAt = performance.now(), askedAtWall = Date.now();
     try {
       const using = read;
-      const got = await payApi.qrInvoice({ sats: amount, message, value });
+      const got = await qrApi.qrInvoice({ sats: amount, message, value });
       // The feed confirmed for tips changed while it was asked for: this code isn't shown.
       const tipFeed = gone ? 'same' : read !== using ? 'changed' : await confirmedIs(using);
       if (!gone && tipFeed !== 'same') {
@@ -216,7 +216,7 @@
     why = '';
     error = '';
     try {
-      const fetched = await payApi.paymentFeed(episode.showKey);
+      const fetched = await qrApi.paymentFeed(episode.showKey);
       if (gone || mine !== checks) return;
       const got = readPaymentFeed(fetched);
       if (typeof got === 'string') {
@@ -301,7 +301,7 @@
     try {
       if (check !== 'done' || !value || value.unusable || gone || !(await stillConfirmed())) return;
       const got = await app.prepareBoost({ sats: amount, message, value, meta: app.meta(episode, show) });
-      if (gone || asked.amount !== amount || asked.message !== message || got.totalSats > amount) { void payApi.cancelBoost(got.confirmId).catch(() => undefined); return; }
+      if (gone || asked.amount !== amount || asked.message !== message || got.totalSats > amount) { void walletApi.cancelBoost(got.confirmId).catch(() => undefined); return; }
       prepared = got;
       note = alsoNostr && app.nostrPaired && app.nostrApproved ? app.boostTemplate(episode, show, got.totalSats, message) : null;
       recent = got.recent ?? [];
@@ -312,7 +312,7 @@
   }
 
   function backToChoose() {
-    if (prepared) void payApi.cancelBoost(prepared.confirmId).catch(() => undefined);
+    if (prepared) void walletApi.cancelBoost(prepared.confirmId).catch(() => undefined);
     prepared = null;
     note = null;
     step = 'choose';
@@ -327,7 +327,7 @@
     busy = false;
     if (!ok) {
       // The confirmed feed changed since the review: nothing is sent; a fresh read is under way.
-      void payApi.cancelBoost(confirmId).catch(() => undefined);
+      void walletApi.cancelBoost(confirmId).catch(() => undefined);
       prepared = null;
       note = null;
       step = 'choose';
@@ -365,7 +365,7 @@
     if (gone) return;
     gone = true;
     hideCode();
-    if (prepared && step === 'review') void payApi.cancelBoost(prepared.confirmId).catch(() => undefined);
+    if (WALLET && prepared && step === 'review') void walletApi.cancelBoost(prepared.confirmId).catch(() => undefined);
   }
 
   function close() {
@@ -384,7 +384,7 @@
     app.router.whenLeaving(leave);
     void checkDetails();
     if (WALLET) void app.refreshWallet().then(() => { if (step === 'choose' && !busy && app.wallet.unresolved?.length) step = 'unresolved'; });
-    if (WALLET && app.wallet.configured) void payApi.recentBoosts(app.meta(episode, show)).then((r) => { if (!gone && !prepared) recent = r.attempts; }).catch(() => undefined);
+    if (WALLET && app.wallet.configured) void walletApi.recentBoosts(app.meta(episode, show)).then((r) => { if (!gone && !prepared) recent = r.attempts; }).catch(() => undefined);
     // Home on the remote hides the app: the code goes with it.
     const hidden = () => { if (document.visibilityState === 'hidden' && !gone) close(); };
     document.addEventListener('visibilitychange', hidden);
@@ -432,7 +432,7 @@
       if (!invoice.verifiable || asking.has(invoice.id) || Math.floor(now / 1000) % 3) return;
       const id = invoice.id;
       asking.add(id);
-      try { if ((await payApi.qrPaid(id)).paid && invoice?.id === id) hideCode('paid'); } catch { /* ask again */ } finally { asking.delete(id); }
+      try { if ((await qrApi.qrPaid(id)).paid && invoice?.id === id) hideCode('paid'); } catch { /* ask again */ } finally { asking.delete(id); }
     }, 1000);
     return () => {
       clearInterval(timer);
@@ -449,7 +449,7 @@
   {#if walletNotice}<p class="warn" data-key="boost-notice" role="status">{walletNotice}</p>{/if}
   {#if phoneWarning}<p class="warn" data-key="boost-phone" role="status">{phoneWarning}</p>{/if}
   {#if codeNotice}<p class="warn" data-key="boost-code-notice" role="status">{noRetry(codeNotice)}</p>{/if}
-  {#if step === 'unresolved' && unresolved.length}
+  {#if WALLET && step === 'unresolved' && unresolved.length}
     <p>Not sure {unresolved.length === 1 ? 'this payment' : 'these payments'} from your wallet went through. {unresolved.length === 1 ? 'It counts' : 'They count'} against the daily budget until you check your wallet.</p>
     <ul class="splits unresolved">
       {#each unresolved as u (u.id)}
@@ -515,7 +515,7 @@
     <p>This show can’t be boosted by QR code.</p>
     <p class="muted small">Its recipients can only be paid by keysend, from a wallet, which this version of Sofa Podcasts can’t do yet.</p>
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
-  {:else if !recipient && !wallet}
+  {:else if WALLET && !recipient && !wallet}
     <p>This show needs a connected wallet.</p>
     <p class="muted small">Its recipients can only be paid by keysend, which a QR code can't do. Add a wallet in Settings to boost it.</p>
     <div class="row">
@@ -525,7 +525,7 @@
   {:else if step === 'choose'}
     <p class="muted">
       {#if recipient}Boost to <b>{recipient.name || recipient.address}</b> ({recipient.address}), paid with your phone’s wallet.{:else}Paid from your wallet.{/if}
-      {#if wallet}From the wallet, it is split between {value.recipients.length} recipient{value.recipients.length === 1 ? '' : 's'} as the show asks.{/if}
+      {#if WALLET && wallet}From the wallet, it is split between {value.recipients.length} recipient{value.recipients.length === 1 ? '' : 's'} as the show asks.{/if}
     </p>
     <div class="row amounts">
       {#each AMOUNTS as a (a)}
@@ -534,16 +534,16 @@
     </div>
     <div class="row">
       <button class="btn" data-focusable disabled={busy} onclick={editMessage}><Icon name="transcript" />{message ? `“${message.slice(0, 40)}${message.length > 40 ? '…' : ''}”` : 'Add a message'}</button>
-      {#if wallet && app.nostrPaired && app.nostrApproved}
+      {#if WALLET && wallet && app.nostrPaired && app.nostrApproved}
         <button class="btn" class:on={alsoNostr} data-focusable onclick={() => (alsoNostr = !alsoNostr)}>Also post on Nostr: {alsoNostr ? 'Yes' : 'No'}</button>
       {/if}
     </div>
-    {#if wallet}{#each recent as r, i (i)}<p class="warn">{recentText(r)}</p>{/each}{/if}
+    {#if WALLET && wallet}{#each recent as r, i (i)}<p class="warn">{recentText(r)}</p>{/each}{/if}
     {#if error}<p class="err">{noRetry(error)}</p>{/if}
     <div class="row">
       <button class="btn" data-focusable onclick={close}>Cancel</button>
       {#if recipient}<button class="btn primary" data-focusable data-key="boost-qr" disabled={busy} onclick={showCode}><Icon name="bolt" />Show QR code for {sats(amount)}</button>{/if}
-      {#if wallet}<button class="btn" class:primary={!recipient} data-focusable data-key="boost-wallet" disabled={busy} onclick={review}>Pay {sats(amount)} from wallet</button>{/if}
+      {#if WALLET && wallet}<button class="btn" class:primary={!recipient} data-focusable data-key="boost-wallet" disabled={busy} onclick={review}>Pay {sats(amount)} from wallet</button>{/if}
     </div>
   {:else if step === 'qr' && invoice}
     <div class="pay">
@@ -560,7 +560,7 @@
   {:else if step === 'paid'}
     <p>Paid. Thank you for supporting the show.</p>
     <button class="btn primary" data-focusable data-autofocus onclick={close}>Done</button>
-  {:else if step === 'review' && prepared}
+  {:else if WALLET && step === 'review' && prepared}
     <p>Send <b class="amt">{sats(prepared.totalSats)}</b> to {show?.title ?? 'this show'}?</p>
     <ul class="splits">
       {#each prepared.splits as s, i (i)}<li><span>{s.name} <span class="muted small address">{short(s.address)}{#if s.account}{' · '}account {s.account}{/if}</span></span><span>{sats(s.sats)}</span></li>{/each}
@@ -577,9 +577,9 @@
       <button class="btn" data-focusable data-autofocus onclick={backToChoose}>Back</button>
       <button class="btn primary danger" data-focusable onclick={send}><Icon name="bolt" />Send {sats(prepared.totalSats)}{note ? ' and post' : ''}</button>
     </div>
-  {:else if step === 'sending'}
+  {:else if WALLET && step === 'sending'}
     <p class="muted">Sending through your wallet…</p>
-  {:else if result}
+  {:else if WALLET && result}
     <p>{result.unknownSats ? 'Not sure all of it went through: check your wallet before trying again.' : result.paidSats ? `Sent ${sats(result.paidSats)}. Thank you for supporting the show.` : 'Not paid.'}</p>
     <ul class="splits">
       {#each result.outcomes as o, i (i)}<li class:bad={o.status !== 'paid'}><span>{o.name}</span><span>{o.status === 'paid' ? sats(o.sats) : `${sats(o.sats)}: ${o.note}`}</span></li>{/each}

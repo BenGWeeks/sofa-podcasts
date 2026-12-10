@@ -59,12 +59,17 @@ describe('who may call the API', () => {
     expect(out.body).not.toContain('walletconnect');
   });
 
-  it('has no payment endpoints while payments are locked off, and does not read the wallet settings', async () => {
-    for (const [method, path] of [['GET', '/api/wallet'], ['POST', '/api/wallet/pairing'], ['POST', '/api/boost/prepare'], ['POST', '/api/qr/invoice'], ['GET', '/api/wallet/env']] as const) {
-      const locked = fakeRes();
-      await createApi({ env, version: 't', allowedHosts: () => HOSTS })(req({ host: '127.0.0.1:5177', origin: 'http://127.0.0.1:5177', 'x-sofa-podcasts': '1' }, method, path), locked.res);
-      expect(locked.out.status, path).toBe(method === 'GET' ? 404 : 405);
+  it('has the QR boost endpoints and no wallet or boost endpoint (the wallet is locked off), and does not read the wallet settings', async () => {
+    const ask = async (method: string, path: string) => {
+      const reply = fakeRes();
+      await createApi({ env, version: 't', allowedHosts: () => HOSTS })(req({ host: '127.0.0.1:5177', origin: 'http://127.0.0.1:5177', 'x-sofa-podcasts': '1' }, method, path), reply.res);
+      return reply.out.status;
+    };
+    for (const [method, path] of [['GET', '/api/wallet'], ['POST', '/api/wallet/pairing'], ['POST', '/api/wallet/settings'], ['GET', '/api/wallet/env'], ['POST', '/api/boost/prepare'], ['POST', '/api/boost/confirm'], ['POST', '/api/boost/recent']] as const) {
+      expect(await ask(method, path), path).toBe(method === 'GET' ? 404 : 405);
     }
+    expect(await ask('GET', '/api/qr/paid?id=x')).toBe(200);
+    expect(await ask('GET', '/api/qr/invoice')).toBe(405); // there: POST only
     expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '9000' })).toMatchObject({ walletPairingPort: undefined });
     expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '9000' }, true)).toMatchObject({ walletPairingPort: 9000 });
     expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '80' }, true)).toMatchObject({ walletPairingPort: undefined });
