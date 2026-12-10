@@ -16,7 +16,7 @@
  * showing it going away (closed, or another episode) stops it at once.
  */
 import { untrack } from 'svelte';
-import { SvelteSet } from 'svelte/reactivity';
+import { SvelteMap } from 'svelte/reactivity';
 import { fetchComments, rootNoteId, type Author, type Comment, type CommentTarget, type RelayReader } from './nostr/comments.ts';
 import { publicGuid, publicShowGuid } from './public-links.ts';
 import type { Episode, Show } from './types.ts';
@@ -155,8 +155,8 @@ export class Comments {
   #deps: CommentsDeps;
   #lookups = new Map<string, Lookup>();
   #profiles = new Map<string, Author | null>();
-  /** Publishers' no that couldn't be saved: held for the session (see notePublisher). Reactive. */
-  #heldDenials = new SvelteSet<string>();
+  /** Publishers' no that couldn't be saved, with when: held for the session (see notePublisher). Reactive. */
+  #heldDenials = new SvelteMap<string, number>();
 
   constructor(deps: CommentsDeps) {
     this.#deps = deps;
@@ -279,16 +279,13 @@ export class Comments {
     if (off) {
       if (this.#write(PUBLISHER_OFF_KEY + showKey, JSON.stringify({ at: this.#now() }))) {
         this.#heldDenials.delete(showKey); // saved now: storage holds it
-        const next = { ...this.publisherOff, [showKey]: true as const };
-        for (const gone of this.#evict(PUBLISHER_OFF_KEY, MAX_DENIALS)) delete next[gone];
-        this.publisherOff = next;
+        this.publisherOff = { ...this.publisherOff, [showKey]: true as const };
       } else {
         // Not saved (storage full or refused): held for this session whatever storage says
         // later. A fresh start loses it until the feed is read again (an accepted residual).
-        this.#heldDenials.delete(showKey);
-        this.#heldDenials.add(showKey);
-        if (this.#heldDenials.size > MAX_DENIALS) this.#heldDenials.delete(this.#heldDenials.values().next().value!); // the oldest
+        this.#heldDenials.set(showKey, this.#now());
       }
+      this.#evictDenials();
       this.#stopAll((l) => l.showKey === showKey);
     } else if (this.publisherOff[showKey] || this.#heldDenials.has(showKey) || this.#read(PUBLISHER_OFF_KEY + showKey) !== null) {
       // If the removal can't be saved, the stored no still holds (it fails closed).
@@ -297,6 +294,29 @@ export class Comments {
       const { [showKey]: _, ...rest } = this.publisherOff;
       this.publisherOff = rest;
     }
+  }
+
+  /**
+   * At most MAX_DENIALS publishers' no in effect, saved and held together: past that, the oldest
+   * go, whichever kind they are (by the times stored with them, and held with them).
+   */
+  #evictDenials(): void {
+    const stored = this.#keys().filter((k) => k.startsWith(PUBLISHER_OFF_KEY)).map((k) => k.slice(PUBLISHER_OFF_KEY.length));
+    const saved = new Set(stored);
+    const heldOnly = [...this.#heldDenials.keys()].filter((show) => !saved.has(show));
+    const over = stored.length + heldOnly.length - MAX_DENIALS;
+    if (over <= 0) return; // the usual case: nothing read or parsed
+    const all = [
+      ...stored.map((show) => ({ show, at: writtenAt(this.#read(PUBLISHER_OFF_KEY + show)), saved: true })),
+      ...heldOnly.map((show) => ({ show, at: this.#heldDenials.get(show) ?? 0, saved: false })),
+    ].sort((a, b) => a.at - b.at);
+    const next = { ...this.publisherOff };
+    for (const { show, saved: wasSaved } of all.slice(0, over)) {
+      if (wasSaved) this.#write(PUBLISHER_OFF_KEY + show, null);
+      this.#heldDenials.delete(show);
+      delete next[show];
+    }
+    this.publisherOff = next;
   }
 
   #isPublisherOff(showKey: string): boolean {

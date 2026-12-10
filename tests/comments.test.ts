@@ -960,6 +960,27 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     expect(a.open(ep(), SHOW).state.status).toBe('publisher-off');
   });
 
+  it('saved and held denials together keep to 10,000: the oldest goes, whichever kind', () => {
+    let full = false, now = NOW * 1000;
+    class Flaky extends MemoryStorage {
+      override setItem(k: string, v: string) { if (full && k.startsWith(PUBLISHER_OFF_KEY)) throw new DOMException('full', 'QuotaExceededError'); super.setItem(k, v); }
+    }
+    const shared = new Flaky();
+    for (let i = 0; i < 10_000; i++) shared.setItem(`${PUBLISHER_OFF_KEY}https://shows.example.com/${i}`, JSON.stringify({ at: NOW * 1000 + i }));
+    const c = new Comments({ storage: shared, relays: () => [], reader: new FakeReader(), now: () => now });
+    const show = (i: number | string) => ({ ...SHOW, key: `https://shows.example.com/${i}`, feedUrl: `https://shows.example.com/${i}` }) as Show;
+    const off = (sh: Show) => c.open(ep(GUID, {}, sh), sh).state.status === 'publisher-off';
+    full = true;
+    now = NOW * 1000 + 50_000;
+    c.notePublisher(show('held').key, true); // can't be saved: held
+    expect(off(show('held'))).toBe(true);
+    expect(off(show(0))).toBe(false); // the oldest saved one is let go
+    expect(shared.getItem(`${PUBLISHER_OFF_KEY}https://shows.example.com/0`)).toBeNull();
+    expect(off(show(1))).toBe(true);
+    expect(off(show(9_999))).toBe(true);
+    expect([...shared.map.keys()].filter((k) => k.startsWith(PUBLISHER_OFF_KEY))).toHaveLength(9_999);
+  });
+
   it('held denials keep to the same 10,000: the oldest goes', () => {
     const c = new Comments({ storage: null, relays: () => [], reader: new FakeReader() });
     const show = (i: number) => ({ ...SHOW, key: `https://shows.example.com/${i}`, feedUrl: `https://shows.example.com/${i}` }) as Show;
