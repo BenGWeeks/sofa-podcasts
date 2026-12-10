@@ -15,7 +15,7 @@ It speaks the open podcast standards (RSS, OPML, and the Podcasting 2.0 namespac
 transcripts and value-for-value), so it works with the same feeds as any other podcast app.
 It is its own app with its own design, and is not affiliated with any other podcast app.
 
-**10-foot podcast app** | **Remote controlled** | **Chapters and transcripts** | **Boosts by QR code** | **Nostr sign-in by phone** | **Podcasting 2.0** | **Svelte + Node**
+**10-foot podcast app** | **Remote controlled** | **Chapters and transcripts** | **Boosts and zaps by QR code** | **Nostr sign-in by phone** | **Podcasting 2.0** | **Svelte + Node**
 
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Sofa%20Launcher-lightgrey.svg)
 ![Svelte](https://img.shields.io/badge/svelte-5-ff3e00.svg)
@@ -40,7 +40,7 @@ podcasts by their feed address.
 | Transcript | Boost by QR code |
 |---|---|
 | ![The transcript as a big "lyrics" view of the line being spoken](docs/screenshots/transcript.png) | ![A boost shown as a Lightning invoice QR code, paid from the phone](docs/screenshots/boost-qr.png) |
-| The transcript, as a big "lyrics" view of the line being spoken. | A boost as a QR code: scanned and paid with the phone's own wallet, never from the TV. |
+| The transcript, as a big "lyrics" view of the line being spoken. | A boost as a QR code, paid with the phone's own wallet, never from the TV. Signed in, it can go as a NIP-57 zap. |
 
 ## What it does
 
@@ -97,12 +97,15 @@ podcasts by their feed address.
   with artwork.
 - **Value for value (Lightning): boosts by QR code.** Reads `podcast:value` blocks (recipients
   and splits). A boost to a show whose feed names a Lightning address is shown as a **QR code**
-  and paid with your phone's own wallet: the TV itself pays nothing. The wallet kept by the
+  and paid with your phone's own wallet: the TV itself pays nothing. When the Lightning address
+  takes zaps and a Nostr signer is paired with posting allowed, the boost goes as a NIP-57
+  **zap**, its zap request signed on your phone (see [Zaps](#zaps-zaps-on)). The wallet kept by the
   server (Nostr Wallet Connect, keysend splits, one-press boosts, a daily budget; see
   [Payment safety](#payment-safety)) is locked off in this version; see
   [QR boosts on, wallet locked off](#qr-boosts-on-wallet-locked-off). Streaming sats (per minute
   of listening) are not in this version; they come later.
-- **Nostr.** A Share button (a plain kind 1 note with the time you're at), and boost messages can also go to Nostr. Signing only through a NIP-46 remote
+- **Nostr.** A Share button (a plain kind 1 note with the time you're at), boost messages can
+  also go to Nostr, and a boost can go as a zap (NIP-57). Signing only through a NIP-46 remote
   signer such as Amber: your key stays on your phone (see [Nostr](#nostr)).
 
 ## Quick start (a development PC)
@@ -474,7 +477,8 @@ uv run --with fonttools --with brotli --with uharfbuzz python assets/brand/build
 
 ## QR boosts on, wallet locked off
 
-Two constants in `shared/features.ts`: `QR_BOOSTS` is `true` and `WALLET` is `false`. They are
+Two constants in `shared/features.ts`: `QR_BOOSTS` is `true` and `WALLET` is `false` (a third,
+`ZAPS`, is `true`: see [Zaps](#zaps-zaps-on)). They are
 constants in the source on purpose: nothing in `.env`, in the browser's saved settings or in a
 link can change them.
 
@@ -497,7 +501,7 @@ zaps' (`/api/qr/zap-target`, `sign_event:9734`) must be there, and no wallet str
 (`nostr+walletconnect`, `/api/wallet`, `/api/boost`, the add-wallet screen, the wallet's steps)
 may be.
 
-They stay off until Ben has approved a first real payment. For trying the screens there is a
+The wallet stays off until Ben has approved a first real payment. For trying the screens there is a
 test build, `npm run build:unlocked` (into `dist-unlocked/`, with `shared/features.unlocked.ts`,
 both on); `npm start` never serves it, and its server must be made with
 `createApi({ features: { qrBoosts: true, wallet: true } })` and fakes, as the tests do.
@@ -851,7 +855,8 @@ Not yet:
   Podcasting 2.0 "funding" links.
 - Downloads for offline listening; a sleep timer; per-show speed; skip-silence.
 - OPML export (the code exists, `toOpml`, but no button yet).
-- Nostr: showing other people's boosts and comments; zaps (NIP-57) instead of keysend.
+- Nostr: showing other people's boosts and comments; watching zap receipts (kind 9735), so the
+  screen can say "Zapped"; zaps from the wallet instead of keysend.
 - A balance display for the wallet (`get_balance` is allowed but not shown).
 
 ### Known issues

@@ -78,11 +78,12 @@ history and a check for the maintainer's private details.
   `x-sofa-podcasts` header. Anything fetched for the page goes through the guarded fetcher
   (`server/safe-fetch.ts`), and fetched text is never rendered as HTML. Treat everything in a feed as
   untrusted.
-- **Locks stay locked.** `WALLET`, `ZAPS` and `AUTO_STATUS` in `shared/features.ts` are off on purpose,
-  and only `QR_BOOSTS` is on. Don't switch a lock, or add a way round one (a setting, an `.env` value, a
-  query string); `npm run check` fails if the build doesn't match them.
-- **No keys on the TV.** Nostr signing goes through a NIP-46 remote signer only; nothing is posted until
-  the user allows it, and every post is shown exactly before it is sent.
+- **Features are constants.** In `shared/features.ts`, `QR_BOOSTS` and `ZAPS` are on, and `WALLET`
+  and `AUTO_STATUS` are off on purpose. Don't switch one, or add a way round one (a setting, an `.env`
+  value, a query string); `npm run check` fails if the build doesn't match them.
+- **No keys on the TV, and the TV pays nothing.** Nostr signing, zap requests included, goes through a
+  NIP-46 remote signer only; nothing is posted until the user allows it, and every post is shown
+  exactly before it is sent. Boosts and zaps are paid from the phone's own wallet.
 - **Remote-only UX.** Every feature must be fully usable with arrows, OK and Back, with no hover-only
   controls. Each new screen puts the focus on its first useful item.
 - **10-foot UI.** Size things in `rem` (1rem = 1% of the screen width), keep text at `--text-min` or

@@ -2,7 +2,7 @@
 
 Sofa Podcasts is a podcast app for a living-room TV PC. A small local server fetches podcast feeds
 from the internet for the page, can hold a Podcast Index API key, and asks Lightning addresses for
-invoices; the page can pair with a Nostr signer on your phone. We take security reports seriously and
+invoices; the page can pair with a Nostr signer on your phone, which signs posts and zap requests. We take security reports seriously and
 appreciate responsible disclosure.
 
 ## Supported versions
@@ -50,6 +50,9 @@ app), then tell us.
   someone the feed didn't name.
 - Nostr: the NIP-46 pairing and session, the posting approval, and anything that could post without
   being shown first, post as another account, or reveal the private key.
+- Zaps (NIP-57): the zap target lookup (`/api/qr/zap-target`), the zap request the phone signs and the
+  server's check of it, and anything that could make a zap name more in public than the screen said, or
+  use a signature after the account, the confirmed feed or the recipient changed.
 - The locks in `shared/features.ts` and the build scan that checks them (`scripts/check-build.ts`):
   anything that switches a locked feature on without changing the source.
 - Voice search's request to Sofa's control socket.
@@ -102,23 +105,34 @@ app), then tell us.
 - **No keys on the TV:** Nostr signing is only through a NIP-46 remote signer on your phone (such as
   Amber). The app keeps only its own throwaway client key and the bunker's address, in its browser
   profile; anything that looks like a private key (`nsec1…`, 64 hex digits) is refused with a warning.
+  It asks the signer only for `get_public_key`, `sign_event:1` and, with zaps on, `sign_event:9734`.
   Nothing is posted until you choose **Allow posting**, every post is shown exactly before it is sent,
-  and posts carry no links, no tags and no episode or show titles.
+  and Share and boost notes carry no links, no tags and no episode or show titles.
 - **The TV pays nothing:** a boost is shown as a QR code for an invoice from the show's Lightning
   address, and you pay it with your phone's own wallet. The first tip for a show asks you to confirm
   its feed, and asks again whenever the feed changes. The server checks that the Lightning address's
   metadata names that address and no other, that the invoice is for exactly the amount asked, that its
   description hash matches, and that it has not expired.
-- **Locked off by default:** constants in `shared/features.ts`, not settings, so nothing in `.env`, the
-  browser's storage or a link can switch them on:
+- **Zaps are signed on the phone, and still paid from it:** with a signer paired and posting allowed, a
+  boost to a Lightning address that takes zaps (`allowsNostr`, a `nostrPubkey`, and a NIP-05
+  answered by that same host naming the recipient) goes as a NIP-57 zap. The zap request (kind 9734) is signed by your phone's
+  signer; the TV never holds the key and still pays nothing. Before a zap the screen says what becomes
+  public (your account, the amount, your message, and the episode or show only when they are known to be
+  public). The server accepts the signed request only in exactly the form the page makes, puts those
+  exact bytes in the LNURL callback, and checks that the invoice's description hash is the SHA-256 of
+  them. After any wait for the signer, the confirmed feed, the recipient and the account are checked
+  again; if anything changed, the signature isn't used. Anything missing makes it a plain boost.
+- **Features are constants, not settings:** they live in `shared/features.ts`, so nothing in `.env`,
+  the browser's storage or a link can switch one:
+  - `QR_BOOSTS` (on): boosts by QR code, paid from the phone.
+  - `ZAPS` (on): a QR boost can go as a NIP-57 zap, as above.
   - `WALLET` (off): no wallet kept by the server, no `/api/wallet` or `/api/boost` routes, no phone
-    pairing page, and no wallet file or keyring is read.
-  - `ZAPS` (off): no NIP-57 zap requests.
+    pairing page for a wallet, and no wallet file or keyring is read. The TV can't pay.
   - `AUTO_STATUS` (off): no automatic "Now listening" (NIP-38) posts.
-  - `QR_BOOSTS` is the only one on.
 
   After every build, `npm run check` scans `dist/` (`scripts/check-build.ts`) to confirm the built page
-  matches them: the QR paths are there, and no wallet or zap path or screen is.
+  matches them: the QR and zap paths (`/api/qr/zap-target`, `sign_event:9734`) are there, and no wallet
+  path or screen is.
 - **Voice search:** the server sends Sofa's control socket one fixed request, with nothing from the page
   in it, and only when the socket belongs to the same user. The app never touches a microphone.
 - **Pinned CI:** every GitHub Action is pinned to a full commit SHA, and each job gets only the permissions
