@@ -262,6 +262,9 @@ export function repliesTo(event: Event, rootId: string): boolean {
 }
 
 const ITEM = 'podcast:item:guid:', SHOW = 'podcast:guid:';
+const UUID_ID = /^podcast:item:guid:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+/** An item id to compare: a UUID guid in lower case (the same id either way), any other exactly. */
+const sameItem = (v: string): string => (UUID_ID.test(v) ? v.toLowerCase() : v);
 
 /**
  * Do its tags make it a comment on the target? (The signature is checked separately.) kind 1 or
@@ -283,8 +286,8 @@ export function matchesTarget(event: Event, target: CommentTarget, nowSeconds = 
   if (ours.size && shows.some((v) => !ours.has(v))) return false;
   // Naming another episode rules out a kind 1111, and any reply to the root (a root reused across
   // episodes). With no episode id known at all, the root check alone decides.
-  const known = ids.size ? ids : new Set(target.localIds ?? []);
-  const otherEpisode = known.size > 0 && external.some((v) => v.startsWith(ITEM) && !known.has(v));
+  const known = new Set([...(ids.size ? ids : target.localIds ?? [])].map(sameItem));
+  const otherEpisode = known.size > 0 && external.some((v) => v.startsWith(ITEM) && !known.has(sameItem(v)));
   if (event.kind === 1111 && otherEpisode) return false;
   const episode = (event.kind === 1111 ? roots : parents).some((v) => ids.has(v));
   if (episode && ours.size > 0 && shows.length > 0) return true;

@@ -16,6 +16,7 @@
  * showing it going away (closed, or another episode) stops it at once.
  */
 import { untrack } from 'svelte';
+import { SvelteSet } from 'svelte/reactivity';
 import { fetchComments, rootNoteId, type Author, type Comment, type CommentTarget, type RelayReader } from './nostr/comments.ts';
 import { publicGuid, publicShowGuid } from './public-links.ts';
 import type { Episode, Show } from './types.ts';
@@ -154,8 +155,8 @@ export class Comments {
   #deps: CommentsDeps;
   #lookups = new Map<string, Lookup>();
   #profiles = new Map<string, Author | null>();
-  /** Publishers' no that couldn't be saved: held for the session (see notePublisher). */
-  #heldDenials = new Set<string>();
+  /** Publishers' no that couldn't be saved: held for the session (see notePublisher). Reactive. */
+  #heldDenials = new SvelteSet<string>();
 
   constructor(deps: CommentsDeps) {
     this.#deps = deps;
@@ -277,14 +278,16 @@ export class Comments {
     if (!showKey) return;
     if (off) {
       if (this.#write(PUBLISHER_OFF_KEY + showKey, JSON.stringify({ at: this.#now() }))) {
+        this.#heldDenials.delete(showKey); // saved now: storage holds it
         const next = { ...this.publisherOff, [showKey]: true as const };
         for (const gone of this.#evict(PUBLISHER_OFF_KEY, MAX_DENIALS)) delete next[gone];
         this.publisherOff = next;
       } else {
         // Not saved (storage full or refused): held for this session whatever storage says
         // later. A fresh start loses it until the feed is read again (an accepted residual).
+        this.#heldDenials.delete(showKey);
         this.#heldDenials.add(showKey);
-        this.publisherOff = this.#capped(this.publisherOff, showKey, true as const, MAX_DENIALS);
+        if (this.#heldDenials.size > MAX_DENIALS) this.#heldDenials.delete(this.#heldDenials.values().next().value!); // the oldest
       }
       this.#stopAll((l) => l.showKey === showKey);
     } else if (this.publisherOff[showKey] || this.#heldDenials.has(showKey) || this.#read(PUBLISHER_OFF_KEY + showKey) !== null) {
@@ -343,6 +346,10 @@ export class Comments {
       const shows = key === null ? [...new Set([...Object.keys(this.publisherOff), ...[...this.#lookups.values()].map((l) => l.showKey)])] : [key.slice(PUBLISHER_OFF_KEY.length)];
       for (const show of shows) {
         const off = this.#read(PUBLISHER_OFF_KEY + show) !== null;
+        // Its own record removed in another tab: a later read lifted it, here too. (A whole
+        // storage clear, key null, is no lift: a no held for this session stays.)
+        if (!off && key !== null) this.#heldDenials.delete(show);
+        if (!off && this.#heldDenials.has(show)) continue;
         if (off === !!this.publisherOff[show]) continue;
         const { [show]: _, ...rest } = this.publisherOff;
         this.publisherOff = off ? { ...rest, [show]: true } : rest;

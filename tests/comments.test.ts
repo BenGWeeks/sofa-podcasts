@@ -200,6 +200,19 @@ describe('which events count (only this episode)', () => {
     expect(isCommentOn(sign(alice, 1, [['e', ROOT, '', 'root']], 'Plain reply'), full, NOW)).toBe(true);
   });
 
+  it('this episode’s UUID in another case is still this episode; other guids must match exactly', () => {
+    const full: CommentTarget = { ids: [ITEM], showIds: [FEED], rootId: ROOT };
+    const upper = `podcast:item:guid:${GUID.toUpperCase()}`;
+    expect(isCommentOn(sign(alice, 1, [['e', ROOT, '', 'root'], ['i', upper]], 'Same, in capitals'), full, NOW)).toBe(true);
+    expect(isCommentOn(sign(alice, 1111, [['E', ROOT], ['K', '1'], ['e', ROOT], ['k', '1'], ['i', upper]], 'Same, in capitals'), full, NOW)).toBe(true);
+    const rootOnly: CommentTarget = { ids: [], showIds: [], rootId: ROOT, localIds: [ITEM] };
+    expect(isCommentOn(sign(alice, 1, [['e', ROOT, '', 'root'], ['i', upper]], 'Same, in capitals'), rootOnly, NOW)).toBe(true);
+    // Not a UUID: case matters, as the feed wrote it.
+    const named: CommentTarget = { ids: ['podcast:item:guid:Episode-ABC-001'], showIds: [FEED], rootId: ROOT };
+    expect(isCommentOn(sign(alice, 1, [['e', ROOT, '', 'root'], ['i', 'podcast:item:guid:Episode-ABC-001']], 'Exact'), named, NOW)).toBe(true);
+    expect(isCommentOn(sign(alice, 1, [['e', ROOT, '', 'root'], ['i', 'podcast:item:guid:episode-abc-001']], 'Other case'), named, NOW)).toBe(false);
+  });
+
   it('asks the relays for the episode ids only: no author, no pubkey of the listener', () => {
     const filters = commentFilters({ ids: [ITEM], showIds: [FEED], rootId: ROOT });
     expect(filters).toEqual([
@@ -916,6 +929,44 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     expect(reader.asked).toHaveLength(0);
     c.notePublisher(SHOW.key, false); // only a later read lifts it
     expect(c.open(ep(), SHOW).state.status).toBe('loading');
+  });
+
+  it('a held no is let go once it saves, or when another tab’s read lifts it', () => {
+    let full = true;
+    class Flaky extends MemoryStorage {
+      override setItem(k: string, v: string) { if (full && k.startsWith(PUBLISHER_OFF_KEY)) throw new DOMException('full', 'QuotaExceededError'); super.setItem(k, v); }
+    }
+    const shared = new Flaky();
+    const a = store(new HeldReader(), undefined, undefined, shared), b = store(new HeldReader(), undefined, undefined, shared);
+    // Held, then saved on a later read: storage has it now, so a lift elsewhere reaches here.
+    a.notePublisher(SHOW.key, true);
+    full = false;
+    a.notePublisher(SHOW.key, true);
+    b.notePublisher(SHOW.key, false);
+    a.storageChanged(PUBLISHER_OFF_KEY + SHOW.key);
+    expect(a.open(ep(), SHOW).state.status).toBe('loading');
+    // Held (never saved), then another tab's read lifts it: its record's removal reaches here.
+    const other = { ...SHOW, key: 'https://other.example.com/feed.xml', feedUrl: 'https://other.example.com/feed.xml' } as Show;
+    a.markListed(other.key, 'itunes');
+    b.notePublisher(other.key, true); // saved by B
+    full = true;
+    a.notePublisher(other.key, true); // A's own write fails: held
+    b.notePublisher(other.key, false);
+    a.storageChanged(PUBLISHER_OFF_KEY + other.key);
+    expect(a.open(ep(GUID, {}, other), other).state.status).toBe('loading');
+    // A whole-storage clear is no lift.
+    a.notePublisher(SHOW.key, true);
+    a.storageChanged(null);
+    expect(a.open(ep(), SHOW).state.status).toBe('publisher-off');
+  });
+
+  it('held denials keep to the same 10,000: the oldest goes', () => {
+    const c = new Comments({ storage: null, relays: () => [], reader: new FakeReader() });
+    const show = (i: number) => ({ ...SHOW, key: `https://shows.example.com/${i}`, feedUrl: `https://shows.example.com/${i}` }) as Show;
+    for (let i = 0; i <= 10_000; i++) c.notePublisher(show(i).key, true);
+    expect(c.open(ep(GUID, {}, show(10_000)), show(10_000)).state.status).toBe('publisher-off');
+    expect(c.open(ep(GUID, {}, show(1)), show(1)).state.status).toBe('publisher-off');
+    expect(c.open(ep(GUID, {}, show(0)), show(0)).state.status).not.toBe('publisher-off');
   });
 
   it('the show’s no, said on a read, stops a lookup running now, and another tab’s too', async () => {
