@@ -298,16 +298,20 @@ export class Comments {
 
   /**
    * At most MAX_DENIALS publishers' no in effect, saved and held together: past that, the oldest
-   * go, whichever kind they are (by the times stored with them, and held with them).
+   * go, whichever kind they are (by the later of the times stored and held with them). A soft
+   * bound: another tab's writes are not counted until this tab writes one.
    */
   #evictDenials(): void {
+    let size = 0;
+    try { size = this.#deps.storage?.length ?? 0; } catch { /* unreadable: counted as empty */ }
+    if (size + this.#heldDenials.size <= MAX_DENIALS) return; // the usual case: no key read at all
     const stored = this.#keys().filter((k) => k.startsWith(PUBLISHER_OFF_KEY)).map((k) => k.slice(PUBLISHER_OFF_KEY.length));
     const saved = new Set(stored);
     const heldOnly = [...this.#heldDenials.keys()].filter((show) => !saved.has(show));
     const over = stored.length + heldOnly.length - MAX_DENIALS;
     if (over <= 0) return; // the usual case: nothing read or parsed
     const all = [
-      ...stored.map((show) => ({ show, at: writtenAt(this.#read(PUBLISHER_OFF_KEY + show)), saved: true })),
+      ...stored.map((show) => ({ show, at: Math.max(writtenAt(this.#read(PUBLISHER_OFF_KEY + show)), this.#heldDenials.get(show) ?? 0), saved: true })),
       ...heldOnly.map((show) => ({ show, at: this.#heldDenials.get(show) ?? 0, saved: false })),
     ].sort((a, b) => a.at - b.at);
     const next = { ...this.publisherOff };

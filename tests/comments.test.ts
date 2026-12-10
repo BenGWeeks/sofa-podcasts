@@ -981,6 +981,41 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     expect([...shared.map.keys()].filter((k) => k.startsWith(PUBLISHER_OFF_KEY))).toHaveLength(9_999);
   });
 
+  it('a saved no confirmed again while writes fail counts as new: the next one past the cap takes another', () => {
+    let full = false, now = NOW * 1000;
+    class Flaky extends MemoryStorage {
+      override setItem(k: string, v: string) { if (full && k.startsWith(PUBLISHER_OFF_KEY)) throw new DOMException('full', 'QuotaExceededError'); super.setItem(k, v); }
+    }
+    const shared = new Flaky();
+    for (let i = 0; i < 10_000; i++) shared.setItem(`${PUBLISHER_OFF_KEY}https://shows.example.com/${i}`, JSON.stringify({ at: NOW * 1000 + i }));
+    const c = new Comments({ storage: shared, relays: () => [], reader: new FakeReader(), now: () => now });
+    const show = (i: number | string) => ({ ...SHOW, key: `https://shows.example.com/${i}`, feedUrl: `https://shows.example.com/${i}` }) as Show;
+    const off = (sh: Show) => c.open(ep(GUID, {}, sh), sh).state.status === 'publisher-off';
+    full = true;
+    now = NOW * 1000 + 50_000;
+    c.notePublisher(show(0).key, true); // the oldest, read again: still no (held, now)
+    now += 1;
+    c.notePublisher(show('new').key, true);
+    expect(off(show(0))).toBe(true); // just confirmed: kept
+    expect(off(show(1))).toBe(false); // the oldest now
+    expect(off(show('new'))).toBe(true);
+  });
+
+  it('a no that can’t be saved, well under the cap: no storage key is read', () => {
+    let keyReads = 0;
+    class Counting extends MemoryStorage {
+      override key(i: number) { keyReads++; return super.key(i); }
+      override setItem(k: string, v: string) { if (k.startsWith(PUBLISHER_OFF_KEY)) throw new DOMException('full', 'QuotaExceededError'); super.setItem(k, v); }
+    }
+    const shared = new Counting();
+    for (let i = 0; i < 2000; i++) shared.setItem(`${LISTED_KEY}https://shows.example.com/${i}`, JSON.stringify({ from: 'itunes', at: NOW * 1000 + i }));
+    const c = new Comments({ storage: shared, relays: () => [], reader: new FakeReader() });
+    keyReads = 0;
+    c.notePublisher(SHOW.key, true);
+    expect(keyReads).toBe(0);
+    expect(c.open(ep(), SHOW).state.status).toBe('publisher-off');
+  });
+
   it('held denials keep to the same 10,000: the oldest goes', () => {
     const c = new Comments({ storage: null, relays: () => [], reader: new FakeReader() });
     const show = (i: number) => ({ ...SHOW, key: `https://shows.example.com/${i}`, feedUrl: `https://shows.example.com/${i}` }) as Show;
