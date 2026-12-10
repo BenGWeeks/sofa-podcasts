@@ -10,7 +10,7 @@ import { Library } from './library/library.svelte.ts';
 import { Router } from './nav/router.svelte.ts';
 import { NostrClient, RelayPublisher, StatusController, localNostrStorage, shareNote, boostNote, type SharedItem } from './nostr/index.ts';
 import { PaymentService } from './payments/service.ts';
-import { storageStateStore } from './payments/state.ts';
+import { forgetSavedWallet, storageStateStore } from './payments/state.ts';
 import type { BoostRequest, PaymentMeta, PaymentResult, PreparedPayment, WalletStatus } from './payments/types.ts';
 import { WalletSource } from './payments/wallet-source.ts';
 import { Player } from './player/player.svelte.ts';
@@ -57,6 +57,8 @@ class App {
   #lastTickAt = 0;
 
   constructor() {
+    // This version cannot pay, so it keeps no wallet connection that an earlier one saved.
+    if (!PAYMENTS) forgetSavedWallet(localStorage);
     this.payments = new PaymentService({
       state: storageStateStore(localStorage),
       wallet: this.walletSource.current,
@@ -193,6 +195,12 @@ class App {
     this.nostrApproved = this.nostr.approved;
     this.nostrShareStatus = this.nostr.settings.shareStatus;
     this.nostrPubkey = this.nostr.session?.userPubkey ?? null;
+  }
+
+  /** Forget the signer straight away. Clearing a live status is tried behind the scenes. */
+  unpairNostr(): void {
+    void this.nostr.unpair(this.status.drop());
+    this.#syncNostr();
   }
 
   nostrChanged(): void {

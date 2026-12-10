@@ -71,6 +71,17 @@ export function storageStateStore(storage: StorageLike, key = STORAGE_KEY): Stat
   };
 }
 
+/** Delete a wallet connection saved by an earlier version. The other settings stay. */
+export function forgetSavedWallet(storage: StorageLike & Pick<Storage, 'removeItem'>, key = STORAGE_KEY): void {
+  const raw = storage.getItem(key);
+  // Not "is it a valid one": anything under that name could be a secret.
+  if (!raw?.includes('nwcUrl') && !raw?.includes('walletconnect')) return;
+  let rest: PaymentState;
+  try { rest = sanitise(JSON.parse(raw)); } catch { storage.removeItem(key); return; }
+  delete rest.nwcUrl;
+  storage.setItem(key, JSON.stringify(rest));
+}
+
 export function memoryStateStore(initial: Partial<PaymentState> = {}): StateStore {
   let state = sanitise({ ...DEFAULT_STATE, ...initial });
   return {

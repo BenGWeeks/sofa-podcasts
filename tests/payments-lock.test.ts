@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PAYMENTS } from '../shared/features.ts';
 import { MockWallet } from '../src/lib/payments/mock-wallet.ts';
 import { PaymentService } from '../src/lib/payments/service.ts';
-import { STORAGE_KEY, storageStateStore } from '../src/lib/payments/state.ts';
+import { STORAGE_KEY, forgetSavedWallet, storageStateStore } from '../src/lib/payments/state.ts';
 import { WalletSource } from '../src/lib/payments/wallet-source.ts';
 import type { Episode, Show } from '../src/lib/types.ts';
 import type { ValueBlock } from '../src/lib/value.ts';
@@ -41,6 +41,21 @@ describe('payments are locked off in this version', () => {
     expect(getJson).not.toHaveBeenCalled();
   });
 
+  it('a saved wallet connection is deleted, whatever shape it is in, and other settings stay', () => {
+    forgetSavedWallet(localStorage);
+    expect(localStorage.getItem(STORAGE_KEY)).not.toMatch(/walletconnect|nwcUrl|bbbb/);
+    expect(storageStateStore(localStorage).get()).toMatchObject({ dailyBudgetSats: 100_000, satsPerMinute: 100 });
+    for (const odd of [JSON.stringify({ nwcUrl: 'b'.repeat(5000) }), JSON.stringify({ nwcUrl: { secret: 'bbbb' } }), `{"nwcUrl":"${NWC}`]) {
+      localStorage.setItem(STORAGE_KEY, odd);
+      forgetSavedWallet(localStorage);
+      expect(localStorage.getItem(STORAGE_KEY) ?? '').not.toContain('bbbb');
+    }
+    // Nothing saved: nothing is written.
+    localStorage.removeItem(STORAGE_KEY);
+    forgetSavedWallet(localStorage);
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
   it('the whole app, started with those settings and a server offering a wallet, opens no connection and pays nothing', async () => {
     vi.useFakeTimers();
     const asked: string[] = [];
@@ -52,6 +67,7 @@ describe('payments are locked off in this version', () => {
     vi.stubGlobal('WebSocket', sockets);
     vi.doMock('../src/lib/kv.ts', async (original) => { const kv = await original<typeof import('../src/lib/kv.ts')>(); return { ...kv, idbKV: () => kv.memoryKV() }; });
     const { app } = await import('../src/lib/app.svelte.ts');
+    expect(JSON.stringify({ ...localStorage })).not.toMatch(/walletconnect|bbbb/);
     await app.start();
     expect(app.config.envWallet).toBe(true);
     expect(app.wallet).toMatchObject({ configured: false, enabled: false, streamingShows: [] });
@@ -71,6 +87,7 @@ describe('payments are locked off in this version', () => {
     expect(() => app.prepareBoost({ sats: 100, value, meta })).toThrow(/cannot make payments/);
     expect(asked.filter((u) => u.includes('wallet'))).toEqual([]);
     expect(sockets).not.toHaveBeenCalled();
+    expect(JSON.stringify({ ...localStorage })).not.toMatch(/walletconnect|bbbb/);
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });

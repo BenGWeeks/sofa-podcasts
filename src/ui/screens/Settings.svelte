@@ -118,11 +118,11 @@
     });
   }
 
-  async function toggleStatus() {
+  function toggleStatus() {
     if (app.nostrShareStatus) {
       app.nostr.setShareStatus(false);
       app.nostrChanged();
-      await app.status.stopped().catch(() => {});
+      void app.status.stopped(); // the signer may be slow to answer, or away
       app.toast('“Now listening” is off');
     } else {
       app.nostr.setShareStatus(true);
@@ -134,7 +134,7 @@
   function unpair() {
     router.openDialog({
       kind: 'confirm', title: 'Unpair your signer?', body: 'Sofa Podcasts forgets the pairing and stops posting. You can pair again at any time.', confirmLabel: 'Unpair', danger: true,
-      onConfirm: async () => { await app.status.stopped().catch(() => {}); await app.nostr.unpair(); app.nostrChanged(); app.toast('Signer unpaired'); },
+      onConfirm: () => { app.unpairNostr(); app.toast('Signer unpaired'); },
     });
   }
 </script>

@@ -1,10 +1,11 @@
 /** Nostr. Every test uses MockPublisher and fake signers: nothing here reaches a relay. */
 import { describe, expect, it, vi } from 'vitest';
+import { BunkerSigner } from 'nostr-tools/nip46';
 import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent, type EventTemplate } from 'nostr-tools/pure';
-import { NostrClient, NostrNotReady, type NostrSettings, type NostrStorage, localNostrStorage } from '../src/lib/nostr/client.ts';
+import { NostrCancelled, NostrClient, NostrNotReady, type NostrSettings, type NostrStorage, localNostrStorage } from '../src/lib/nostr/client.ts';
 import { boostNote, shareNote } from '../src/lib/nostr/notes.ts';
 import { MockPublisher } from '../src/lib/nostr/publisher.ts';
-import { PERMISSIONS, connectBunker, looksLikePrivateKey, pairingUri, type SavedSession, type Signer } from '../src/lib/nostr/signer.ts';
+import { PERMISSIONS, connectBunker, looksLikePrivateKey, pairingUri, startPairing, type SavedSession, type Signer } from '../src/lib/nostr/signer.ts';
 import { MAX_STATUS_TTL, StatusController, clearedStatus, listeningStatus } from '../src/lib/nostr/status.ts';
 
 const item = { title: 'Episode 7', by: 'The Example Hour', link: 'https://example.com/ep7', remainingSeconds: 600 };
@@ -163,5 +164,97 @@ describe('NostrClient posting rules', () => {
     storage.save(saved, { approvedAt: 5, shareStatus: true });
     expect(storage.load()).toEqual({ session: saved, settings: { approvedAt: 5, shareStatus: true } });
     expect([...map.values()].join()).not.toMatch(/nsec/);
+  });
+
+  it.each([
+    ['another kind', { kind: 3 }], ['other words', { content: 'Buy this' }], ['extra tags', { tags: [['p', 'someone']] }], ['another time', { created_at: 2 }],
+  ])('refuses an event the signer changed: %s', async (_what, change) => {
+    const pub = new MockPublisher();
+    const signer: Signer = { getPublicKey: async () => userPubkey, signEvent: async (t) => finalizeEvent({ ...t, ...change }, userSk) };
+    const client = new NostrClient(memoryStorage(), pub, () => ['wss://r.example'], () => signer);
+    client.adopt(signer, saved);
+    client.approve();
+    await expect(client.publish(shareNote(item, 1))).rejects.toThrow(/changed the post/);
+    expect(pub.sent).toHaveLength(0);
+  });
+
+  /** A signer that answers only when told to. */
+  function slowSigner() {
+    let sign = () => {};
+    const close = vi.fn(async () => {});
+    const signer: Signer = { getPublicKey: async () => userPubkey, close, signEvent: (t) => new Promise((resolve) => { sign = () => resolve(finalizeEvent(t, userSk)); }) };
+    return { signer, close, sign: () => sign() };
+  }
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  it('giving up while the signer is awaited posts nothing, even if it signs later', async () => {
+    const pub = new MockPublisher(), slow = slowSigner(), stop = new AbortController();
+    const client = new NostrClient(memoryStorage(), pub, () => ['wss://r.example']);
+    client.adopt(slow.signer, saved);
+    client.approve();
+    const posting = client.publish(shareNote(item, 1), stop.signal);
+    stop.abort();
+    await expect(posting).rejects.toThrow(NostrCancelled);
+    slow.sign();
+    await flush();
+    expect(pub.sent).toHaveLength(0);
+    await expect(client.publish(shareNote(item, 1), stop.signal)).rejects.toThrow(NostrCancelled);
+  });
+
+  it('unpairing is immediate; the status is cleared afterwards with the old signer, and nothing else is posted', async () => {
+    const pub = new MockPublisher(), slow = slowSigner(), storage = memoryStorage();
+    const client = new NostrClient(storage, pub, () => ['wss://r.example']);
+    client.adopt(slow.signer, saved);
+    client.approve();
+    const waiting = client.publish(shareNote(item, 1));
+    const signNote = slow.sign;
+    signNote(); // signed, but the answer arrives after unpairing
+    const farewell = client.unpair(clearedStatus(5));
+    expect(client.paired).toBe(false);
+    expect(storage.saved).toMatchObject({ session: null });
+    await expect(waiting).rejects.toThrow(/unpaired/);
+    expect(pub.sent).toHaveLength(0);
+    slow.sign();
+    await farewell;
+    expect(pub.sent.map((s) => [s.event.kind, s.event.content])).toEqual([[30315, '']]);
+    expect(slow.close).toHaveBeenCalled();
+  });
+
+  it('unpairing works with the signer away, or with posting never approved', async () => {
+    const pub = new MockPublisher();
+    const signEvent = vi.fn(async () => { throw new Error('timeout'); });
+    const signer: Signer = { getPublicKey: async () => userPubkey, signEvent };
+    const client = new NostrClient(memoryStorage(), pub, () => ['wss://r.example']);
+    client.adopt(signer, saved);
+    await client.unpair(clearedStatus(5));
+    expect(signEvent).not.toHaveBeenCalled();
+    client.adopt(signer, saved);
+    client.approve();
+    await client.unpair(clearedStatus(5));
+    expect(signEvent).toHaveBeenCalledTimes(1);
+    expect(pub.sent).toHaveLength(0);
+  });
+
+  it('the bunker’s secret is not kept after connecting', async () => {
+    const pointer = { pubkey: '2'.repeat(64), relays: ['wss://relay.example.com'], secret: 'hush' };
+    const connect = vi.fn(async () => {});
+    const fake = { bp: pointer, connect, getPublicKey: async () => userPubkey } as unknown as BunkerSigner;
+    const fromBunker = vi.spyOn(BunkerSigner, 'fromBunker').mockReturnValue(fake);
+    const fromURI = vi.spyOn(BunkerSigner, 'fromURI').mockResolvedValue(fake);
+    const typed = await connectBunker(`bunker://${pointer.pubkey}?relay=wss%3A%2F%2Frelay.example.com&secret=hush`);
+    expect(fromBunker.mock.calls[0]![1].secret).toBe('hush'); // needed to connect
+    expect(connect).toHaveBeenCalled();
+    const scanned = await startPairing({ relays: pointer.relays, appName: 'x' }).session;
+    for (const { saved: s } of [typed, scanned]) expect(s.bunker).toEqual({ ...pointer, secret: null });
+    fromBunker.mockRestore();
+    fromURI.mockRestore();
+  });
+
+  it('a secret saved by an earlier version is removed, and the pairing still works', () => {
+    const map = new Map([['sofa-podcasts:nostr', JSON.stringify({ session: { ...saved, bunker: { ...saved.bunker, secret: 'hush' } }, settings: { approvedAt: 5, shareStatus: true } })]]);
+    const storage = localNostrStorage({ getItem: (k) => map.get(k) ?? null, setItem: (k, v) => { map.set(k, v); } });
+    expect(storage.load()).toEqual({ session: saved, settings: { approvedAt: 5, shareStatus: true } });
+    expect([...map.values()].join()).not.toContain('hush');
+    expect(storage.load().session).toEqual(saved);
   });
 });

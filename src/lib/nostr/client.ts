@@ -5,7 +5,7 @@
  */
 import type { EventTemplate, VerifiedEvent } from 'nostr-tools/pure';
 import type { Publisher, PublishResult } from './publisher.ts';
-import { isSavedSession, resumeSession, type SavedSession, type Signer } from './signer.ts';
+import { isSavedSession, resumeSession, withoutSecret, type SavedSession, type Signer } from './signer.ts';
 
 export interface NostrSettings {
   /** The person approved posting (the first-post confirmation). */
@@ -20,6 +20,14 @@ export interface NostrStorage {
 }
 
 export class NostrNotReady extends Error {}
+/** Given up (or unpaired) before anything was posted. */
+export class NostrCancelled extends Error {}
+
+/** Did the signer sign what it was given, and nothing else? */
+function signedAsAsked(event: VerifiedEvent, asked: EventTemplate): boolean {
+  return event.kind === asked.kind && event.content === asked.content && event.created_at === asked.created_at
+    && JSON.stringify(event.tags) === JSON.stringify(asked.tags);
+}
 
 export const DEFAULT_NOSTR_SETTINGS: NostrSettings = { approvedAt: null, shareStatus: false };
 
@@ -61,13 +69,33 @@ export class NostrClient {
     this.#save();
   }
 
-  /** Forget the pairing. Approval is forgotten too: a new pairing asks again. */
-  async unpair(): Promise<void> {
-    try { await this.#signer?.close?.(); } catch { /* already closed */ }
+  /**
+   * Forget the pairing, at once. Approval is forgotten too: a new pairing asks again.
+   * `last` (clearing the live status) is sent with the old signer if it still answers. The
+   * promise is for that farewell only: there is no need to wait for it.
+   */
+  unpair(last: EventTemplate | null = null): Promise<void> {
+    const signer = this.#signer, session = this.session, approved = this.approved;
     this.#signer = null;
     this.session = null;
     this.settings = { ...DEFAULT_NOSTR_SETTINGS };
     this.#save();
+    return this.#farewell(signer, session, approved ? last : null);
+  }
+
+  async #farewell(signer: Signer | null, session: SavedSession | null, last: EventTemplate | null): Promise<void> {
+    if (!signer || !session) return;
+    try {
+      if (last) await this.#publisher.publish(await this.#sign(signer, session, last), this.#relays());
+    } catch { /* the signer is away: the status expires by itself */ }
+    try { await signer.close?.(); } catch { /* already closed */ }
+  }
+
+  async #sign(signer: Signer, session: SavedSession, template: EventTemplate): Promise<VerifiedEvent> {
+    const event = await signer.signEvent(template);
+    if (event.pubkey !== session.userPubkey) throw new NostrNotReady('The signer signed as someone else');
+    if (!signedAsAsked(event, template)) throw new NostrNotReady('The signer changed the post, so it was not sent');
+    return event;
   }
 
   approve(now = Date.now()): void {
@@ -84,13 +112,22 @@ export class NostrClient {
     this.#storage.save(this.session, this.settings);
   }
 
-  /** Sign remotely and post. Refuses unless paired and approved. */
-  async publish(template: EventTemplate): Promise<{ event: VerifiedEvent; result: PublishResult }> {
-    if (!this.session) throw new NostrNotReady('Pair a Nostr signer first (Settings → Nostr)');
+  /**
+   * Sign remotely and post. Refuses unless paired and approved. Aborting while the signer is
+   * being waited for posts nothing, even if it signs later. Once the post is on its way to the
+   * relays it is too late, and the real result is returned.
+   */
+  async publish(template: EventTemplate, signal?: AbortSignal): Promise<{ event: VerifiedEvent; result: PublishResult }> {
+    const session = this.session;
+    if (!session) throw new NostrNotReady('Pair a Nostr signer first (Settings → Nostr)');
     if (!this.approved) throw new NostrNotReady('Posting has not been approved yet');
-    this.#signer ??= this.#resume(this.session);
-    const event = await this.#signer.signEvent(template);
-    if (event.pubkey !== this.session.userPubkey) throw new NostrNotReady('The signer signed as someone else');
+    if (signal?.aborted) throw new NostrCancelled('Not posted');
+    this.#signer ??= this.#resume(session);
+    const event = await new Promise<VerifiedEvent>((resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(new NostrCancelled('Not posted')), { once: true });
+      this.#sign(this.#signer!, session, template).then(resolve, reject);
+    });
+    if (this.session !== session) throw new NostrCancelled('Not posted: the signer was unpaired');
     const result = await this.#publisher.publish(event, this.#relays());
     if (!result.ok.length) throw new Error('No relay accepted the post');
     return { event, result };
@@ -103,11 +140,13 @@ export function localNostrStorage(storage: Pick<Storage, 'getItem' | 'setItem'>,
     load() {
       try {
         const raw = JSON.parse(storage.getItem(key) ?? 'null') as { session?: unknown; settings?: Partial<NostrSettings> } | null;
-        const session = isSavedSession(raw?.session) ? raw!.session : null;
+        const session = isSavedSession(raw?.session) ? { ...raw!.session, bunker: withoutSecret(raw!.session.bunker) } : null;
         const settings: NostrSettings = {
           approvedAt: session && typeof raw?.settings?.approvedAt === 'number' ? raw.settings.approvedAt : null,
           shareStatus: raw?.settings?.shareStatus === true,
         };
+        // Saved by an earlier version, with the secret: write it back without.
+        if (session && (raw!.session as SavedSession).bunker.secret) storage.setItem(key, JSON.stringify({ session, settings }));
         return { session, settings };
       } catch {
         return { session: null, settings: { ...DEFAULT_NOSTR_SETTINGS } };

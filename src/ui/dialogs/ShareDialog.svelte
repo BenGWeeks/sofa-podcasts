@@ -1,25 +1,31 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
+  import { NostrCancelled } from '../../lib/nostr/index.ts';
   import Frame from './Frame.svelte';
   let { dialog }: { dialog: Extract<Dialog, { kind: 'share' }> } = $props();
   // Written once, when the dialog opens: the note shows the time you pressed Share.
   const template = untrack(() => app.shareTemplate(dialog.episode, dialog.show));
-  let phase = $state<'ready' | 'signing' | 'done' | 'error'>('ready');
+  let phase = $state<'ready' | 'signing' | 'done' | 'error' | 'cancelled'>('ready');
   let message = $state('');
+  // Back while waiting for the signer gives up: nothing is posted, even if the phone signs later.
+  const closed = new AbortController();
+  onDestroy(() => closed.abort());
 
   async function post() {
     phase = 'signing';
     try {
       if (!app.nostr.approved) { app.nostr.approve(); app.nostrChanged(); }
-      const { result } = await app.nostr.publish(template);
+      const { result } = await app.nostr.publish(template, closed.signal);
       message = `Posted to ${result.ok.length} relay${result.ok.length === 1 ? '' : 's'}.`;
       phase = 'done';
     } catch (e) {
       message = (e as Error).message;
-      phase = 'error';
+      phase = e instanceof NostrCancelled ? 'cancelled' : 'error';
     }
+    // The dialog has gone: say how it ended all the same.
+    if (closed.signal.aborted) app.toast(message, phase === 'done' ? 'ok' : phase === 'error' ? 'error' : 'info');
   }
 </script>
 
@@ -43,7 +49,7 @@
         <button class="btn primary" data-focusable onclick={post}>{app.nostrApproved ? 'Post' : 'Allow and post'}</button>
       </div>
     {:else if phase === 'signing'}
-      <p class="muted">Waiting for your signer app to sign…</p>
+      <p class="muted">Waiting for your signer app to sign… Press Back to give up.</p>
     {:else}
       <p class:warn={phase === 'error'}>{message}</p>
       <button class="btn primary" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>Done</button>

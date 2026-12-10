@@ -4,7 +4,8 @@
  *   - show a nostrconnect:// QR code for the signer app to scan (`startPairing`);
  *   - accept a bunker:// string from the signer (`connectBunker`).
  * What is kept afterwards is only this app's own throwaway client key and the bunker's
- * address (relays + its public key), so the session survives a restart. There is no code
+ * address (relays + its public key), so the session survives a restart. The one-time secret in a
+ * pairing code or bunker:// string is used to connect and then dropped. There is no code
  * here that accepts, stores or uses an nsec.
  */
 import { generateSecretKey, getPublicKey, type EventTemplate, type VerifiedEvent } from 'nostr-tools/pure';
@@ -22,6 +23,11 @@ export interface SavedSession {
   clientSecret: string;
   bunker: BunkerPointer;
   userPubkey: string;
+}
+
+/** The bunker's address only: its secret is for connecting, and is never needed again. */
+export function withoutSecret(pointer: BunkerPointer): BunkerPointer {
+  return { pubkey: pointer.pubkey, relays: [...pointer.relays], secret: null };
 }
 
 /** What this app asks the signer for: notes and statuses, nothing else. */
@@ -71,7 +77,7 @@ export function startPairing(options: PairingOptions): Pairing {
   const session = BunkerSigner.fromURI(clientSecret, uri, {}, abort.signal).then(async (signer) => {
     clearTimeout(timer);
     const userPubkey = await signer.getPublicKey();
-    return { signer: signer as Signer, saved: { clientSecret: bytesToHex(clientSecret), bunker: signer.bp, userPubkey } };
+    return { signer: signer as Signer, saved: { clientSecret: bytesToHex(clientSecret), bunker: withoutSecret(signer.bp), userPubkey } };
   });
   return { uri, session, cancel: () => { clearTimeout(timer); abort.abort(); } };
 }
@@ -85,7 +91,7 @@ export async function connectBunker(input: string): Promise<{ signer: Signer; sa
   const signer = BunkerSigner.fromBunker(clientSecret, pointer);
   await signer.connect();
   const userPubkey = await signer.getPublicKey();
-  return { signer: signer as Signer, saved: { clientSecret: bytesToHex(clientSecret), bunker: pointer, userPubkey } };
+  return { signer: signer as Signer, saved: { clientSecret: bytesToHex(clientSecret), bunker: withoutSecret(pointer), userPubkey } };
 }
 
 export function resumeSession(saved: SavedSession): Signer {

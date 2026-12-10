@@ -122,9 +122,15 @@ export class StatusController {
 
   /** Stopped or finished: clear the status now. */
   stopped(): Promise<void> {
+    const clear = this.drop();
+    return clear ? this.#send(clear) : Promise.resolve();
+  }
+
+  /** Forget the live status, and return the post that clears it (null: there is none). */
+  drop(): EventTemplate | null {
     this.#cancelPause();
-    if (!this.#live) return Promise.resolve();
+    if (!this.#live) return null;
     this.#live = null;
-    return this.#send(clearedStatus(this.#now(), this.#deps.slot));
+    return clearedStatus(this.#now(), this.#deps.slot);
   }
 }
