@@ -2,6 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { api } from '../../lib/api.ts';
   import { app } from '../../lib/app.svelte.ts';
+  import { LIGHTNING_ROW } from '../../../shared/api.ts';
   import { charts } from '../../lib/charts.svelte.ts';
   import { focusAdded } from '../../lib/nav/focus.ts';
   import { openShow, openSummary } from '../actions.ts';
@@ -19,7 +20,17 @@
   const subscribed = $derived(lib.subscribedKeys.length > 0);
   // Nothing of your own yet: the charts are the page.
   const fresh = $derived(lib.loaded && !subscribed && !lib.continueListening.length);
-  const top = $derived(charts.top);
+  // Only the discovery rows switched on in Settings → Discovery; with none, only your own rows.
+  charts.enabled = (id) => (id === LIGHTNING_ROW.id ? app.sources.lightning : app.sources.apple);
+  /** The first discovery row: the one that says when nothing has come yet. */
+  const lead = $derived(charts.shown[0]);
+  /** The first row with shows in it, whichever source it is from: it has the first focus. */
+  const first = $derived(charts.shown.find((r) => r.results.length));
+  /** A row still on its way (nothing in any yet): there is nothing to focus until one comes. */
+  const waiting = $derived(!first && charts.shown.some((r) => r.phase === 'idle' || r.phase === 'loading'));
+  const discovery = $derived(!!lead);
+  // A row switched on later (the server's config arrives after Home opens, or a switch changes): load it now.
+  $effect(() => { if (charts.shown.length) untrack(() => void charts.refresh()); });
   const unplayed = (key: string) => (lib.episodes[key] ?? []).filter((e) => !lib.progress[e.id]?.played).length;
 
   /** An OPML file waiting in the import folder can be imported with the remote alone: only then is it offered. */
@@ -31,9 +42,16 @@
 </script>
 
 <!-- aria-busy until there is something to focus: the App then goes to the first show or episode. -->
-<section aria-busy={!lib.loaded || (fresh && !top.results.length && top.phase !== 'error')}>
+<section aria-busy={!lib.loaded || (fresh && waiting)}>
   <h1>{greeting}</h1>
-  {#if fresh}<p class="muted intro">Pick a show to listen. Subscribe, and its new episodes appear here first.</p>{/if}
+  {#if fresh && discovery}<p class="muted intro">Pick a show to listen. Subscribe, and its new episodes appear here first.</p>{/if}
+  {#if fresh && !discovery}
+    <p class="muted intro">Apple Podcasts and Lightning shows are off, so there is nothing to suggest. Paste a show’s feed address, or turn a source on in Settings.</p>
+    <div class="row off">
+      <button class="btn" data-focusable data-autofocus data-key="home-search" onclick={() => app.router.openTab({ name: 'search' })}>Paste a feed address</button>
+      <button class="btn" data-focusable data-key="home-settings" onclick={() => app.router.openTab({ name: 'settings' })}>Turn on a source in Settings</button>
+    </div>
+  {/if}
   {#if fresh && opmlFiles}
     <button class="btn opml" data-focusable data-key="home-opml" onclick={() => app.router.openTab({ name: 'settings' })}>Import your shows from a file on this TV</button>
   {/if}
@@ -73,21 +91,21 @@
     </div>
   {/if}
 
-  {#each charts.rows as row (row.id)}
+  {#each charts.shown as row (row.id)}
     {#if row.results.length}
       <div class="section">
         <h2>{row.title}</h2>
         <Shelf>
           {#each row.results as r, i (r.itunesId ?? r.feedUrl)}
-            <Tile key="home-{row.id}-{r.itunesId ?? r.feedUrl}" autofocus={fresh && row.id === 'top' && i === 0} title={r.title} subtitle={r.author} image={r.image} badge={r.feedUrl && lib.isSubscribed(r.feedUrl) ? '✓' : ''} onclick={() => void openSummary(r)} />
+            <Tile key="home-{row.id}-{r.itunesId ?? r.feedUrl}" autofocus={fresh && row === first && i === 0} title={r.title} subtitle={r.author} image={r.image} badge={r.feedUrl && lib.isSubscribed(r.feedUrl) ? '✓' : ''} value={!!r.value} onclick={() => void openSummary(r)} />
           {/each}
         </Shelf>
       </div>
-    {:else if row.id === 'top' && lib.loaded}
+    {:else if row === lead && lib.loaded && !first}
       <div class="section">
         <h2>{row.title}</h2>
         {#if row.phase === 'error'}
-          <p class="muted">The charts aren’t answering. Trying again by itself; Search works meanwhile.</p>
+          <p class="muted">{row.id === LIGHTNING_ROW.id ? 'Podcast Index isn’t answering.' : 'The charts aren’t answering.'} Trying again by itself; Search works meanwhile.</p>
           <button class="btn retry" data-focusable data-autofocus={fresh ? '' : undefined} data-key="home-retry" onclick={() => app.router.openTab({ name: 'search' })}>Search for a show</button>
         {:else}
           <p class="muted">Loading shows…</p>
@@ -100,7 +118,7 @@
 <style>
   .intro { margin-top: 0.6rem; }
   .section { margin-top: 2.4rem; }
-  .opml { margin-top: 1.4rem; }
+  .opml, .off { margin-top: 1.4rem; }
   .list { display: grid; gap: 1.2rem; }
   .head { gap: 1.6rem; margin-bottom: 1.4rem; }
   .head h2 { margin: 0; }

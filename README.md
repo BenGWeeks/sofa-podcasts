@@ -23,14 +23,41 @@ It is its own app with its own design, and is not affiliated with any other podc
 - **Voice search.** A microphone button beside the search box, when Sofa offers it: press OK, say
   what you want, and the first result is focused (see [Voice search](#voice-search)).
 - **Home, Search, Library**, and a gear for Settings. Home always has something to play: what
-  you were listening to, new episodes and your shows, then the charts (Trending, News, Comedy,
-  True crime, History, Science). Library has Up next and your shows.
+  you were listening to, new episodes and your shows, then Apple's charts (Trending, News,
+  Comedy, True crime, History, Science) and, with a Podcast Index key, the Lightning shows.
+  Library has Up next and your shows.
 - **Media keys.** Play/pause, next/previous and seek work through the browser's Media Session,
   which is also how Sofa's "now playing" (and Nod.ie) sees what's playing, over MPRIS.
-- **Discovery.** Search and charts from the [Podcast Index](https://podcastindex.org) API, or
-  Apple's keyless iTunes Search API and charts when no Podcast Index key is set. The last good
-  charts are kept on disk and shown at once, so Home works when Apple's feeds don't. A feed
-  address typed into Search opens that feed.
+- **Discovery**, two switches in Settings → Discovery, kept by the local server
+  (`~/.config/sofa-podcasts/sources.json`), so every tab and every restart has the same ones. A
+  source switched off is never contacted: the server fetches nothing at start, asks the switches
+  as it sends each directory request (follow-up lookups and refreshes behind a saved chart
+  included), aborts that source's requests still under way when it is switched off, and answers
+  403 to any tab asking for it. Settings sends only the switch you pressed, which the server
+  merges into what it keeps (another tab's choice of the other switch stands) and saves to a
+  temporary file renamed over the old one; if that fails, nothing changes and Settings says
+  "Couldn't save that setting". The page asks no source for anything until the server has said
+  which are on, and keeps no copy of its own.
+  - **Apple Podcasts (charts and search)** (on unless switched off): Home's Trending and category
+    rows, from Apple's keyless charts for `PODCAST_COUNTRY`, and Search while Lightning shows are
+    off.
+  - **Lightning shows (Podcast Index)**: with a [Podcast Index](https://podcastindex.org) key,
+    on unless switched off; without one, Settings says "Needs a Podcast Index key". A Home row of
+    shows whose feeds carry a `podcast:value` block, so they can be tipped, like Fountain's: the
+    most popular such feeds (`/podcasts/bytag?podcast-value`) that are live, in English and
+    recent (the newest episode in the last 60 days when Podcast Index gives its date; `bytag`
+    documents only `lastUpdateTime`, when the feed last changed, which is used otherwise), each
+    card with a small bolt. While it is on, Search uses Podcast Index and marks the
+    value-enabled results with the bolt (as best it can: a failed marking lookup leaves them
+    unmarked).
+
+  With both off, Home shows only your own rows (continue listening, new episodes and your
+  shows; with none, "Paste a feed address" and "Turn on a source in Settings"), and Search says
+  "Search is off. Turn on a source in Settings, or paste a feed address.": a pasted feed
+  address still opens.
+  The last good charts and Lightning shows are kept on disk and shown at once, so Home works
+  when a directory doesn't answer. A feed address typed into Search opens that feed. The bolt is
+  only a hint from the directory: tipping, where unlocked, reads who to pay from the feed itself.
 - **Library.** Subscribe and unsubscribe; OPML import; new episodes across your shows; per-show
   episode lists; played/unplayed; resume where you left off; an Up next queue that plays on by
   itself. All kept on the TV, in the app's own browser profile (IndexedDB).
@@ -74,11 +101,14 @@ screen. Never commit `.env`.
    PODCASTINDEX_API_KEY=your-key
    PODCASTINDEX_API_SECRET=your-secret
    ```
-3. Restart the server. Settings → About says "discovery via Podcast Index".
+3. Restart the server. Settings → Discovery now has a "Lightning shows (Podcast Index)" switch,
+   on, and Settings → About says "Search via Podcast Index".
 
-The secret stays on the local server, which signs each request: it is never sent to the page.
-Without a key, search uses Apple's iTunes Search API and the charts come from Apple's iTunes RSS
-feeds for `PODCAST_COUNTRY` (default `gb`), then Apple's newer marketing feed if that fails.
+The key and secret stay on the local server, which signs each request and never lets a signed
+request follow a redirect (the key would go with it): neither is ever sent to the page, which
+is told only whether a key is set. Without a key, search uses Apple's iTunes Search API (while
+its switch is on). The charts always come from Apple's iTunes RSS feeds for `PODCAST_COUNTRY`
+(default `gb`), then Apple's newer marketing feed if that fails.
 
 ### Boosts and a wallet (not in this version)
 
@@ -332,8 +362,9 @@ How it fits with Sofa, using standard web APIs only:
   feed changes the id, it counts as a new episode, and the old one keeps its place. Progress of an episode that is in none of your lists
   is dropped at the first start after 180 days. The app is made for one window at a time (Sofa
   opens one): two at once can overwrite each other's changes.
-  OPML files to import go in `~/.config/sofa-podcasts/import/`. The server keeps one file of its
-  own, `~/.config/sofa-podcasts/charts.json` (the last good charts).
+  OPML files to import go in `~/.config/sofa-podcasts/import/`. The server keeps two files of its
+  own: `~/.config/sofa-podcasts/charts.json` (the last good charts) and `sources.json` (the
+  discovery switches).
 
 ## Remote
 
@@ -568,8 +599,15 @@ music player.
 `server/` is a small Node server with no dependencies of its own. It serves `dist/` and an
 API for the page, on 127.0.0.1 only:
 
-- `/api/search`, `/api/trending?chart=`, `/api/feed-url?id=`: Podcast Index (signed here) or
-  Apple. The last good charts are saved in `~/.config/sofa-podcasts/charts.json`.
+- `/api/search?q=&source=`: exactly the source the page names (`podcastindex`, only with a key,
+  or `itunes`); none or any other is refused, never assumed. `/api/trending?chart=`, `/api/feed-url?id=`:
+  Apple. `/api/lightning`: the Lightning shows (404 without a key). Each answers 403 while its
+  source is switched off. The last good charts and Lightning shows are saved in
+  `~/.config/sofa-podcasts/charts.json`; a refresh whose shows have no feed address never
+  replaces a chart that has some.
+- `GET /api/sources`: the discovery switches, `{ "apple": true, "lightning": true }`.
+  `PATCH /api/sources` with one of them, e.g. `{ "apple": false }`: merged, saved, and all of
+  them answered (500, and nothing changed, if it can't be saved).
 - `/api/fetch?url=`: feeds, chapters, transcripts, OPML and Lightning-address lookups, which
   most podcast hosts don't allow a web page to fetch directly (no CORS). It refuses anything that
   is not a public address (loopback, private, link-local and the like, however it is written,
@@ -593,9 +631,11 @@ API for the page, on 127.0.0.1 only:
   [Payment safety](#payment-safety)).
   Bodies are JSON, 64 KB at most.
 
-Every API call must name this server in its Host header, come from its own origin, and carry
-an `x-sofa-podcasts` header, so other websites open in a browser can't use it. Only GET is
-accepted, apart from those POSTs and DELETEs, which must also name the page's origin. Pages get a strict Content-Security-Policy.
+Every API call must name this server in its Host header, come from its own origin (exactly
+`http://` and that Host, when the browser names one), and carry an `x-sofa-podcasts` header, so
+other websites open in a browser can't use it. Only GET is accepted, apart from those POSTs and
+DELETEs and `PATCH /api/sources` (a discovery switch: true/false values, nothing else is read),
+which must also name the page's origin. Pages get a strict Content-Security-Policy.
 
 ## Project layout
 

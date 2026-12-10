@@ -22,7 +22,7 @@ vi.stubGlobal('fetch', (path: string, init?: RequestInit) => {
   const url = new URL(path, 'http://app');
   const target = url.searchParams.get('url') ?? '';
   switch (url.pathname) {
-    case '/api/config': return Promise.resolve(json({ discovery: 'itunes', nostrRelays: [], envWallet: false, mockWallet: false, defaultDailyBudgetSats: 0, dictation: true, version: 't' }));
+    case '/api/config': return Promise.resolve(json({ discovery: 'itunes', sources: { apple: true, lightning: true }, nostrRelays: [], dictation: true, version: 't' }));
     case '/api/trending': return Promise.resolve(chartsUp ? json({ results: [1, 2, 3].map(result) }) : new Response('{"error":"x"}', { status: 502 }));
     case '/api/search': searches.push(url.searchParams.get('q')!); return Promise.resolve(json({ results: [1, 2, 3].map(result) }));
     case '/api/opml/local': return Promise.resolve(json({ folder: '/f', files: [] }));

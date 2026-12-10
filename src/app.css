@@ -23,6 +23,8 @@
   --fg: #f1f5f8;
   --muted: #b6c1cc;
   --danger: #ff6b6b;
+  /* The Lightning bolt on tippable shows: amber, never lime (lime is the focus). */
+  --bolt: #f7b32b;
   /*
    * Lime means "you are here". It is used for focus and the logo, and for one more thing on one
    * screen: the progress on Now playing. Nothing else is lime, so a lime button is always the
