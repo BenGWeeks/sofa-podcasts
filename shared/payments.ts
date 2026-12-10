@@ -154,11 +154,13 @@ export const cleanBoostMessage = (message: unknown): string => (typeof message =
  */
 export function publicZapRelay(raw: unknown): string | null {
   if (typeof raw !== 'string' || raw.length > 512) return null;
+  // Read as written, before any parsing tidies it: `wss://`, a host and maybe a port, then nothing
+  // or a single "/". (`/tenant/..` would parse to "/", yet it names a path.)
+  const text = raw.trim();
+  if (!/^wss:\/\/[a-z0-9.-]+(?::\d{1,5})?\/?$/i.test(text)) return null;
   let url: URL;
-  try { url = new URL(raw.trim()); } catch { return null; }
+  try { url = new URL(text); } catch { return null; }
   if (url.protocol !== 'wss:' || !url.hostname || url.username || url.password || url.search || url.hash || url.pathname !== '/') return null;
-  // "?" or "#" with nothing after them leave no search or hash: still not a plain address.
-  if (/[?#]/.test(raw)) return null;
   return `wss://${url.host}`;
 }
 
@@ -167,12 +169,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const ZAP_ID_KINDS = ['podcast:item:guid', 'podcast:guid'] as const;
 /**
  * An episode guid that, on its own (whatever feed it came from), may be named in public: 1 to 200
- * characters, no control characters, not an address of any kind (`scheme://`, `www.`), and no
+ * characters, no control characters, nothing an address is made of (`/ ? # & = @` or white space,
+ * so no link of any kind, with or without a scheme or `//`), not `scheme://` or `www.`, and no
  * word that is a long code (16 or more letters and digits, with a digit: a subscriber's token
- * looks like that). The page also passes it through publicGuid and the show's provenance first.
+ * looks like that). A guid that is a link is then simply not named; the show's id still is. The
+ * page also passes it through publicGuid and the show's provenance first.
  */
 export function isPublicEpisodeGuid(guid: string): boolean {
   if (guid.length < 1 || guid.length > 200 || /\p{Cc}/u.test(guid)) return false;
+  if (/[/?#&=@\s]/u.test(guid)) return false;
   if (/[a-z][a-z0-9+.-]*:\/\/|\bwww\./i.test(guid)) return false;
   return guid.split(/[^a-z0-9]+/i).every((word) => word.length < 16 || !/\d/.test(word));
 }

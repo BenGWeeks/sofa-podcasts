@@ -97,6 +97,8 @@ export function checkZapRequest(json: unknown, want: ZapRequestCheck): Event | n
     if (ofKind.length > 1 || !ofKind.every((t) => isZapPodcastId(kind, t[1]))) return null;
     if (kinds.filter((t) => t[1] === kind).length !== ofKind.length) return null;
   }
+  // An episode's id only with its show's: episode guids are reused across shows.
+  if (ids.some((t) => t[1]!.startsWith('podcast:item:guid:')) && !ids.some((t) => t[1]!.startsWith('podcast:guid:'))) return null;
   // Every `i` is of one of those kinds (an id of no known kind is refused).
   if (!ids.every((t) => ZAP_ID_KINDS.some((kind) => t[1]!.startsWith(`${kind}:`) && isZapPodcastId(kind, t[1])))) return null;
   if (!isNostrPubkey(event.pubkey)) return null;

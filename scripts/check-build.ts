@@ -20,7 +20,7 @@ export const DIST = join(fileURLToPath(new URL('..', import.meta.url)), 'dist');
 /** Strings only the wallet's code holds. */
 export const WALLET_ONLY = ['nostr+walletconnect', '/api/wallet', '/api/boost', 'Add a wallet', 'Decide later', 'It went through', 'Sending through your wallet'];
 /** Strings only the zaps' code holds. */
-export const ZAP_ONLY = ['/api/qr/zap-target', 'sign_event:9734', 'Public on Nostr', 'Approve the zap', 'As a zap it is public'];
+export const ZAP_ONLY = ['/api/qr/zap-target', 'sign_event:9734', 'Public on Nostr', 'Approve the zap', 'As a zap it is public', 'if this becomes a zap'];
 /** Strings only the QR boost's code holds. */
 export const QR_MARKERS = ['/api/qr/invoice', '/api/qr/paid', '/api/payment-details', 'Show QR code for'];
 

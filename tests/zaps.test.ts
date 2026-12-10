@@ -69,9 +69,11 @@ describe('the zap request (kind 9734)', () => {
     const t = zapRequest({ pubkey: RECIPIENT, sats: 21, message: '', relays: [
       'wss://me:secret@Relay.Example.com:443/?token=abc#x', 'wss://relay.example.com/', 'wss://Relay.Example.com:443', 'wss://r.example.com:7447',
       'wss://r.example.com:7447/nostr', 'wss://invite.example.com/invite/synthetic-relay-code', 'wss://q.example.com/?', 'wss://f.example.com#', ' ws://plain.example.com ',
+      // A path that parsing would tidy away is still a path, as written.
+      'wss://tenant.example.com/tenant/..', 'wss://dot.example.com/.', 'wss://slashes.example.com//',
     ], createdAt: 1 })!;
     expect(t.tags[0]).toEqual(['relays', 'wss://relay.example.com', 'wss://r.example.com:7447']);
-    expect(JSON.stringify(t)).not.toMatch(/secret|token|invite|synthetic|nostr"|q\.example|f\.example/);
+    expect(JSON.stringify(t)).not.toMatch(/secret|token|invite|synthetic|nostr"|q\.example|f\.example|tenant|dot\.|slashes/);
   });
 
   it('only relays with a path: no zap (a plain boost)', () => {
@@ -79,8 +81,17 @@ describe('the zap request (kind 9734)', () => {
   });
 
   it('an episode id must be public out of context too: no address, no long code', () => {
-    for (const ok of ['ep-1', 'e', '7d9f5b8e-3c1a-4b2e-9f60-1a2b3c4d5e6f', 'Episode 32: the long one', 'tag:example.com,2024:ep-1']) expect(isPublicEpisodeGuid(ok), ok).toBe(true);
-    for (const no of ['https://example.com/ep/1', 'http://x.example.com', 'www.example.com/ep', 'ep-3f9a8b7c6d5e4f3a2b1c', 'member0182episode32token', '', 'x'.repeat(201), 'a\u0000b']) expect(isPublicEpisodeGuid(no), no).toBe(false);
+    for (const ok of ['ep-1', 'e', '7d9f5b8e-3c1a-4b2e-9f60-1a2b3c4d5e6f', 'episode-32', 'tag:example.com,2024:ep-1']) expect(isPublicEpisodeGuid(ok), ok).toBe(true);
+    for (const no of [
+      'https://example.com/ep/1', 'http://x.example.com', 'www.example.com', 'ep-3f9a8b7c6d5e4f3a2b1c', 'member0182episode32token', '', 'x'.repeat(201), 'a\u0000b',
+      // Links without a scheme, and anything an address is made of.
+      '//members.example/episode?token=member-0182', 'members.example/ep?x=1', 'ep/1', 'ep?1', 'ep#1', 'a&b', 'a=b', 'me@example.com', 'Episode 32', 'tab\there',
+    ]) expect(isPublicEpisodeGuid(no), no).toBe(false);
+  });
+
+  it('a link as the episode guid: only the show is named', () => {
+    const t = zapRequest({ pubkey: RECIPIENT, sats: 21, message: '', relays: RELAYS, episodeGuid: '//members.example/episode?token=member-0182', showGuid: SHOW_GUID, createdAt: 1 })!;
+    expect(t.tags.filter((x) => x[0] === 'i' || x[0] === 'k')).toEqual([['i', `podcast:guid:${SHOW_GUID}`], ['k', 'podcast:guid']]);
   });
 
   it('ids only as public podcast ids: a show guid that isn’t a UUID, or an episode guid with control characters, is left out', () => {
@@ -274,6 +285,10 @@ describe('the server’s check of a zap request', () => {
     ['an episode id with a long code in it', () => signedZap({ tags: [...without('i').filter((t) => t[0] !== 'k'), ['i', 'podcast:item:guid:member-3f9a8b7c6d5e4f3a2b1c'], ['k', 'podcast:item:guid']] })],
     ['a fractional created_at', () => signedZap({ created_at: NOW / 1000 + 0.5 })],
     ['a relay with a path', () => signedZap({ tags: [['relays', 'wss://relay.example.com/invite/abc'], ...without('relays')] })],
+    ['a relay with a path parsing would tidy away', () => signedZap({ tags: [['relays', 'wss://relay.example.com/tenant/..'], ...without('relays')] })],
+    ['an episode id without the show’s', () => signedZap({ tags: tags.filter((t) => !(t[0] === 'i' && t[1]!.startsWith('podcast:guid:')) && !(t[0] === 'k' && t[1] === 'podcast:guid')) })],
+    ['an episode id that is a link without a scheme', () => signedZap({ tags: [...without('i').filter((t) => t[0] !== 'k'), ['i', 'podcast:item:guid://members.example/episode?token=member-0182'], ['k', 'podcast:item:guid'], ['i', `podcast:guid:${SHOW_GUID}`], ['k', 'podcast:guid']] })],
+    ['an episode id that is a bare host and path', () => signedZap({ tags: [...without('i').filter((t) => t[0] !== 'k'), ['i', 'podcast:item:guid:members.example/ep?x=1'], ['k', 'podcast:item:guid'], ['i', `podcast:guid:${SHOW_GUID}`], ['k', 'podcast:guid']] })],
   ])('%s: not used', (_why, json) => {
     expect(checkZapRequest(json(), want)).toBeNull();
   });

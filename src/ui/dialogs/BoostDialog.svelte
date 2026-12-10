@@ -63,10 +63,14 @@
   let amount = $state(1000);
   let message = $state('');
   let zapTarget = $state.raw<ZapTarget | null>(null);
-  /** The episode's and show's ids, only as they may be said in public (as comments name them). */
-  const zapIds = ZAPS ? publicZapIds(episode, show, (key) => comments.idsArePublic(key)) : {};
-  /** The zap request this boost would sign now (relays and all), or null: then it is a plain boost. */
-  const zapPlan = (now: number) => (ZAPS ? planZap({ enabled: ZAPS, target: zapTarget, address: recipient?.address, paired: app.nostrPaired, approved: app.nostrApproved, relays: app.config.nostrRelays, sats: amount, message, ...zapIds, now }) : null);
+  /**
+   * The episode's and show's ids, only as they may be said in public (as comments name them), as
+   * the show's permission stands now: on screen it follows the comments store, and just before
+   * signing it is read again from storage (another tab may have withdrawn it).
+   */
+  const zapIdsNow = () => (ZAPS ? publicZapIds(episode, show, (key) => comments.idsArePublic(key)) : {});
+  /** The zap request this boost would sign (relays and all), or null: then it is a plain boost. */
+  const zapPlan = (now: number, ids = zapIdsNow()) => (ZAPS ? planZap({ enabled: ZAPS, target: zapTarget, address: recipient?.address, paired: app.nostrPaired, approved: app.nostrApproved, relays: app.config.nostrRelays, sats: amount, message, ...ids, now }) : null);
   /**
    * The message as last edited was said to be public if this is a zap (its editor's hint said so).
    * A message whose editor didn't say that is never signed: the boost stays a plain one.
@@ -214,7 +218,8 @@
       // of that, and it goes as a plain boost.
       let zap: string | null = null;
       if (asZap) {
-        const template = zapPlan(Date.now());
+        // Permission for the ids read again now, from storage: withdrawn since, they're left out.
+        const template = zapPlan(Date.now(), zapIdsNow());
         if (template) {
           signing = true;
           signAbort = new AbortController();

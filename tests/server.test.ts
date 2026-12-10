@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { sha256, signedInvoice } from './invoice-fixtures.ts';
+import { metadataFor } from './lnurl-fixtures.ts';
 import { createApi, isOwnRequest } from '../server/api.ts';
 import { Discovery, fromItunes, fromPodcastIndex, podcastIndexHeaders } from '../server/discovery.ts';
 import { loadEnv, parseDotEnv, type Env } from '../server/env.ts';
@@ -127,6 +129,61 @@ describe('who may call the API', () => {
     expect(await target('nothing fails')).toEqual({ pubkey: recipient, address: 'alice@pay.example.com' });
     expect(await target('/.well-known/nostr.json')).toBeNull();
     expect(await target('/.well-known/lnurlp/')).toBeNull();
+  });
+
+  describe('a Lightning address answer counts only with a 2xx status (every caller)', () => {
+    const ADDRESS = 'alice@pay.example.com';
+    const value = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Alice', type: 'lnaddress', address: ADDRESS, split: 100, fee: false }] };
+    /** The API, with a recipient whose answers come with `status(url)`; every URL asked, in order. */
+    function recipient(status: (url: string) => number) {
+      const asked: string[] = [];
+      const metadata = metadataFor(ADDRESS);
+      let made: { invoice: string; preimage: string } | null = null;
+      const fetchText = vi.fn(async (url: string) => {
+        asked.push(new URL(url).pathname);
+        let body: unknown;
+        if (url.includes('/.well-known/lnurlp/')) body = { tag: 'payRequest', callback: 'https://pay.example.com/cb', minSendable: 1000, maxSendable: 1e9, metadata };
+        else if (url.startsWith('https://pay.example.com/cb')) {
+          made = signedInvoice({ amount: '10u', timestamp: Math.floor(Date.now() / 1000), expiry: 600, descriptionHash: sha256(metadata) });
+          body = { pr: made.invoice, verify: 'https://pay.example.com/verify/1' };
+        } else body = { status: 'OK', settled: true, preimage: made!.preimage };
+        return { status: status(url), contentType: 'application/json', body: JSON.stringify(body), finalUrl: url };
+      });
+      const api = createApi({ env, version: 't', allowedHosts: () => HOSTS, features: { qrBoosts: true, wallet: false }, fetchText: fetchText as never, paymentFakes: { clockSynced: async () => true } });
+      const call = async (method: string, path: string, json?: unknown) => {
+        const body = Buffer.from(json === undefined ? '' : JSON.stringify(json));
+        const request = Object.assign(Readable.from(json === undefined ? [] : [body]), { headers: { host: '127.0.0.1:5177', origin: 'http://127.0.0.1:5177', 'x-sofa-podcasts': '1', 'content-length': String(body.length) }, method, url: path }) as unknown as IncomingMessage;
+        const reply = fakeRes();
+        await api(request, reply.res);
+        return { status: reply.out.status, body: JSON.parse(reply.out.body || 'null') as Record<string, unknown> };
+      };
+      const invoice = () => call('POST', '/api/qr/invoice', { sats: 1000, message: '', value });
+      return { asked, invoice, paid: (id: unknown) => call('GET', `/api/qr/paid?id=${String(id)}`) };
+    }
+
+    it('all 200: a QR code, and paid when the recipient proves it', async () => {
+      const r = recipient(() => 200);
+      const got = await r.invoice();
+      expect(got.status).toBe(200);
+      expect((await r.paid(got.body.id)).body).toEqual({ paid: true });
+    });
+    it('LNURL pay request 503: no QR code, and the callback is never asked', async () => {
+      const r = recipient((url) => (url.includes('/lnurlp/') ? 503 : 200));
+      expect((await r.invoice()).status).toBe(400);
+      expect(r.asked).toEqual(['/.well-known/lnurlp/alice']);
+    });
+    it('callback 503, even with an invoice in it: no QR code', async () => {
+      const r = recipient((url) => (url.includes('/cb') ? 503 : 200));
+      const got = await r.invoice();
+      expect(got.status).toBe(400);
+      expect(got.body).not.toHaveProperty('invoice');
+    });
+    it('LUD-21 503, even saying settled with the right preimage: paid unknown (asked again later)', async () => {
+      const r = recipient((url) => (url.includes('/verify/') ? 503 : 200));
+      const got = await r.invoice();
+      expect(got.status).toBe(200);
+      expect(await r.paid(got.body.id)).toEqual({ status: 200, body: { paid: null } });
+    });
   });
 
   it('answers 400 for a chart it does not have', async () => {

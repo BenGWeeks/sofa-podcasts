@@ -169,6 +169,24 @@ async function typeMessage(text: string): Promise<string> {
   } finally { opened.mockRestore(); }
 }
 
+describe('permission for the ids, withdrawn while the dialog is open', () => {
+  it('withdrawn in storage (another tab): read again before signing, and the ids are left out', async () => {
+    await open();
+    expect(byKey('zap-public')!.textContent).toBe(NOTICE); // "this episode", as it stood
+    localStorage.removeItem(`sofa-podcasts:comments:show:${FEED}`); // nothing here has heard yet
+    await showCode();
+    const template = sign.mock.calls[0]![0] as EventTemplate;
+    expect(template.tags.map((t) => t[0])).toEqual(['relays', 'amount', 'p']);
+  });
+
+  it('withdrawn here: the notice drops "this episode" at once', async () => {
+    await open();
+    comments.setShowAllowed(FEED, false);
+    await settle();
+    expect(byKey('zap-public')!.textContent).toBe('Public on Nostr: your account and the amount.');
+  });
+});
+
 describe('a message is signed only if its editor said it could be public', () => {
   it('edited while the zap target is still being looked up: the editor says it may be public; then it is a zap', async () => {
     let release!: () => void;

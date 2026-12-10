@@ -98,7 +98,9 @@ export class QrBoosts {
   async paid(id: unknown): Promise<boolean | null> {
     const open = typeof id === 'string' ? this.#open.get(id) : undefined;
     if (!open?.verify || open.expiresAt < this.#now()) return null;
-    const answer = await this.#getJson(open.verify) as Record<string, unknown>;
+    // Any answer that isn't one (an error status, a failed request): not known yet, asked again.
+    let answer: Record<string, unknown>;
+    try { answer = await this.#getJson(open.verify) as Record<string, unknown>; } catch { return null; }
     if (!answer || typeof answer !== 'object' || answer.status === 'ERROR' || answer.settled !== true) return null;
     if (typeof answer.preimage !== 'string' || !/^[0-9a-f]{64}$/i.test(answer.preimage)) return null;
     return createHash('sha256').update(Buffer.from(answer.preimage, 'hex')).digest('hex') === open.paymentHash ? true : null;
