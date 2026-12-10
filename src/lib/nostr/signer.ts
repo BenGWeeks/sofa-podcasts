@@ -13,7 +13,7 @@ import { BunkerSigner, createNostrConnectURI, parseBunkerInput, type BunkerPoint
 import { decrypt, getConversationKey } from 'nostr-tools/nip44';
 import { SimplePool, type AbstractSimplePool } from 'nostr-tools/pool';
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
-import { AUTO_STATUS } from '../../../shared/features.ts';
+import { AUTO_STATUS, ZAPS } from '../../../shared/features.ts';
 
 export interface Signer {
   getPublicKey(): Promise<string>;
@@ -71,7 +71,7 @@ const newPool: PoolMaker = () => new SimplePool();
 export function pinnedSigner(clientSecret: Uint8Array, pointer: BunkerPointer, makePool: PoolMaker = newPool, onAuth?: (url: string) => void): BunkerSigner {
   const pool = makePool();
   // A signer may ask for approval on a web page first (nsec.app): `onAuth` is told its address.
-  const signer = BunkerSigner.fromBunker(clientSecret, pointer, { pool, ...(onAuth ? { onauth: onAuth } : {}) });
+  const signer = BunkerSigner.fromBunker(clientSecret, pointer, { pool, timeout: NIP46_TIMEOUT_MS, ...(onAuth ? { onauth: onAuth } : {}) });
   const close = signer.close?.bind(signer);
   signer.close = async () => {
     try { await close?.(); } finally { pool.destroy(); }
@@ -111,8 +111,18 @@ async function finishPairing(signer: BunkerSigner, pointer: BunkerPointer, clien
   }
 }
 
-/** What this app asks the signer for: notes, and statuses only when "Now listening" is built in. */
-export const PERMISSIONS = ['get_public_key', 'sign_event:1', ...(AUTO_STATUS ? ['sign_event:30315'] : [])];
+/**
+ * How long one request to the phone's signer may wait (signing a note, a status, a zap request).
+ * Set on every signer made here, not left to the library's 30 s default: approving a zap on the
+ * phone can take longer.
+ */
+export const NIP46_TIMEOUT_MS = 45_000;
+
+/**
+ * What this app asks the signer for: notes; statuses only when "Now listening" is built in, and
+ * zap requests only when zaps are; nothing else.
+ */
+export const PERMISSIONS = ['get_public_key', 'sign_event:1', ...(AUTO_STATUS ? ['sign_event:30315'] : []), ...(ZAPS ? ['sign_event:9734'] : [])];
 
 export class SignerInputError extends Error {}
 

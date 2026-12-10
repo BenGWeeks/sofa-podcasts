@@ -1,6 +1,6 @@
 /** Calls to the app's small local server (server/api.ts). */
 import { CLIENT_HEADER, type ChartId, type DictationReply, type DiscoverySource, type GuidEpisode, type PodcastSummary, type ServerConfig, type SourceSwitches } from '../../shared/api.ts';
-import type { BoostRequest, PairingReply, PaymentMeta, RecentBoost, PaymentResult, PreparedPayment, QrBoostRequest, QrInvoice, WalletSettingsUpdate, WalletStatus } from '../../shared/payments.ts';
+import type { BoostRequest, PairingReply, PaymentMeta, RecentBoost, PaymentResult, PreparedPayment, QrBoostRequest, QrInvoice, ZapTarget, WalletSettingsUpdate, WalletStatus } from '../../shared/payments.ts';
 
 export class ApiError extends Error {
   /** The HTTP status; 0 when the server could not be reached. */
@@ -100,4 +100,10 @@ export const qrApi = {
     return { xml: await res.text(), finalUrl: finalUrlOf(res) };
   },
   qrPaid: (id: string) => call<{ paid: boolean | null }>('GET', `/api/qr/paid?id=${encodeURIComponent(id)}`),
+};
+
+/** ZAPS only: every use is behind it, so a build with it off holds none of this. */
+export const zapApi = {
+  /** Who a boost to this value block would zap, or null (a plain boost). */
+  zapTarget: (value: unknown) => call<{ target: ZapTarget | null }>('POST', '/api/qr/zap-target', { value }),
 };

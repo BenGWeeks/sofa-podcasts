@@ -146,6 +146,26 @@ export class NostrClient {
   }
 
   /**
+   * Sign remotely without posting: a zap request (NIP-57), which the recipient's Lightning address
+   * gets, not the relays. The same rules as posting: paired, and posting approved. Aborting while
+   * the signer is waited for gives nothing back, even if it signs later.
+   */
+  async sign(template: EventTemplate, { signal }: Pick<PublishOptions, 'signal'> = {}): Promise<VerifiedEvent> {
+    const session = this.session;
+    if (!session) throw new NostrNotReady('Pair a Nostr signer first (Settings → Nostr)');
+    if (!this.approved) throw new NostrNotReady('Posting has not been approved yet');
+    if (signal?.aborted) throw new NostrCancelled('Not signed');
+    this.#signer ??= this.#resume(session);
+    const event = await new Promise<VerifiedEvent>((resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(new NostrCancelled('Not signed')), { once: true });
+      this.#sign(this.#signer!, session, template).then(resolve, reject);
+    });
+    if (this.session !== session || !this.approved) throw new NostrCancelled('Not signed: the signer was unpaired');
+    if (signal?.aborted) throw new NostrCancelled('Not signed');
+    return event;
+  }
+
+  /**
    * Sign remotely and post. Refuses unless paired and approved. Aborting while the signer is
    * being waited for posts nothing, even if it signs later. Once the post is on its way to the
    * relays it is too late, and the real result is returned.

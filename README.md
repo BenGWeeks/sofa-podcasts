@@ -464,12 +464,92 @@ wallet file, keyring, wallet pairing or NWC client ever made (a build with both 
 payment route at all). `tests/payments-qr-only.test.ts` checks the page in this state. After
 the build, `npm run check` scans `dist/` (`scripts/check-build.ts`): the QR paths must be
 there, and no wallet string (`nostr+walletconnect`, `/api/wallet`, `/api/boost`, the add-wallet
-screen, the wallet's steps) may be.
+screen, the wallet's steps) or zap string (`/api/qr/zap-target`, `sign_event:9734`, the zap
+notices) may be.
 
 They stay off until Ben has approved a first real payment. For trying the screens there is a
 test build, `npm run build:unlocked` (into `dist-unlocked/`, with `shared/features.unlocked.ts`,
 both on); `npm start` never serves it, and its server must be made with
 `createApi({ features: { qrBoosts: true, wallet: true } })` and fakes, as the tests do.
+
+### Zaps (`ZAPS`, off)
+
+A third constant, `ZAPS`, is `false`. On, a QR boost goes as a NIP-57 zap where it can. Every
+one of these must hold, or it is a plain QR boost, said as "Boost to", with no error:
+
+- The recipient's Lightning address takes zaps: its LNURL-pay answer has `allowsNostr: true`
+  and a valid `nostrPubkey`. Its NIP-05 (`/.well-known/nostr.json?name=` on the same name and
+  domain, answered by that host itself with a 2xx status: a redirect is refused) names a valid
+  key for the recipient, which is who is zapped.
+- A Nostr signer is paired, and posting from your account is approved. It is still the
+  account the dialog was opened for, read again from storage just before signing and again
+  after: signed in as someone else meanwhile (even in another window), the signer isn't asked,
+  or its signature isn't used and the boost goes as a plain one.
+- At least one relay can be named in public (below).
+- The screen said "Zap" when OK was pressed. The choice is fixed then: a zap target that turns
+  up afterwards never turns a "Boost" into a signature.
+- Your phone's signer signs the zap request. Every request to the signer waits 45 seconds,
+  set explicitly rather than the library's 30. Back stops the wait, and then no code is made.
+
+Everything in the zap request becomes public with the receipt, so it names only what may be:
+
+- The relays: only those written as a plain `wss://` host (and port), then nothing or a single
+  "/". A relay address with a login, a query, a fragment or any path is left out, read as
+  written (so `/tenant/..` counts as a path), because a path can be an invite code. The host
+  must be written in plain ASCII letters, digits, dots and hyphens: an IPv6 address or an
+  international (IDN) name in the relay list doesn't count, and with no other relay the boost
+  is a plain one. This is deliberate.
+- The amount in msats, and the recipient's `p`.
+- The boost message, as its content.
+- The episode and show, as NIP-73 `i` and `k` tags, only as comments name them. The show must
+  be known to be public, by every address it goes by: opened from a public directory, or its
+  comments turned on past the warning. Then come the show's podcast:guid (a UUID), and the
+  episode's guid if it may be said in public. On its own the episode's guid must also be a
+  plain token (letters, digits, `-` and `_`, no long code), so a guid that is a link or a host
+  name is not named; the show's id still is. Otherwise neither id is named. The ids signed are
+  at most those of the request the screen (and its notice) showed when OK was pressed, taken
+  from that request itself rather than read again. Permission is read again from storage just
+  before signing, and can only remove them: withdrawn in the meantime, even in another tab, an
+  id is left out; granted in the meantime, it is still not named.
+
+After the phone signs, and before anything goes to the recipient, the feed confirmed for tips
+and the recipient are checked again: changed, nothing is sent at all, and the screen says the
+feed changed. Permission for the ids is read again too: withdrawn while the phone was signing,
+that signature isn't used and the boost goes as a plain one.
+
+Before a zap the screen says exactly that, for example "Public on Nostr: your account, the
+amount, your message and this episode." It says "this show" when only the show's id is named,
+and neither when no id is. It is said whenever a zap would make public something no zap code
+on this TV has yet (kept by kind: account and amount, a message, the show, the episode), so a
+first zap without ids doesn't stand for a later one with them. The message editor says a zap's message is public,
+or, while the zap target is still being looked up, that it will be if this becomes a zap. A
+message edited when the editor said neither is never signed: the boost stays a plain one.
+
+The server accepts the request only in exactly the form the page makes:
+
+- NIP-01's seven fields, in order, with no other bytes.
+- One `p` and one `amount` (two elements each), and one `relays` list (1 to 8, each a plain
+  host, no repeats).
+- At most one `i` per kind, each a public podcast id (an episode id is also checked on its own,
+  as above), each with exactly one `k` naming its kind. No other `k`. An episode's id only with
+  its show's.
+- A valid signature, this amount, the message and a recent whole-second time.
+
+Only then are those exact bytes put in the LNURL callback's `nostr` parameter, with no comment.
+The invoice is then checked as for any QR boost, except that its description hash must be the
+SHA-256 of those bytes, not of the metadata. The code's display time starts when the invoice is
+asked for, after signing. The QR screen says "Zap" only when the invoice is one. The signer is
+asked for `sign_event:9734` only when `ZAPS` is on. Zap receipts (kind 9735) are not watched
+yet, so the screen never says "Zapped".
+
+With `ZAPS` off there is no `/api/qr/zap-target` route, and no zap request is made or passed
+on. The release scan requires `ZAPS = false` and that the build holds none of the zap code.
+`tests/zaps.test.ts` and `tests/zaps-dialog.test.ts` cover it.
+
+Every answer from a Lightning address counts only with a 2xx status. This covers the LNURL pay
+request, the invoice callback, LUD-21 "is it paid" and NIP-05, with or without zaps. A 503 that
+carries a valid-looking body is still an error: no QR code is made, or "paid" stays unknown and
+is asked again. `tests/server.test.ts` checks each of these.
 
 ## Payment safety
 
@@ -601,17 +681,23 @@ music player.
   own throwaway client key and the bunker's address; the one-time secret in the code is
   dropped once connected. Anything that looks like a private key
   (`nsec1…`, 64-hex) is refused with a warning. It asks the signer only for
-  `get_public_key` and `sign_event:1` (and `sign_event:30315` only in a build with "Now
-  listening", `AUTO_STATUS`).
+  `get_public_key` and `sign_event:1`, plus `sign_event:30315` only in a build with "Now
+  listening" (`AUTO_STATUS`) and `sign_event:9734` only with zaps (`ZAPS`). Every signer made
+  here waits up to 45 s for each request (`NIP46_TIMEOUT_MS`).
 - **One QR attempt, one pool.** Each code has its own relay pool: the first signed answer
   carrying exactly its secret is claimed at once, that pool is destroyed, and a signer pinned to
-  the answer's author (with a pool of its own) is made. Cancel or the five-minute limit settles it
-  at once and closes every relay; so does every relay closing (Try again shows straight away). A
-  signer that asks for approval on its own page first (nsec.app: `auth_url`) has that https page
-  shown as a QR code, "Approve on your phone". A pasted `bunker://` attempt gives up the moment
-  its keyboard goes, however it goes (the browser's own Back included). The account key the signer gives must be 64 lowercase hex
-  before anything keeps, saves or looks it up. A pairing dialog belongs to the account (or none)
-  it was opened under: if another window pairs meanwhile, its result is dropped.
+  the answer's author (with a pool of its own) is made. Cancel or the five-minute limit settles
+  it at once and closes every relay; so does every relay closing (Try again shows straight
+  away). The account key the signer gives must be 64 lowercase hex before anything keeps, saves
+  or looks it up. A pairing dialog belongs to the account (or none) it was opened under: if
+  another window pairs meanwhile, its result is dropped. A pasted `bunker://` attempt gives up
+  the moment its keyboard goes, however it goes (the browser's own Back included).
+- **Approval pages.** A signer that asks for approval on its own page first (nsec.app:
+  `auth_url`) has that https page shown as a QR code, "Approve on your phone". Known
+  limitation: that is shown only while pairing. A signer that asks for approval on its page
+  later (when a post or zap is signed) has nowhere to show it: the request fails (at once after
+  a restart; in the session it was paired in, after the library's five-minute wait for
+  approval).
 - **Nothing is posted until you allow it** (`NostrClient.publish` checks this every time), and
   unpairing, or a new pairing replacing the old (whose signer and connections are closed),
   forgets that approval. It also checks that the signer signed as the paired

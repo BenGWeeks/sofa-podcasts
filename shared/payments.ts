@@ -45,6 +45,16 @@ export interface QrBoostRequest {
   sats: number;
   message?: string;
   value: unknown;
+  /** ZAPS: a zap request (kind 9734) the paired signer signed, as JSON. Checked, else a plain boost. */
+  zap?: string;
+}
+
+/** POST /api/qr/zap-target {value}: who a QR boost would zap, if it can be a zap (ZAPS). */
+export interface ZapTarget {
+  /** The recipient's Nostr key (hex): the zap request's `p`. */
+  pubkey: string;
+  /** Their Lightning address, so the page can tell it is still the one the code will pay. */
+  address: string;
 }
 
 export interface QrInvoice {
@@ -65,6 +75,8 @@ export interface QrInvoice {
   showForMs: number;
   /** The recipient can prove it is paid (LUD-21 with a preimage). */
   verifiable: boolean;
+  /** A NIP-57 zap (the invoice describes the signed zap request); false: a plain boost. */
+  zap: boolean;
 }
 
 /** What a payment is for: written into the boostagram so the podcaster sees it. */
@@ -129,4 +141,52 @@ export interface PaymentResult {
   unknownSats: number;
   outcomes: PaymentOutcome[];
   budgetLeftSats: number;
+}
+
+/** A boost message as it is sent: control characters as spaces, trimmed, at most 500 characters. */
+export const cleanBoostMessage = (message: unknown): string => (typeof message === 'string' ? message.replace(/\p{Cc}/gu, ' ').trim().slice(0, 500) : '');
+
+/**
+ * A zap receipt's relay, as it may be named in public: wss only, a host (and port) and nothing
+ * else. A relay address with a login, a query, a fragment or any path is left out, not cleaned: a
+ * path can be an invite or access code as well as a query. Normalised: lower-case host, no default
+ * port, no "/". null: not one.
+ */
+export function publicZapRelay(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 512) return null;
+  // Read as written, before any parsing tidies it: `wss://`, a host and maybe a port, then nothing
+  // or a single "/". (`/tenant/..` would parse to "/", yet it names a path.)
+  const text = raw.trim();
+  if (!/^wss:\/\/[a-z0-9.-]+(?::\d{1,5})?\/?$/i.test(text)) return null;
+  let url: URL;
+  try { url = new URL(text); } catch { return null; }
+  if (url.protocol !== 'wss:' || !url.hostname || url.username || url.password || url.search || url.hash || url.pathname !== '/') return null;
+  return `wss://${url.host}`;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The podcast ids a zap request may name (NIP-73), by their `k`. */
+export const ZAP_ID_KINDS = ['podcast:item:guid', 'podcast:guid'] as const;
+/**
+ * An episode guid that, on its own (whatever feed it came from), may be named in public: a plain
+ * opaque token of 1 to 200 letters, digits, `-` and `_` (a UUID is one), with no word that is a
+ * long code (16 or more letters and digits, with a digit: a subscriber's token looks like that).
+ * Nothing else: no `.` or `:`, so no host name or link of any kind, with or without a scheme. A
+ * guid like that is simply not named; the show's id still is. The page also passes it through
+ * publicGuid and the show's provenance first.
+ */
+export function isPublicEpisodeGuid(guid: string): boolean {
+  if (!/^[a-z0-9_-]{1,200}$/i.test(guid)) return false;
+  return guid.split(/[^a-z0-9]+/i).every((word) => word.length < 16 || !/\d/.test(word));
+}
+
+/**
+ * Is `value` a podcast id a zap request may carry in an `i` tag, for this `k`? The show's is its
+ * podcast:guid, a lower-case UUID; the episode's a guid that isPublicEpisodeGuid passes.
+ */
+export function isZapPodcastId(kind: string, value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  if (kind === 'podcast:guid') return value.startsWith('podcast:guid:') && UUID.test(value.slice('podcast:guid:'.length));
+  if (kind === 'podcast:item:guid') return value.startsWith('podcast:item:guid:') && isPublicEpisodeGuid(value.slice('podcast:item:guid:'.length));
+  return false;
 }

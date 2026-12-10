@@ -5,6 +5,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { sha256, signedInvoice } from './invoice-fixtures.ts';
+import { metadataFor } from './lnurl-fixtures.ts';
 import { createApi, isOwnRequest } from '../server/api.ts';
 import { Discovery, fromItunes, fromPodcastIndex, podcastIndexHeaders } from '../server/discovery.ts';
 import { loadEnv, parseDotEnv, type Env } from '../server/env.ts';
@@ -70,9 +73,117 @@ describe('who may call the API', () => {
     }
     expect(await ask('GET', '/api/qr/paid?id=x')).toBe(200);
     expect(await ask('GET', '/api/qr/invoice')).toBe(405); // there: POST only
+    expect(await ask('GET', '/api/qr/zap-target')).toBe(404); // ZAPS off: not there at all
     expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '9000' })).toMatchObject({ walletPairingPort: undefined });
     expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '9000' }, true)).toMatchObject({ walletPairingPort: 9000 });
     expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '80' }, true)).toMatchObject({ walletPairingPort: undefined });
+  });
+
+  it('has the zap target endpoint only with ZAPS on (and QR boosts)', async () => {
+    const ask = async (features: { qrBoosts: boolean; wallet: boolean; zaps?: boolean }) => {
+      const reply = fakeRes();
+      await createApi({ env, version: 't', allowedHosts: () => HOSTS, features })(req({ host: '127.0.0.1:5177', origin: 'http://127.0.0.1:5177', 'x-sofa-podcasts': '1' }, 'GET', '/api/qr/zap-target'), reply.res);
+      return reply.out.status;
+    };
+    expect(await ask({ qrBoosts: true, wallet: false, zaps: true })).toBe(405); // there: POST only
+    expect(await ask({ qrBoosts: true, wallet: false, zaps: false })).toBe(404);
+    expect(await ask({ qrBoosts: true, wallet: false })).toBe(404);
+    expect(await ask({ qrBoosts: false, wallet: false, zaps: true })).toBe(404); // no QR boosts, no zaps
+  });
+
+  it('the zap target’s NIP-05 lookup is asked with no redirects; the LNURL one may follow them (checked)', async () => {
+    const [recipient, receipts] = [getPublicKey(generateSecretKey()), getPublicKey(generateSecretKey())];
+    const fetchText = vi.fn(async (url: string, _options?: Record<string, unknown>) => {
+      const body = url.includes('/.well-known/lnurlp/')
+        ? { tag: 'payRequest', callback: 'https://pay.example.com/cb', minSendable: 1000, maxSendable: 1e9, metadata: '[]', allowsNostr: true, nostrPubkey: receipts }
+        : { names: { alice: recipient } };
+      return { status: 200, contentType: 'application/json', body: JSON.stringify(body), finalUrl: url };
+    });
+    const value = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Alice', type: 'lnaddress', address: 'alice@pay.example.com', split: 100, fee: false }] };
+    const body = Buffer.from(JSON.stringify({ value }));
+    const request = Object.assign(Readable.from([body]), { headers: { host: '127.0.0.1:5177', origin: 'http://127.0.0.1:5177', 'x-sofa-podcasts': '1', 'content-type': 'application/json', 'content-length': String(body.length) }, method: 'POST', url: '/api/qr/zap-target' }) as unknown as IncomingMessage;
+    const reply = fakeRes();
+    await createApi({ env, version: 't', allowedHosts: () => HOSTS, features: { qrBoosts: true, wallet: false, zaps: true }, fetchText: fetchText as never })(request, reply.res);
+    expect(JSON.parse(reply.out.body)).toEqual({ target: { pubkey: recipient, address: 'alice@pay.example.com' } });
+    const calls = Object.fromEntries(fetchText.mock.calls.map(([url, options]) => [new URL(url).pathname, options?.noRedirects ?? false]));
+    expect(calls).toEqual({ '/.well-known/lnurlp/alice': false, '/.well-known/nostr.json': true });
+  });
+
+  it('a Lightning address answer counts only with a 2xx status: a 503 with a NIP-05 key in it, or a pay request, gives no zap target', async () => {
+    const [recipient, receipts] = [getPublicKey(generateSecretKey()), getPublicKey(generateSecretKey())];
+    const target = async (failing: string) => {
+      const fetchText = vi.fn(async (url: string) => {
+        const lnurlp = url.includes('/.well-known/lnurlp/');
+        const body = lnurlp
+          ? { tag: 'payRequest', callback: 'https://pay.example.com/cb', minSendable: 1000, maxSendable: 1e9, metadata: '[]', allowsNostr: true, nostrPubkey: receipts }
+          : { names: { alice: recipient } };
+        return { status: url.includes(failing) ? 503 : 200, contentType: 'application/json', body: JSON.stringify(body), finalUrl: url };
+      });
+      const value = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Alice', type: 'lnaddress', address: 'alice@pay.example.com', split: 100, fee: false }] };
+      const body = Buffer.from(JSON.stringify({ value }));
+      const request = Object.assign(Readable.from([body]), { headers: { host: '127.0.0.1:5177', origin: 'http://127.0.0.1:5177', 'x-sofa-podcasts': '1', 'content-length': String(body.length) }, method: 'POST', url: '/api/qr/zap-target' }) as unknown as IncomingMessage;
+      const reply = fakeRes();
+      await createApi({ env, version: 't', allowedHosts: () => HOSTS, features: { qrBoosts: true, wallet: false, zaps: true }, fetchText: fetchText as never })(request, reply.res);
+      return (JSON.parse(reply.out.body) as { target: unknown }).target;
+    };
+    expect(await target('nothing fails')).toEqual({ pubkey: recipient, address: 'alice@pay.example.com' });
+    expect(await target('/.well-known/nostr.json')).toBeNull();
+    expect(await target('/.well-known/lnurlp/')).toBeNull();
+  });
+
+  describe('a Lightning address answer counts only with a 2xx status (every caller)', () => {
+    const ADDRESS = 'alice@pay.example.com';
+    const value = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Alice', type: 'lnaddress', address: ADDRESS, split: 100, fee: false }] };
+    /** The API, with a recipient whose answers come with `status(url)`; every URL asked, in order. */
+    function recipient(status: (url: string) => number) {
+      const asked: string[] = [];
+      const metadata = metadataFor(ADDRESS);
+      let made: { invoice: string; preimage: string } | null = null;
+      const fetchText = vi.fn(async (url: string) => {
+        asked.push(new URL(url).pathname);
+        let body: unknown;
+        if (url.includes('/.well-known/lnurlp/')) body = { tag: 'payRequest', callback: 'https://pay.example.com/cb', minSendable: 1000, maxSendable: 1e9, metadata };
+        else if (url.startsWith('https://pay.example.com/cb')) {
+          made = signedInvoice({ amount: '10u', timestamp: Math.floor(Date.now() / 1000), expiry: 600, descriptionHash: sha256(metadata) });
+          body = { pr: made.invoice, verify: 'https://pay.example.com/verify/1' };
+        } else body = { status: 'OK', settled: true, preimage: made!.preimage };
+        return { status: status(url), contentType: 'application/json', body: JSON.stringify(body), finalUrl: url };
+      });
+      const api = createApi({ env, version: 't', allowedHosts: () => HOSTS, features: { qrBoosts: true, wallet: false }, fetchText: fetchText as never, paymentFakes: { clockSynced: async () => true } });
+      const call = async (method: string, path: string, json?: unknown) => {
+        const body = Buffer.from(json === undefined ? '' : JSON.stringify(json));
+        const request = Object.assign(Readable.from(json === undefined ? [] : [body]), { headers: { host: '127.0.0.1:5177', origin: 'http://127.0.0.1:5177', 'x-sofa-podcasts': '1', 'content-length': String(body.length) }, method, url: path }) as unknown as IncomingMessage;
+        const reply = fakeRes();
+        await api(request, reply.res);
+        return { status: reply.out.status, body: JSON.parse(reply.out.body || 'null') as Record<string, unknown> };
+      };
+      const invoice = () => call('POST', '/api/qr/invoice', { sats: 1000, message: '', value });
+      return { asked, invoice, paid: (id: unknown) => call('GET', `/api/qr/paid?id=${String(id)}`) };
+    }
+
+    it('all 200: a QR code, and paid when the recipient proves it', async () => {
+      const r = recipient(() => 200);
+      const got = await r.invoice();
+      expect(got.status).toBe(200);
+      expect((await r.paid(got.body.id)).body).toEqual({ paid: true });
+    });
+    it('LNURL pay request 503: no QR code, and the callback is never asked', async () => {
+      const r = recipient((url) => (url.includes('/lnurlp/') ? 503 : 200));
+      expect((await r.invoice()).status).toBe(400);
+      expect(r.asked).toEqual(['/.well-known/lnurlp/alice']);
+    });
+    it('callback 503, even with an invoice in it: no QR code', async () => {
+      const r = recipient((url) => (url.includes('/cb') ? 503 : 200));
+      const got = await r.invoice();
+      expect(got.status).toBe(400);
+      expect(got.body).not.toHaveProperty('invoice');
+    });
+    it('LUD-21 503, even saying settled with the right preimage: paid unknown (asked again later)', async () => {
+      const r = recipient((url) => (url.includes('/verify/') ? 503 : 200));
+      const got = await r.invoice();
+      expect(got.status).toBe(200);
+      expect(await r.paid(got.body.id)).toEqual({ status: 200, body: { paid: null } });
+    });
   });
 
   it('answers 400 for a chart it does not have', async () => {

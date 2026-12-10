@@ -14,7 +14,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { CHARTS, CLIENT_HEADER, type ServerConfig } from '../shared/api.ts';
-import { QR_BOOSTS, WALLET } from '../shared/features.ts';
+import { QR_BOOSTS, WALLET, ZAPS } from '../shared/features.ts';
 import { FileChartStore } from './charts.ts';
 import { dictate, dictationAvailable, dictationFailure, DICTATE_TIMEOUT_MS } from './dictate.ts';
 import { Discovery, NoPodcastIndexKey } from './discovery.ts';
@@ -100,7 +100,7 @@ export async function cappedText(res: Response, maxBytes: number): Promise<strin
 }
 
 export function createApi(deps: ApiDeps) {
-  const features = deps.features ?? { qrBoosts: QR_BOOSTS, wallet: WALLET };
+  const features = deps.features ?? { qrBoosts: QR_BOOSTS, wallet: WALLET, zaps: ZAPS };
   const fetchText = deps.fetchText ?? safeFetchText;
   const getJson = async (url: string, headers?: Record<string, string>, timeoutMs = 15_000, stop?: AbortSignal, maxBytes?: number) => {
     // A signed request (Podcast Index's key in its headers) never follows a redirect: the key stays with it.
@@ -122,14 +122,17 @@ export function createApi(deps: ApiDeps) {
   let listening = false;
   const importDir = join(deps.env.dataDir, 'import');
   /** A Lightning address's JSON: https only, every request of the way (each redirect is checked before it is followed), never a private address. */
-  const lnurlJson: JsonFetch = async (target) => {
+  const lnurlJson: JsonFetch = async (target, options) => {
     if (!target.startsWith('https://')) throw new LnurlError('The Lightning address is not https');
     let got;
-    try { got = await fetchText(target, { maxBytes: 256 * 1024, timeoutMs: 15_000, accept: 'application/json', httpsOnly: true }); } catch (e) {
+    try { got = await fetchText(target, { maxBytes: 256 * 1024, timeoutMs: 15_000, accept: 'application/json', httpsOnly: true, ...(options?.noRedirects ? { noRedirects: true } : {}) }); } catch (e) {
       if (e instanceof FetchRefused && /https/.test(e.message)) throw new LnurlError('The Lightning address is not https');
       throw e;
     }
     if (!got.finalUrl.startsWith('https://')) throw new LnurlError('The Lightning address is not https');
+    // Only a successful answer counts: an error page's JSON (a NIP-05 key, a pay request, an
+    // invoice) is not taken as the answer.
+    if (!(got.status >= 200 && got.status < 300)) throw new LnurlError('The Lightning address did not answer');
     try { return JSON.parse(got.body) as unknown; } catch { throw new LnurlError('The Lightning address did not answer'); }
   };
   // Not even made while both are locked off; without WALLET no wallet file is read, no keyring asked.

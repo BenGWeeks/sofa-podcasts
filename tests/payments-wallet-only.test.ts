@@ -3,7 +3,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 
-vi.mock('../shared/features.ts', () => ({ QR_BOOSTS: false, WALLET: true, AUTO_STATUS: false }));
+vi.mock('../shared/features.ts', () => ({ QR_BOOSTS: false, WALLET: true, AUTO_STATUS: false, ZAPS: false }));
 vi.mock('../src/lib/kv.ts', async (original) => {
   const kv = await original<{ memoryKV: () => unknown }>();
   return { ...kv, idbKV: () => kv.memoryKV() };

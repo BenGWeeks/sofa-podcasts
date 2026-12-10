@@ -6,7 +6,7 @@ import type { Episode } from '../src/lib/types.ts';
 import type { ValueBlock } from '../src/lib/value.ts';
 import { EPISODE_ID, feedXml } from './value-feed.ts';
 
-vi.mock('../shared/features.ts', () => ({ QR_BOOSTS: true, WALLET: false, AUTO_STATUS: false }));
+vi.mock('../shared/features.ts', () => ({ QR_BOOSTS: true, WALLET: false, AUTO_STATUS: false, ZAPS: false }));
 vi.mock('../src/lib/kv.ts', async (original) => {
   const kv = await original<{ memoryKV: () => unknown }>();
   return { ...kv, idbKV: () => kv.memoryKV() };
