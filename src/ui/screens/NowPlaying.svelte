@@ -10,6 +10,8 @@
   import Icon from '../parts/Icon.svelte';
 
   const p = app.player;
+  /** An episode stays in Up next until it really plays: not counted again while it loads. */
+  const upNext = $derived(app.library.queue.filter((e) => e.id !== p.episode?.id).length);
   const router = app.router;
   const video = $derived(!!p.episode?.isVideo);
   const value = $derived(PAYMENTS && p.episode ? effectiveValue(p.show?.value, p.episode.value) : undefined);
@@ -56,7 +58,7 @@
       <p class="muted show">{p.show?.title ?? ''}</p>
       <h1 class="clamp2">{p.episode.title}</h1>
       {#if p.error}
-        <div class="row"><p class="err">{p.error}</p>{#if app.library.queue.length}<button class="btn" data-focusable data-key="np-skip" onclick={() => void p.playNextInQueue()}><Icon name="next" />Play next in Up next</button>{/if}</div>
+        <div class="row"><p class="err">{p.error}</p>{#if upNext}<button class="btn" data-focusable data-key="np-skip" onclick={() => void p.playNextInQueue()}><Icon name="next" />Play next in Up next</button>{/if}</div>
       {:else if p.buffering}<p class="muted">Loading…</p>{/if}
 
       <button class="scrub" data-focusable data-key="np-scrub" onkeydown={scrubKey} onclick={() => p.toggle()} aria-label="Position: left goes back {SKIP_BACK} seconds, right forward {SKIP_FORWARD}">
@@ -82,7 +84,7 @@
         <button class="btn" data-focusable data-key="np-speed" onclick={() => p.cycleRate()}><Icon name="speed" />{p.rate}×</button>
         <button class="btn" data-focusable data-key="np-chapters" disabled={!toc.length} onclick={() => router.push({ name: 'chapters' })}><Icon name="chapters" />Chapters{toc.length ? ` (${toc.length})` : ''}</button>
         <button class="btn" data-focusable data-key="np-transcript" disabled={p.transcript === 'none' || p.transcript === 'error'} onclick={() => router.push({ name: 'transcript' })}><Icon name="transcript" />Transcript</button>
-        <button class="btn" data-focusable data-key="np-queue" onclick={() => router.openTab({ name: 'library' })}><Icon name="queue" />Up next ({app.library.queue.length})</button>
+        <button class="btn" data-focusable data-key="np-queue" onclick={() => router.openTab({ name: 'library' })}><Icon name="queue" />Up next ({upNext})</button>
         {#if PAYMENTS}<button class="btn" data-focusable data-key="np-boost" disabled={!value} onclick={() => router.openDialog({ kind: 'boost', episode: p.episode!, show: p.show })}><Icon name="bolt" />Boost</button>{/if}
         <button class="btn" data-focusable data-key="np-share" onclick={() => router.openDialog({ kind: 'share', episode: p.episode!, show: p.show })}><Icon name="share" />Share</button>
       </div>

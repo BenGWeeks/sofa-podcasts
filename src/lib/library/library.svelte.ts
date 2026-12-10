@@ -7,18 +7,16 @@ import { parseFeed, type ParsedFeed } from '../feed/parse.ts';
 import type { OpmlFeed } from '../feed/opml.ts';
 import type { KV } from '../kv.ts';
 import type { Episode, Progress, Show } from '../types.ts';
-import { dequeue, enqueue, inProgress, moveInQueue, newEpisodes, recordProgress, setPlayed, staleProgress } from './core.ts';
+import { dequeue, enqueue, inProgress, isPartHeard, KEEP_STARTED, moveInQueue, newEpisodes, recordProgress, setPlayed, staleProgress } from './core.ts';
 
 /** Shows looked at but not subscribed to: the last few keep their episodes in memory. */
 export const KEEP_BROWSED = 5;
-/** Started episodes of shows not subscribed to: their details are kept for this many, the latest. */
-export const KEEP_STARTED = 30;
 const PROGRESS = 'progress:';
 const STARTED = 'started:';
 /** After a failed save. */
 const SAVE_RETRY_MS = 30_000;
 
-/** An episode under Continue listening whose show isn't subscribed to, with what its card needs. */
+/** An episode under Continue listening, with what its card needs, whatever happens to its show or its feed. */
 interface Started {
   episode: Episode;
   show?: Show;
@@ -48,15 +46,15 @@ export class Library {
 
   /** Shows seen while browsing (not subscribed): kept for this session only. The latest is last. */
   #browsed = new Map<string, Show>();
-  /** Started episodes of shows not subscribed to, by id: Continue listening has them after a restart too. */
+  /** Part-heard episodes, by id: feeds drop old episodes, and shows looked at are forgotten. */
   #started = $state.raw<Record<string, Started>>({});
   #kv: KV;
   #load: FeedLoader;
   #saveTimer: ReturnType<typeof setTimeout> | null = null;
   /** What has changed since it was last saved, by episode id. It stays here until a save succeeds. */
   #unsaved = { progress: new Set<string>(), started: new Set<string>(), queue: false };
-  /** Episodes whose id changed while they were open somewhere (see #carryOver): old id → new id. */
-  #renamed = new Map<string, string>();
+  /** Feeds being fetched: whoever asks for one meanwhile gets the same answer. */
+  #fetching = new Map<string, Promise<ParsedFeed>>();
 
   constructor(kv: KV, load: FeedLoader = loadFeedViaServer) {
     this.#kv = kv;
@@ -91,6 +89,7 @@ export class Library {
     const lists: Record<string, Episode[]> = {};
     await Promise.all(Object.keys(this.shows).map(async (key) => { lists[key] = (await this.#kv.get<Episode[]>(`episodes:${key}`)) ?? []; }));
     this.episodes = lists;
+    for (const e of this.continueListening) this.#keepStarted(e); // earlier versions did not keep all of them
     this.loaded = true;
     // Earlier versions kept all progress in one record, rewritten every few seconds: split it up.
     const drop = staleProgress(this.progress, (id) => this.episodeIndex.has(id), Date.now());
@@ -117,10 +116,9 @@ export class Library {
     this.episodes = episodes;
   }
 
-  /** Keep an episode's details for as long as it is started and not finished, unless its show is subscribed to. */
+  /** Keep an episode's details for as long as it is part-heard. */
   #keepStarted(episode: Episode): void {
-    const progress = this.progress[episode.id], kept = episode.id in this.#started;
-    const wanted = !!progress && !progress.played && !this.isSubscribed(episode.showKey);
+    const kept = episode.id in this.#started, wanted = isPartHeard(this.progress[episode.id]);
     if (wanted === kept) return;
     if (wanted) this.#started = { ...this.#started, [episode.id]: $state.snapshot({ episode, show: this.show(episode.showKey) }) as Started };
     else this.#dropStarted(episode.id);
@@ -136,43 +134,36 @@ export class Library {
 
   /** Only what is really under way, and only the latest. */
   #trimStarted(): void {
-    const at = (id: string) => { const p = this.progress[id]; return p && !p.played ? p.updatedAt : 0; };
+    const at = (id: string) => (isPartHeard(this.progress[id]) ? this.progress[id]!.updatedAt : 0);
     const ids = Object.keys(this.#started).sort((a, b) => at(b) - at(a));
     for (const id of ids.filter((id, i) => !at(id) || i >= KEEP_STARTED)) this.#dropStarted(id);
   }
 
   /**
-   * A feed was read again, and some episodes have another id although their audio address is the
-   * same (an id garbled by the wrong character set is now right, say). Their progress and their
-   * place in Up next go with them.
+   * A feed was read again: what is kept of its episodes follows it. A started one may be leaving
+   * the list now, and its audio address may be new (some hosts' addresses expire). An episode is
+   * its id and nothing else: one with another id is another episode, however alike (a news
+   * bulletin has the same audio address every day).
    */
-  #carryOver(showKey: string, next: Episode[]): void {
-    const old = new Map<string, Episode>();
-    for (const e of [...(this.episodes[showKey] ?? []), ...this.queue, ...Object.values(this.#started).map((s) => s.episode)]) if (e.showKey === showKey) old.set(e.id, e);
-    const now = new Set(next.map((e) => e.id));
-    const byAudio = (list: Iterable<Episode>) => {
-      const map = new Map<string, Episode | null>(); // null: more than one has it, so it says nothing
-      for (const e of list) map.set(e.enclosure.url, map.has(e.enclosure.url) ? null : e);
-      return map;
+  #follow(showKey: string, next: Episode[]): void {
+    for (const e of this.episodes[showKey] ?? []) this.#keepStarted(e);
+    const latest = new Map(next.map((e) => [e.id, e]));
+    const changed = (old: Episode): Episode | undefined => {
+      const now = latest.get(old.id);
+      return now && JSON.stringify(now) !== JSON.stringify(old) ? ($state.snapshot(now) as Episode) : undefined;
     };
-    const before = byAudio(old.values()), after = byAudio(next);
-    for (const [url, from] of before) {
-      const to = after.get(url);
-      if (!from || !to || now.has(from.id) || old.has(to.id)) continue;
-      this.#renamed.set(from.id, to.id);
-      const progress = this.progress[from.id];
-      if (progress) {
-        this.progress[to.id] ??= progress;
-        delete this.progress[from.id];
-        this.#unsaved.progress.add(from.id).add(to.id);
-      }
-      if (from.id in this.#started) this.#dropStarted(from.id);
-      this.#keepStarted(to);
-      if (this.isQueued(from.id)) {
-        this.queue = this.queue.map((e) => (e.id === from.id ? ($state.snapshot(to) as Episode) : e));
-        this.#unsaved.queue = true;
-      }
+    for (const [id, kept] of Object.entries(this.#started)) {
+      const episode = changed(kept.episode);
+      if (!episode) continue;
+      this.#started = { ...this.#started, [id]: { ...kept, episode } };
+      this.#unsaved.started.add(id);
     }
+    if (this.queue.some(changed)) this.#setQueue(this.queue.map((e) => changed(e) ?? e));
+  }
+
+  /** The episode as its feed last had it: what a button, a dialog or Up next holds may be older. */
+  latest(episode: Episode): Episode {
+    return this.episodeIndex.get(episode.id) ?? episode;
   }
 
   isSubscribed(key: string): boolean {
@@ -183,13 +174,22 @@ export class Library {
     return this.shows[key] ?? this.#browsed.get(key) ?? Object.values(this.#started).find((s) => s.episode.showKey === key)?.show;
   }
 
+  #fetch(feedUrl: string): Promise<ParsedFeed> {
+    let fetching = this.#fetching.get(feedUrl);
+    if (!fetching) {
+      fetching = this.#load(feedUrl).finally(() => this.#fetching.delete(feedUrl));
+      this.#fetching.set(feedUrl, fetching);
+    }
+    return fetching;
+  }
+
   /** Fetch a feed (for a show page), and keep it fresh if subscribed. */
   async openShow(feedUrl: string): Promise<ParsedFeed> {
-    const parsed = await this.#load(feedUrl);
+    const parsed = await this.#fetch(feedUrl);
     if (this.isSubscribed(parsed.show.key)) await this.#store(parsed);
     else {
       this.#browsed.set(parsed.show.key, parsed.show);
-      this.#carryOver(parsed.show.key, parsed.episodes);
+      this.#follow(parsed.show.key, parsed.episodes);
       this.episodes = { ...this.episodes, [parsed.show.key]: parsed.episodes };
       this.#browse(parsed.show);
       await this.flush();
@@ -207,10 +207,7 @@ export class Library {
     const { [key]: removed, ...rest } = this.shows;
     this.shows = rest;
     delete this.stale[key];
-    if (removed) {
-      this.#browse(removed);
-      for (const e of this.episodes[key] ?? []) this.#keepStarted(e);
-    }
+    if (removed) this.#browse(removed);
     await this.#kv.set('shows', $state.snapshot(this.shows));
     await this.#kv.del(`episodes:${key}`);
     await this.flush();
@@ -218,17 +215,14 @@ export class Library {
 
   /** `saveShows`: false when the caller saves the list of shows itself, once for many. */
   async #store(parsed: ParsedFeed, saveShows = true): Promise<void> {
-    this.#carryOver(parsed.show.key, parsed.episodes);
-    this.episodes = { ...this.episodes, [parsed.show.key]: parsed.episodes };
-    // Saved before the new list is: the old ids are still known if the power goes in between.
-    await this.flush();
-    delete this.stale[parsed.show.key];
-    if (this.isSubscribed(parsed.show.key)) {
-      this.shows = { ...this.shows, [parsed.show.key]: parsed.show };
-      if (saveShows) await this.#kv.set('shows', $state.snapshot(this.shows));
-      // A show page hands over reactive state, which IndexedDB cannot store: save plain data.
-      await this.#kv.set(`episodes:${parsed.show.key}`, $state.snapshot(parsed.episodes));
-    }
+    const key = parsed.show.key, subscribed = this.isSubscribed(key);
+    this.#follow(key, parsed.episodes);
+    this.episodes = { ...this.episodes, [key]: parsed.episodes };
+    if (subscribed) this.shows = { ...this.shows, [key]: parsed.show };
+    // One save: the new list, and what is kept of the episodes that are no longer in it.
+    // (A show page hands over reactive state, which IndexedDB cannot store: flush saves plain data.)
+    await this.flush(subscribed ? { [`episodes:${key}`]: parsed.episodes, ...(saveShows ? { shows: this.shows } : {}) } : {});
+    delete this.stale[key];
   }
 
   /** Fetch every subscribed feed again (four at a time). Failures leave the old episodes. */
@@ -239,7 +233,7 @@ export class Library {
     try {
       await pool(keys.filter((key) => this.isSubscribed(key)), 4, async (key) => {
         try {
-          const parsed = await this.#load(key);
+          const parsed = await this.#fetch(key);
           if (this.isSubscribed(key)) await this.#store(parsed, false); // unsubscribed meanwhile: leave it be
         } catch { if (!this.isSubscribed(key)) return; failed.push(this.shows[key]!.title); this.stale[key] = true; }
       });
@@ -256,7 +250,7 @@ export class Library {
     const failed: string[] = [];
     let added = 0, done = 0;
     await pool(todo, 4, async (feed) => {
-      try { await this.subscribe(await this.#load(feed.feedUrl)); added++; } catch { failed.push(feed.title); }
+      try { await this.subscribe(await this.#fetch(feed.feedUrl)); added++; } catch { failed.push(feed.title); }
       onProgress?.(++done, todo.length);
     });
     return { added, failed };
@@ -265,16 +259,16 @@ export class Library {
   // --- progress ---
 
   updateProgress(episode: Episode, position: number, duration: number): void {
-    const id = this.#renamed.get(episode.id) ?? episode.id;
+    const { id } = episode;
     this.progress[id] = recordProgress(this.progress[id], position, duration || episode.duration, Date.now());
-    this.#keepStarted(id === episode.id ? episode : { ...episode, id });
+    this.#keepStarted(this.latest(episode));
     this.#unsaved.progress.add(id);
     this.#saveSoon();
   }
 
   /** Played, and out of Up next: saved together, so neither can be lost without the other. */
   markPlayed(episode: Episode, played: boolean): void {
-    const id = this.#renamed.get(episode.id) ?? episode.id;
+    const { id } = episode;
     this.progress[id] = setPlayed(this.progress[id], played, Date.now());
     this.#unsaved.progress.add(id);
     if (id in this.#started) this.#dropStarted(id);
@@ -287,23 +281,27 @@ export class Library {
     this.#saveTimer ??= setTimeout(() => void this.flush(), delay);
   }
 
-  /** Save what has changed now (paused, or the page is going away). What could not be saved is tried again later. */
-  async flush(): Promise<void> {
+  /**
+   * Save what has changed now (paused, or the page is going away). What could not be saved is
+   * tried again later. `more` is saved with it, all or nothing; if that fails the caller is told.
+   */
+  async flush(more: Record<string, unknown> = {}): Promise<void> {
     if (this.#saveTimer) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
     const going = this.#unsaved;
-    if (!going.progress.size && !going.started.size && !going.queue) return;
+    if (!going.progress.size && !going.started.size && !going.queue && !Object.keys(more).length) return;
     this.#unsaved = { progress: new Set(), started: new Set(), queue: false };
-    const save: Record<string, unknown> = {}, remove: string[] = [];
+    const save = $state.snapshot(more) as Record<string, unknown>, remove: string[] = [];
     const put = (key: string, value: unknown) => { if (value) save[key] = $state.snapshot(value); else remove.push(key); };
     for (const id of going.progress) put(PROGRESS + id, this.progress[id]);
     for (const id of going.started) put(STARTED + id, this.#started[id]);
     if (going.queue) save.queue = $state.snapshot(this.queue);
-    try { await this.#kv.change(save, remove); } catch {
+    try { await this.#kv.change(save, remove); } catch (e) {
       for (const id of going.progress) this.#unsaved.progress.add(id);
       for (const id of going.started) this.#unsaved.started.add(id);
       this.#unsaved.queue ||= going.queue;
       this.#saveSoon(SAVE_RETRY_MS);
+      if (Object.keys(more).length) throw e;
     }
   }
 
@@ -316,7 +314,7 @@ export class Library {
   }
 
   addToQueue(episode: Episode, position: 'next' | 'last' = 'last'): void {
-    this.#setQueue(enqueue(this.queue, $state.snapshot(episode) as Episode, position));
+    this.#setQueue(enqueue(this.queue, $state.snapshot(this.latest(episode)) as Episode, position));
     void this.flush();
   }
 

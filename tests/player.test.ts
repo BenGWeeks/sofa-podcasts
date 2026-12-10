@@ -3,31 +3,7 @@ import { memoryKV } from '../src/lib/kv.ts';
 import { Library } from '../src/lib/library/library.svelte.ts';
 import { Player } from '../src/lib/player/player.svelte.ts';
 import type { Episode } from '../src/lib/types.ts';
-
-/** A media element that loads, fails and advances only when told to, as a browser's does. */
-class FakeMedia extends EventTarget {
-  #src = '';
-  currentTime = 0;
-  duration = NaN;
-  paused = true;
-  error: { code: number } | null = null;
-  preload = '';
-  playbackRate = 1;
-  defaultPlaybackRate = 1;
-  loads: string[] = [];
-  plays = 0;
-  get src() { return this.#src; }
-  set src(v: string) { this.#src = v; this.loads.push(v); this.#reset(); }
-  #reset() { this.currentTime = 0; this.duration = NaN; this.error = null; this.playbackRate = this.defaultPlaybackRate; }
-  async play() { this.plays++; this.paused = false; if (this.error) throw new DOMException('no', 'NotSupportedError'); this.fire('play'); }
-  pause() { if (this.paused) return; this.paused = true; this.fire('pause'); }
-  load() { this.#reset(); }
-  removeAttribute() { this.#src = ''; }
-  fire(type: string) { this.dispatchEvent(new Event(type)); }
-  loaded(duration = 3600) { this.duration = duration; this.fire('durationchange'); this.fire('loadedmetadata'); this.fire('playing'); }
-  at(seconds: number) { this.currentTime = seconds; this.fire('timeupdate'); }
-  fail() { this.error = { code: 2 }; this.fire('error'); }
-}
+import { FakeMedia } from './fake-media.ts';
 
 const episode = (id: string): Episode => ({ id, showKey: 's', guid: id, title: id, description: '', pubDate: 0, duration: 3600, enclosure: { url: `https://example.com/${id}.mp3`, type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false });
 const half = { position: 1800, duration: 3600, played: false, updatedAt: 1 };
@@ -162,5 +138,71 @@ it('at the end, plays the next in Up next', async () => {
   media.fire('ended');
   await vi.waitFor(() => expect(player.episode!.id).toBe('b'));
   expect(library.progress.a!.played).toBe(true);
+  expect(library.queue.map((e) => e.id)).toEqual(['b']); // it has not played yet
+  media.loaded();
   expect(library.queue).toHaveLength(0);
+});
+
+describe('Up next', () => {
+  const queued = () => library.queue.map((e) => e.id);
+  it('keeps an episode that would not play, until it plays or is skipped', async () => {
+    for (const id of ['b', 'c', 'd']) library.addToQueue(episode(id));
+    await player.play(episode('b')); // Play in the list
+    media.fail();
+    expect(queued()).toEqual(['b', 'c', 'd']);
+    await player.resume(); // Play again, and now it does
+    media.loaded();
+    expect(queued()).toEqual(['c', 'd']);
+    await player.play(episode('c'));
+    media.fail();
+    await player.playNextInQueue(); // skipped
+    expect(player.episode!.id).toBe('d');
+    expect(queued()).toEqual(['d']);
+    player.stop();
+    expect(queued()).toEqual(['d']);
+  });
+
+  it('plays, and tries again with, the address the feed has now', async () => {
+    const at = (n: number) => ({ ...episode('a'), enclosure: { ...episode('a').enclosure, url: `https://example.com/a.mp3?expires=${n}` } });
+    const show = { key: 's', feedUrl: 's', title: 'S', author: '', image: '', description: '', link: '' };
+    let n = 1;
+    library = new Library(memoryKV(), async () => ({ show, episodes: [at(n)] }));
+    fresh();
+    await library.subscribe({ show, episodes: [at(1)] });
+    library.addToQueue(at(1));
+    const old = library.queue[0]!;
+    n = 2;
+    await library.refreshAll();
+    expect(library.queue[0]!.enclosure.url).toContain('expires=2');
+    await player.play(old); // whatever the button was drawn with
+    expect(media.src).toContain('expires=2');
+    media.fail();
+    n = 3;
+    await library.refreshAll();
+    await player.resume();
+    expect(media.src).toContain('expires=3');
+  });
+});
+
+describe('paused', () => {
+  const start = async () => { await player.play(episode('a')); media.loaded(); media.at(1200); player.pause(); };
+  it('a seek is saved when it has finished', async () => {
+    await start();
+    expect(library.progress.a!.position).toBe(1200);
+    player.seekTo(2400);
+    media.sought();
+    expect(library.progress.a!.position).toBe(2400);
+  });
+
+  it('when the page is hidden, the real position is saved, but nothing that has not changed', async () => {
+    await start();
+    player.seekTo(2400);
+    media.fire('timeupdate');
+    expect(library.progress.a!.position).toBe(1200);
+    player.saveNow();
+    expect(library.progress.a!.position).toBe(2400);
+    library.markPlayed(episode('a'), false); // “Mark unplayed” meanwhile starts it afresh
+    player.saveNow();
+    expect(library.progress.a!.position).toBe(0);
+  });
 });

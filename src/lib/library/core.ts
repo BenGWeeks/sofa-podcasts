@@ -36,10 +36,16 @@ export function staleProgress(progress: Record<string, Progress>, known: (id: st
   return Object.entries(progress).filter(([id, p]) => p.updatedAt < oldest && !known(id)).map(([id]) => id);
 }
 
-/** Started, not finished, most recently listened first. */
-export function inProgress(progress: Record<string, Progress>, episodes: Map<string, Episode>, limit = 12): Episode[] {
+/** Part-heard episodes that are listed and kept, the latest: the oldest go first. */
+export const KEEP_STARTED = 30;
+
+/** Begun, and not finished. */
+export const isPartHeard = (p: Progress | undefined): boolean => !!p && !p.played && p.position > 10;
+
+/** Part-heard, most recently listened first. */
+export function inProgress(progress: Record<string, Progress>, episodes: Map<string, Episode>, limit = KEEP_STARTED): Episode[] {
   return Object.entries(progress)
-    .filter(([id, p]) => !p.played && p.position > 10 && episodes.has(id))
+    .filter(([id, p]) => isPartHeard(p) && episodes.has(id))
     .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
     .slice(0, limit)
     .map(([id]) => episodes.get(id)!);

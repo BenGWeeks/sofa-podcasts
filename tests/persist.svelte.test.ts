@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseFeed, type ParsedFeed } from '../src/lib/feed/parse.ts';
 import { memoryKV } from '../src/lib/kv.ts';
-import { KEEP_BROWSED, KEEP_STARTED, Library } from '../src/lib/library/library.svelte.ts';
+import { KEEP_STARTED } from '../src/lib/library/core.ts';
+import { KEEP_BROWSED, Library } from '../src/lib/library/library.svelte.ts';
 import type { Episode } from '../src/lib/types.ts';
 
 const FEED = `<rss version="2.0"><channel><title>Show</title><item><title>One</title><guid>1</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/></item></channel></rss>`;
@@ -70,10 +71,11 @@ describe('long sessions', () => {
     const kv = memoryKV();
     const lib = make(kv);
     for (let i = 0; i < 6; i++) await lib.subscribe(feed(`https://example.com/${i}`));
-    const set = vi.spyOn(kv, 'set');
+    const set = vi.spyOn(kv, 'set'), change = vi.spyOn(kv, 'change');
     await lib.refreshAll();
-    expect(set.mock.calls.filter(([key]) => key === 'shows')).toHaveLength(1);
-    expect(set.mock.calls.filter(([key]) => key.startsWith('episodes:'))).toHaveLength(6);
+    const saved = [...set.mock.calls.map(([key]) => key), ...change.mock.calls.flatMap(([save]) => Object.keys(save))];
+    expect(saved.filter((key) => key === 'shows')).toHaveLength(1);
+    expect(saved.filter((key) => key.startsWith('episodes:'))).toHaveLength(6);
   });
 
   it('a show unsubscribed while it refreshes does not come back', async () => {
@@ -194,48 +196,83 @@ describe('what was listened to is not lost', () => {
     vi.useRealTimers();
   });
 
-  it('an episode whose id is put right keeps its place, its progress and its turn in Up next', async () => {
-    const kv = memoryKV();
-    let items = one('caf\ufffd', 'https://cdn.example/1.mp3') + one('same', 'https://cdn.example/2.mp3');
-    const lib = new Library(kv, async (key) => feedOf(key, items));
-    await lib.subscribe(feedOf(A, items));
-    const [wrong, same] = lib.episodes[A]!;
-    lib.updateProgress(wrong!, 100, 1000);
-    lib.updateProgress(same!, 50, 1000);
-    lib.addToQueue(wrong!);
-    items = one('café', 'https://cdn.example/1.mp3') + one('same', 'https://cdn.example/2.mp3');
-    await lib.refreshAll();
-    lib.updateProgress(wrong!, 200, 1000); // still playing, under its old id
-    await lib.flush();
-    for (const l of [lib, new Library(kv)]) {
-      if (l !== lib) await l.load();
-      expect(Object.entries(l.progress).map(([id, p]) => [id.split('\u0001')[1], p.position]).sort()).toEqual([['café', 200], ['same', 50]]);
-      expect(l.queue.map((e) => e.guid)).toEqual(['café']);
+  it('a part-heard episode stays when its feed drops it, subscribed or not, with the last details the feed gave', async () => {
+    for (const subscribed of [true, false]) {
+      const kv = memoryKV();
+      let items = one('old', 'https://cdn.example/old.mp3?t=1') + one('x', 'https://cdn.example/x.mp3');
+      const load = async (key: string) => feedOf(key, items);
+      const lib = new Library(kv, load);
+      if (subscribed) await lib.subscribe(feedOf(A, items)); else await lib.openShow(A);
+      lib.updateProgress(lib.episodes[A]![0]!, 1200, 3600);
+      const look = () => (subscribed ? lib.refreshAll() : lib.openShow(A));
+      items = one('old', 'https://cdn.example/old.mp3?t=2') + one('y', 'https://cdn.example/y.mp3');
+      await look();
+      items = one('z', 'https://cdn.example/z.mp3');
+      await look();
+      const again = new Library(kv, load);
+      await again.load();
+      for (const l of [lib, again]) {
+        expect(l.continueListening.map((e) => [e.guid, e.enclosure.url, l.progress[e.id]!.position])).toEqual([['old', 'https://cdn.example/old.mp3?t=2', 1200]]);
+        expect(l.show(A)!.title).toBe('Show');
+      }
     }
   });
 
-  it('but not when the audio address fits more than one episode, or is new', async () => {
-    const lib = new Library(memoryKV(), async (key) => feedOf(key, one('x', 'https://cdn.example/same.mp3') + one('y', 'https://cdn.example/same.mp3') + one('z', 'https://cdn.example/new.mp3')));
-    const before = feedOf(A, one('a', 'https://cdn.example/same.mp3') + one('b', 'https://cdn.example/old.mp3'));
-    await lib.subscribe(before);
-    for (const e of before.episodes) lib.updateProgress(e, 100, 1000);
+  it('what an earlier version saved without details gets them at the next start', async () => {
+    const kv = memoryKV(), { show, episodes } = feedOf(A);
+    await kv.change({ shows: { [A]: show }, [`episodes:${A}`]: episodes, [`progress:${episodes[0]!.id}`]: { position: 100, duration: 1000, played: false, updatedAt: Date.now() } });
+    const lib = new Library(kv, async (key) => feedOf(key, one('new', `${key}/new.mp3`)));
+    await lib.load();
     await lib.refreshAll();
-    expect(Object.keys(lib.progress).map((id) => id.split('\u0001')[1])).toEqual(['a', 'b']);
+    expect(lib.continueListening.map((e) => e.guid)).toEqual(['1']);
   });
 
-  it('a show not subscribed to keeps its place too when its feed’s ids are put right', async () => {
-    let guid = 'caf\ufffd';
+  it('another id is another episode, even with the same audio address: today’s bulletin is not played because yesterday’s was', async () => {
+    let items = one('monday', 'https://cdn.example/latest.mp3');
+    const lib = new Library(memoryKV(), async (key) => feedOf(key, items));
+    await lib.subscribe(feedOf(A, items));
+    const monday = lib.episodes[A]![0]!;
+    lib.markPlayed(monday, true);
+    lib.addToQueue(monday);
+    items = one('tuesday', 'https://cdn.example/latest.mp3');
+    await lib.refreshAll();
+    const tuesday = lib.episodes[A]![0]!;
+    expect(lib.progress[tuesday.id]).toBeUndefined();
+    expect(lib.isQueued(tuesday.id)).toBe(false);
+    expect(lib.progress[monday.id]!.played).toBe(true);
+  });
+
+  it('a new list is saved together with what is kept of the episodes that left it, or not at all', async () => {
     const kv = memoryKV();
-    const load = async (key: string) => feedOf(key, one(guid, 'https://cdn.example/1.mp3'));
-    const lib = new Library(kv, load);
-    await lib.openShow(A);
+    let items = one('1', `${A}/1.mp3`);
+    const lib = new Library(kv, async (key) => feedOf(key, items));
+    await lib.subscribe(feedOf(A, items));
     lib.updateProgress(lib.episodes[A]![0]!, 100, 1000);
-    await lib.flush();
-    guid = 'café';
-    const again = new Library(kv, load);
+    items = one('2', `${A}/2.mp3`);
+    const change = vi.spyOn(kv, 'change').mockRejectedValueOnce(new Error('disk full'));
+    expect((await lib.refreshAll()).failed).toEqual(['Show']);
+    expect(change).toHaveBeenCalledTimes(1);
+    expect(Object.keys(change.mock.calls[0]![0]).map((k) => k.split(':')[0]).sort()).toEqual(['episodes', 'progress', 'started']);
+    expect((await kv.get<Episode[]>(`episodes:${A}`))!.map((e) => e.guid)).toEqual(['1']);
+    await lib.refreshAll();
+    const again = new Library(kv);
     await again.load();
-    await again.openShow(A);
-    expect(again.continueListening.map((e) => e.guid)).toEqual(['café']);
-    expect(Object.keys(await kv.list('started:')).map((id) => id.split('\u0001')[1])).toEqual(['café']);
+    expect(again.episodes[A]!.map((e) => e.guid)).toEqual(['2']);
+    expect(again.continueListening.map((e) => e.guid)).toEqual(['1']);
+  });
+
+  it('a feed being fetched is not fetched again by whoever asks meanwhile', async () => {
+    let release = () => {};
+    const load = vi.fn(async (key: string) => { await new Promise<void>((r) => { release = r; }); return feedOf(key); });
+    const lib = new Library(memoryKV(), load);
+    await lib.subscribe(feedOf(A));
+    const both = Promise.all([lib.refreshAll(), lib.openShow(A)]);
+    expect(load).toHaveBeenCalledTimes(1);
+    release();
+    await both;
+    const later = lib.openShow(A);
+    expect(load).toHaveBeenCalledTimes(2);
+    release();
+    await later;
   });
 });

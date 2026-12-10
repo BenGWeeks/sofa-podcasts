@@ -1,6 +1,6 @@
 <script lang="ts">
   /** The Up next queue: play, reorder, remove. The first few, then the rest on request. */
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { app } from '../../lib/app.svelte.ts';
   import { formatDuration } from '../../lib/library/core.ts';
   import { focusEl } from '../../lib/nav/focus.ts';
@@ -9,7 +9,8 @@
   import Icon from './Icon.svelte';
   const lib = app.library;
   const FIRST = 4;
-  let all = $state(false);
+  const entry = untrack(() => app.router.current);
+  let all = $state(untrack(() => entry.kept) === 'all');
   let list: HTMLElement | undefined = $state();
   const shown = $derived(all ? lib.queue : lib.queue.slice(0, FIRST));
 
@@ -43,7 +44,7 @@
             <div class="title clamp2">{episode.title}</div>
           </div>
           <div class="row" data-focus-row>
-            <button class="btn primary" data-focusable data-autofocus={i === 0 ? '' : undefined} data-key="q-play-{episode.id}" onclick={() => { lib.removeFromQueue(episode.id); playEpisode(episode); }}><Icon name="play" />Play</button>
+            <button class="btn primary" data-focusable data-autofocus={i === 0 ? '' : undefined} data-key="q-play-{episode.id}" onclick={() => playEpisode(episode)}><Icon name="play" />Play</button>
             <button class="btn" data-focusable data-key="q-up-{episode.id}" disabled={i === 0} onclick={() => move(episode.id, i, -1)} aria-label="Move up"><Icon name="up" /></button>
             <button class="btn" data-focusable data-key="q-down-{episode.id}" disabled={i === shown.length - 1} onclick={() => move(episode.id, i, 1)} aria-label="Move down"><Icon name="down" /></button>
             <button class="btn" data-focusable data-key="q-rm-{episode.id}" onclick={() => remove(episode.id, i)}><Icon name="remove" />Remove</button>
@@ -52,7 +53,7 @@
       {/each}
     </div>
     {#if !all && lib.queue.length > FIRST}
-      <button class="btn more" data-focusable data-key="q-all" onclick={() => { all = true; void focusRow(FIRST, 'q-play-'); }}>Show all {lib.queue.length}</button>
+      <button class="btn more" data-focusable data-key="q-all" onclick={() => { all = true; entry.kept = 'all'; void focusRow(FIRST, 'q-play-'); }}>Show all {lib.queue.length}</button>
     {/if}
   {:else}
     <p class="muted">Nothing queued. Choose “Up next” on any episode, and it plays after the one you’re on.</p>

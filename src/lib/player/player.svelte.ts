@@ -56,6 +56,10 @@ export class Player {
   #library: Library;
   #events: PlayerEvents;
   #lastSave = 0;
+  /** The place last saved: a paused episode is only saved again if it has moved. */
+  #savedAt = -1;
+  /** This episode has really begun to play (and so has left Up next). */
+  #begun = false;
   #lastTick = 0;
   #lastToggle = 0;
   #loadId = 0;
@@ -78,17 +82,24 @@ export class Player {
     el.addEventListener('loadedmetadata', () => {
       const start = this.#startAt;
       this.#startAt = null;
+      this.#savedAt = start ?? 0;
       if (start) el.currentTime = start;
     });
     el.addEventListener('durationchange', () => { if (Number.isFinite(el.duration)) this.duration = el.duration; });
     el.addEventListener('play', () => { this.playing = true; this.#setSessionState(); });
-    el.addEventListener('playing', () => { this.playing = true; this.buffering = false; this.error = ''; this.#setSessionState(); });
+    el.addEventListener('playing', () => { this.playing = true; this.buffering = false; this.error = ''; this.#begin(); this.#setSessionState(); });
     el.addEventListener('waiting', () => { this.buffering = true; });
     el.addEventListener('pause', () => {
       this.playing = false;
       this.#save(true);
       this.#setSessionState();
       this.#events.paused?.(this);
+    });
+    // While paused nothing else may say that the place has changed.
+    el.addEventListener('seeked', () => {
+      if (!el.paused || !this.episode || this.#startAt !== null || el.error) return;
+      this.position = el.currentTime;
+      this.#saveMoved();
     });
     el.addEventListener('ratechange', () => { this.rate = el.playbackRate; this.#positionState(); });
     el.addEventListener('ended', () => void this.#onEnded());
@@ -108,16 +119,20 @@ export class Player {
   }
 
   /** Start an episode, from where it was left unless `from` says otherwise. */
-  async play(episode: Episode, show?: Show, from?: number): Promise<void> {
+  async play(chosen: Episode, show?: Show, from?: number): Promise<void> {
     const el = this.#el;
     if (!el) return;
+    const episode = this.#library.latest(chosen);
     if (this.episode?.id === episode.id) {
+      if (this.#begun) this.#library.removeFromQueue(episode.id);
       if (from !== undefined) this.seekTo(from);
       await this.resume();
       return;
     }
     if (this.episode) this.#finishCurrent();
     const id = ++this.#loadId;
+    this.#begun = false;
+    this.#savedAt = -1;
     this.episode = episode;
     this.show = show ?? this.#library.show(episode.showKey);
     this.error = '';
@@ -134,12 +149,14 @@ export class Player {
   /** Load the current episode into the media element and play it from `position`. */
   async #start(el: HTMLMediaElement): Promise<void> {
     const id = this.#loadId;
+    // Trying again: the audio's address may be a new one by now.
+    this.episode = this.#library.latest(this.episode!);
     this.error = '';
     this.buffering = true;
     this.#startAt = this.position;
     // Setting defaultPlaybackRate first: loading a source resets the speed to it.
     el.defaultPlaybackRate = this.rate;
-    el.src = this.episode!.enclosure.url;
+    el.src = this.episode.enclosure.url;
     el.playbackRate = this.rate;
     try { await el.play(); } catch (e) {
       // Another episode was chosen meanwhile, or the error event has already said more.
@@ -238,10 +255,17 @@ export class Player {
     this.seekTo(before ? before.startTime : 0);
   }
 
+  /** Sound at last: only now does it leave Up next. One that won't load stays there. */
+  #begin(): void {
+    if (this.#begun || !this.episode) return;
+    this.#begun = true;
+    this.#library.removeFromQueue(this.episode.id);
+  }
+
   async playNextInQueue(): Promise<boolean> {
     const next = this.#library.queue.find((e) => e.id !== this.episode?.id);
     if (!next) return false;
-    this.#library.removeFromQueue(next.id);
+    if (this.episode && !this.#begun) this.#library.removeFromQueue(this.episode.id); // skipped
     await this.play(next);
     return true;
   }
@@ -309,13 +333,20 @@ export class Player {
     this.#lastSave = now;
     const el = this.#el;
     const duration = el && Number.isFinite(el.duration) ? el.duration : this.duration;
-    this.#library.updateProgress(this.episode, el && !el.error ? el.currentTime : this.position, duration);
+    this.#savedAt = el && !el.error ? el.currentTime : this.position;
+    this.#library.updateProgress(this.episode, this.#savedAt, duration);
     if (force) void this.#library.flush();
   }
 
   /** The page is being hidden or closed: save the place reached now, not in a few seconds. */
   saveNow(): void {
-    if (this.playing) this.#save(true); else void this.#library.flush();
+    if (this.playing) this.#save(true); else this.#saveMoved();
+  }
+
+  /** Paused: where the media element really is, if that is not what was saved. */
+  #saveMoved(): void {
+    const el = this.#el;
+    if (el && !el.error && this.#startAt === null && this.#savedAt !== el.currentTime) this.#save(true); else void this.#library.flush();
   }
 
   #metadata(): void {
