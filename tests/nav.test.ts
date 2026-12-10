@@ -27,6 +27,18 @@ describe('spatial focus', () => {
     expect(pickNext(grid[4]!, grid, 'up')).toBe(2);
   });
 
+  it('Left and Right stay on their row: nothing at the end of it', () => {
+    // A row of buttons, and a tab further right but higher up (an episode row under the tab bar).
+    const buttons = [box(0, 100), box(20, 100), box(40, 100)];
+    const tab = box(80, 0);
+    const list = [...buttons, tab];
+    expect(pickNext(buttons[1]!, list, 'right')).toBe(2);
+    expect(pickNext(buttons[2]!, list, 'right')).toBe(-1);
+    expect(pickNext(tab, list, 'left')).toBe(-1);
+    // Up and Down may still go off to the side when nothing is lined up.
+    expect(pickNext(buttons[2]!, list, 'up')).toBe(3);
+  });
+
   it('nothing that way: stays put', () => {
     expect(pickNext(box(0, 0), [box(0, 0)], 'up')).toBe(-1);
   });

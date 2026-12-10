@@ -1,7 +1,9 @@
 /**
  * Remote-control focus: from the focused element, which one does an arrow key go to?
- * Candidates must lie in that direction. Those lined up with the current element (overlapping
- * across the direction of travel) win over those off to one side; then the nearest wins.
+ * Candidates must lie in that direction. Up and Down prefer what is lined up with the current
+ * element (overlapping across the direction of travel) over what is off to one side; then the
+ * nearest wins. Left and Right only go to what is lined up: at the end of a row they do nothing,
+ * rather than jump to some other row (or up to the tab bar).
  */
 export interface Rect {
   left: number;
@@ -31,6 +33,7 @@ export function pickNext(from: Rect, candidates: Rect[], dir: Direction): number
     if (!ahead) return;
     const gap = Math.max(0, dir === 'right' ? r.left - from.right : dir === 'left' ? from.left - r.right : dir === 'down' ? r.top - from.bottom : from.top - r.bottom);
     const overlap = horizontal ? Math.min(r.bottom, from.bottom) - Math.max(r.top, from.top) : Math.min(r.right, from.right) - Math.max(r.left, from.left);
+    if (horizontal && overlap <= 0) return;
     const offAxis = overlap > 0 ? 0 : -overlap;
     // Lined-up candidates first; among them, nearest; then closest centre across the axis.
     const across = horizontal ? Math.abs(c.y - c0.y) : Math.abs(c.x - c0.x);
