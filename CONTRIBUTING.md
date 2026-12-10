@@ -75,15 +75,16 @@ history and a check for the maintainer's private details.
 
 - **TypeScript strict mode**, Svelte 5 runes, and no new runtime dependencies without discussion.
 - **Security first.** The server listens on 127.0.0.1 only and checks every API call's Host, Origin and
-  `x-sofa-podcasts` header. Anything fetched for the page goes through the guarded fetcher
+  `x-sofa-podcasts` header (which keeps web pages in a browser out, not other programs on the PC). Anything fetched for the page goes through the guarded fetcher
   (`server/safe-fetch.ts`), and fetched text is never rendered as HTML. Treat everything in a feed as
   untrusted.
 - **Features are constants.** In `shared/features.ts`, `QR_BOOSTS` and `ZAPS` are on, and `WALLET`
   and `AUTO_STATUS` are off on purpose. Don't switch one, or add a way round one (a setting, an `.env`
   value, a query string); `npm run check` fails if the build doesn't match them.
-- **No keys on the TV, and the TV pays nothing.** Nostr signing, zap requests included, goes through a
-  NIP-46 remote signer only; nothing is posted until the user allows it, and every post is shown
-  exactly before it is sent. Boosts and zaps are paid from the phone's own wallet.
+- **The signing key stays on the phone, and the TV pays nothing.** Nostr signing, zap requests
+  included, goes through a NIP-46 remote signer only (the TV holds just a temporary pairing key); no
+  note is posted from the user's account until they allow it, and every note is shown exactly before
+  it is sent. Boosts and zaps are paid from the phone's own wallet.
 - **Remote-only UX.** Every feature must be fully usable with arrows, OK and Back, with no hover-only
   controls. Each new screen puts the focus on its first useful item.
 - **10-foot UI.** Size things in `rem` (1rem = 1% of the screen width), keep text at `--text-min` or
@@ -94,7 +95,7 @@ history and a check for the maintainer's private details.
 - **Unit tests** use Vitest, in `tests/`. Add tests for every behaviour change, especially feed parsing,
   library rules, payment checks, Nostr posting rules, the server's guards and remote focus.
 - **Tests must not depend on the internet:** use made-up feeds, relays, signers, wallets and invoices,
-  as the existing tests do.
+  as the existing tests do. Loopback servers and sockets on 127.0.0.1 are fine; some tests use them.
 - **On a real TV**, try remote handling, playback and anything that talks to Sofa Launcher inside Sofa
   itself. Note what you could and couldn't verify in the PR.
 

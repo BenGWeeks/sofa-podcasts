@@ -24,4 +24,5 @@ jobs:
           echo "${SHA256}  gl.tar.gz" | sha256sum -c -
           tar -xzf gl.tar.gz gitleaks
           # .gitleaks.toml (read from the checkout) holds the one known fake test token.
-          ./gitleaks git . --no-banner --redact --exit-code 1
+          # Every branch's full history, merge commits included (what each merge brought in).
+          ./gitleaks git . --no-banner --redact --exit-code 1 --log-opts='--full-history --all --diff-merges=first-parent'

@@ -86,11 +86,16 @@ app), then tell us.
 
 - **Loopback only:** the server listens on `127.0.0.1` (port 5177 by default). Every API call must name
   this server in its Host header, come from its own origin (exactly `http://` and that Host, when the
-  browser names one) and carry an `x-sofa-podcasts` header, so other websites open in a browser can't
-  use it. Requests that change something must also name the page's origin, and their JSON bodies are
+  browser names one) and carry an `x-sofa-podcasts` header. That stops other websites open in a browser
+  from using it; it does not stop other programs, or other accounts on the same PC, which can reach
+  loopback too. Requests that change something must also name the page's origin, and their JSON bodies are
   size-capped (1 KB for a discovery switch).
-- **Strict page:** the page is served with a Content Security Policy (scripts only from the app itself,
-  no frames, no forms, no plugins), `nosniff` and `no-referrer`. Fetched feeds, chapters and transcripts
+- **Strict page:** `npm start` serves the built page with this Content Security Policy:
+  `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src * data: blob:;
+  media-src * blob:; connect-src 'self' wss: ws://localhost:* ws://127.0.0.1:*; frame-ancestors 'none';
+  base-uri 'none'; form-action 'none'; object-src 'none'`, plus `nosniff` and `no-referrer`. Artwork and
+  audio load from any host, and the page can open a socket to any `wss://` relay. (`npm run dev` sets no
+  CSP.) Fetched feeds, chapters and transcripts
   are passed back as text, never as HTML. The font is bundled: the TV never calls a font host.
 - **A guarded feed fetcher:** http(s) only, no credentials in the address, every host name resolved and
   refused if any address isn't public (loopback, private, link-local, `.local` and the like, however it
@@ -102,12 +107,18 @@ app), then tell us.
   and secret are scrubbed from the server's log.
 - **Sources you switch off are never contacted:** Settings → Discovery switches Apple and Podcast Index
   on and off; the server refuses a switched-off source's requests and aborts any under way.
-- **No keys on the TV:** Nostr signing is only through a NIP-46 remote signer on your phone (such as
-  Amber). The app keeps only its own throwaway client key and the bunker's address, in its browser
-  profile; anything that looks like a private key (`nsec1…`, 64 hex digits) is refused with a warning.
-  It asks the signer only for `get_public_key`, `sign_event:1` and, with zaps on, `sign_event:9734`.
-  Nothing is posted until you choose **Allow posting**, every post is shown exactly before it is sent,
-  and Share and boost notes carry no links, no tags and no episode or show titles.
+- **Your signing key stays on your phone:** Nostr signing is only through a NIP-46 remote signer (such
+  as Amber). The TV makes its own temporary pairing key (a throwaway client key) and keeps it, with the
+  bunker's address, in its browser profile; anything that looks like a private key (`nsec1…`, 64 hex
+  digits) is refused with a warning. It asks the signer only for `get_public_key`, `sign_event:1` and,
+  with zaps on, `sign_event:9734`. Pairing itself sends NIP-46 requests through the relays, signed with
+  the pairing key. No note is posted from your account until you choose **Allow posting**; every note is
+  shown exactly before it is sent, and Share and boost notes carry no links, no tags and no episode or
+  show titles. A zap request, once paid, is made public by the recipient's zap receipt.
+- **What relays and hosts can see:** reading comments, where they are on, asks the configured relays
+  (and Fountain's) about the episodes you look at, and "From people you follow" sends your public key to the configured relays
+  to read your follow list, then asks about the people on it. Podcast hosts see the server's requests
+  for feeds and the browser's for artwork and audio, as with any podcast app.
 - **The TV pays nothing:** a boost is shown as a QR code for an invoice from the show's Lightning
   address, and you pay it with your phone's own wallet. The first tip for a show asks you to confirm
   its feed, and asks again whenever the feed changes. The server checks that the Lightning address's
@@ -116,7 +127,7 @@ app), then tell us.
 - **Zaps are signed on the phone, and still paid from it:** with a signer paired and posting allowed, a
   boost to a Lightning address that takes zaps (`allowsNostr`, a `nostrPubkey`, and a NIP-05
   answered by that same host naming the recipient) goes as a NIP-57 zap. The zap request (kind 9734) is signed by your phone's
-  signer; the TV never holds the key and still pays nothing. Before a zap the screen says what becomes
+  signer; your key never reaches the TV, and the TV still pays nothing. Before a zap the screen says what becomes
   public (your account, the amount, your message, and the episode or show only when they are known to be
   public). The server accepts the signed request only in exactly the form the page makes, puts those
   exact bytes in the LNURL callback, and checks that the invoice's description hash is the SHA-256 of
