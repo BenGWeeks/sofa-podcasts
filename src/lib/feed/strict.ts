@@ -1,5 +1,7 @@
 /** The strict readers a boost uses on its own read of the feed: exact namespaces, direct children only. */
-export const PODCAST_NS = 'https://podcastindex.org/namespace/1.0';
+import { isPodcastNamespace, PODCAST_NS } from './namespace.ts';
+
+export { PODCAST_NS };
 
 /** Direct children of `el` with exactly this namespace (null: none) and local name. */
 export function named(el: Element, ns: string | null, local: string): Element[] {
@@ -7,11 +9,19 @@ export function named(el: Element, ns: string | null, local: string): Element[] 
 }
 
 /**
+ * Direct children of `el` in the podcast namespace (any of its URIs, exactly: namespace.ts) with
+ * this local name.
+ */
+export function namedPodcast(el: Element, local: string): Element[] {
+  return Array.from(el.children).filter((c) => isPodcastNamespace(c.namespaceURI) && c.localName === local);
+}
+
+/**
  * The channel's own podcast:guid, read strictly: exactly one, in the podcast namespace exactly,
- * a direct child of the channel; otherwise none.
+ * a direct child of the channel; otherwise none (one under each of two podcast URIs is two).
  */
 export function channelGuidOf(channel: Element): string | undefined {
-  const guids = named(channel, PODCAST_NS, 'guid');
+  const guids = namedPodcast(channel, 'guid');
   return guids.length === 1 ? (guids[0]!.textContent ?? '').trim() || undefined : undefined;
 }
 

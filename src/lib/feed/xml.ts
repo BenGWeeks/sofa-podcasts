@@ -1,7 +1,13 @@
 /** Small helpers for reading feeds whatever prefix or namespace URI they use. */
+import { PODCAST_NAMESPACES } from './namespace.ts';
 
 export const NS = {
-  podcast: ['https://podcastindex.org/namespace/1.0', 'https://github.com/podcastindex-org/podcast-namespace/blob/main/docs/1.0.md'],
+  /**
+   * The one list Boost's strict reader uses too (namespace.ts). Here, for everything but payment
+   * details, compared leniently like the others (case aside); payment details are read exactly
+   * (parse.ts, with strict.ts's namedPodcast), as Boost reads them.
+   */
+  podcast: PODCAST_NAMESPACES,
   itunes: ['http://www.itunes.com/dtds/podcast-1.0.dtd', 'https://www.itunes.com/dtds/podcast-1.0.dtd'],
   content: ['http://purl.org/rss/1.0/modules/content/'],
   media: ['http://search.yahoo.com/mrss/'],
@@ -52,7 +58,7 @@ export function declareMissingPrefixes(source: string): string {
     if (missing.size >= MAX_MISSING_PREFIXES) break; // no real feed; the lenient parser can have it
   }
   if (!missing.size) return source;
-  const decls = [...missing].map((p) => ` xmlns:${p}="${(NS as Record<string, string[]>)[p]?.[0] ?? `urn:undeclared:${p}`}"`).join('');
+  const decls = [...missing].map((p) => ` xmlns:${p}="${(NS as Record<string, readonly string[]>)[p]?.[0] ?? `urn:undeclared:${p}`}"`).join('');
   return source.replace(/<(rss|opml|feed|rdf:RDF)\b/, (m) => m + decls);
 }
 

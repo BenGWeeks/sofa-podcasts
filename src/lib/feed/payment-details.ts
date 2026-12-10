@@ -7,7 +7,9 @@
  *   recovery, no repairs, not even leading whitespace trimmed);
  * - names are exact: an `rss` root and its one `channel`, and an item's `guid` and `enclosure`, in
  *   no namespace; a `value` and its `valueRecipient`s in the podcast namespace, exactly
- *   `https://podcastindex.org/namespace/1.0` (case counts, prefixes don't). Only direct children
+ *   one of its URIs (`https://podcastindex.org/namespace/1.0`, or the GitHub address the spec
+ *   gave first: src/lib/feed/namespace.ts, the same list the library reads with; case counts,
+ *   prefixes don't). Only direct children
  *   count: of the channel for the show, of the item for the episode. Anything else is ignored;
  * - the episode is found by its guid first: exactly one item in the whole feed (before any
  *   display limit) may have that `guid` (compared trimmed, otherwise exact, as the library saves
@@ -28,7 +30,7 @@
  * is paid), else the show's, else none.
  */
 import { MAX_FEED_CHARS, MAX_GUID } from './parse.ts';
-import { channelGuidOf, named, PODCAST_NS, rssChannel } from './strict.ts';
+import { channelGuidOf, named, namedPodcast, PODCAST_NS, rssChannel } from './strict.ts';
 import type { TipFeed } from './tip-feeds.ts';
 import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../value.ts';
 
@@ -80,7 +82,7 @@ export interface SavedIdentity { guid: string; audioUrl: string }
 /** One podcast:value block, read exactly: its own recipients only. */
 function readBlock(el: Element): ValueBlock | null {
   const a = (e: Element, n: string) => (e.getAttribute(n) ?? '').trim();
-  const recipients = named(el, PODCAST_NS, 'valueRecipient').map((r) => ({
+  const recipients = namedPodcast(el, 'valueRecipient').map((r) => ({
     name: a(r, 'name'),
     type: a(r, 'type').toLowerCase(),
     address: a(r, 'address'),
@@ -122,8 +124,8 @@ export function episodeDetails(channel: Element, saved: SavedIdentity): PaymentL
   const item = byGuid[0]!, g = guidOf(item), e = named(item, null, 'enclosure');
   if (g.length !== 1 || e.length !== 1 || e[0]!.getAttribute('url') !== audioUrl) return { found: false, reason: 'ambiguous' };
   // Both counted before either is chosen.
-  const own = named(item, PODCAST_NS, 'value');
-  const show = named(channel, PODCAST_NS, 'value');
+  const own = namedPodcast(item, 'value');
+  const show = namedPodcast(channel, 'value');
   if (own.length > 1 || show.length > 1) return { found: false, reason: 'several-blocks' };
   if (own.length === 1) return { found: true, value: readBlock(own[0]!) ?? unusableValue((own[0]!.getAttribute('method') ?? '').trim().toLowerCase().slice(0, 40) || 'unknown') };
   return { found: true, value: show.length ? readBlock(show[0]!) ?? undefined : undefined };
