@@ -113,10 +113,12 @@ there is no budget for this: every payment is approved on the phone.
   your phone? Thanks!".
 - The code is shown for ten minutes at most, never past the invoice's expiry. It is timed on the
   PC's monotonic clock from when the code was asked for (so time on the way only shortens it,
-  and a clock change doesn't stretch it), and never past the invoice's own expiry time; a code
-  with a second or less left is not shown. It is hidden at once on Back and
-  on Home. When the time is up it says "Code hidden" (the invoice may still be payable for a
-  while) or, once the invoice has expired, that it expired.
+  and a clock change doesn't stretch it). The invoice's signed expiry (its timestamp plus
+  expiry) is checked as well, every second and at once when the screen comes back (after a
+  sleep, say), so the code is never on screen past it; a code with a second or less left is not
+  shown. It is hidden at once on Back and on Home. Only that signed expiry decides the words:
+  before it, "Code hidden. If you haven't paid it, make a new code." (the phone may still be
+  able to pay it); after it, that the invoice expired.
 
 **A wallet (optional)**, for what a QR code can't do: keysend splits and one-press boosts.
 

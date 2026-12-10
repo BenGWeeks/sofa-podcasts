@@ -34,9 +34,14 @@
   // A wallet payment that may or may not have gone is shown first, until the owner says.
   let step = $state<'unresolved' | 'choose' | 'qr' | 'paid' | 'review' | 'sending' | 'done'>(WALLET && app.wallet.unresolved?.length ? 'unresolved' : 'choose');
   let invoice = $state<QrInvoice | null>(null);
-  /** performance.now() times: when the code goes, and when its invoice expires. */
+  /**
+   * When the code goes (performance.now(), timed from when it was asked for: conservative). The
+   * invoice's own signed expiry (timestamp + x, wall clock) is checked too on every tick and on
+   * resume, so a code is never on screen past it, even after a sleep that froze the other clock.
+   * Only that signed time decides whether to say "expired".
+   */
   let showUntil = 0;
-  let invoiceUntil = 0;
+  let signedExpiry = 0;
   let now = $state(performance.now());
   let busy = $state(false);
   let prepared = $state<PreparedPayment | null>(null);
@@ -76,10 +81,14 @@
       const got = await payApi.qrInvoice({ sats: amount, message, value });
       const at = performance.now();
       if (gone || asked.amount !== amount || asked.message !== message || got.sats !== amount) return;
-      // The invoice's own expiry (the server's clock is this PC's), whichever comes first.
-      invoiceUntil = Math.min(askedAt + got.expiresInMs, at + (got.expiresAt - Date.now()));
-      showUntil = Math.min(askedAt + got.showForMs, invoiceUntil);
-      if (showUntil - at <= 1000) { error = 'That invoice had already expired. Try again.'; return; }
+      // The server's clock is this PC's: its signed expiry, and a deadline that only shortens with
+      // time on the way.
+      signedExpiry = got.expiresAt;
+      showUntil = Math.min(askedAt + got.showForMs, askedAt + got.expiresInMs, at + (signedExpiry - Date.now()));
+      if (showUntil - at <= 1000) {
+        error = Date.now() >= signedExpiry ? 'That invoice had already expired. Try again.' : 'That invoice was nearly out of time, so it isn’t shown. Try again.';
+        return;
+      }
       now = at;
       invoice = got;
       step = 'qr';
@@ -161,21 +170,40 @@
     const hidden = () => { if (document.visibilityState === 'hidden' && !gone) close(); };
     document.addEventListener('visibilitychange', hidden);
     let asking = false;
-    const timer = setInterval(async () => {
+    /** Is the code's time up (either clock)? Then hide it, and say "expired" only if it has. */
+    const HIDDEN = 'Code hidden. If you haven’t paid it, make a new code.';
+    const EXPIRED = 'That invoice expired: nothing can be paid with it now. Make a new code if you like.';
+    const timeUp = () => {
       now = performance.now();
-      if (!invoice) return;
-      if (now >= showUntil) {
-        hideCode();
-        error = now >= invoiceUntil ? 'That invoice expired: nothing can be paid with it now. Make a new code if you like.' : 'Code hidden. If you haven’t paid it, make a new code.';
-        return;
-      }
+      const wall = Date.now();
+      // A hidden code's invoice that has since run out is now called expired.
+      if (!invoice) { if (error === HIDDEN && wall >= signedExpiry) error = EXPIRED; return true; }
+      if (now < showUntil && wall < signedExpiry - 1000) return false;
+      hideCode();
+      error = wall >= signedExpiry ? EXPIRED : HIDDEN;
+      return true;
+    };
+    // Back from a sleep or a hidden window: checked at once, not at the next tick.
+    const resumed = () => { if (document.visibilityState !== 'hidden') timeUp(); };
+    document.addEventListener('visibilitychange', resumed);
+    window.addEventListener('focus', resumed);
+    window.addEventListener('pageshow', resumed);
+    const timer = setInterval(async () => {
+      if (timeUp() || !invoice) return;
       // The recipient can say when it is paid (LUD-21): ask every few seconds.
       if (!invoice.verifiable || asking || Math.floor(now / 1000) % 3) return;
       asking = true;
       const id = invoice.id;
       try { if ((await payApi.qrPaid(id)).paid && invoice?.id === id) hideCode('paid'); } catch { /* ask again */ } finally { asking = false; }
     }, 1000);
-    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', hidden); leave(); };
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', hidden);
+      document.removeEventListener('visibilitychange', resumed);
+      window.removeEventListener('focus', resumed);
+      window.removeEventListener('pageshow', resumed);
+      leave();
+    };
   });
 </script>
 

@@ -88,9 +88,11 @@ describe('boost by QR code', () => {
     replies['POST /api/qr/invoice'] = invoice(1200);
     open('boost');
     byKey('boost-qr')!.click();
-    await settle(2300);
-    expect(qr()).toBeNull();
-    expect(text()).toContain('That invoice expired');
+    await settle(1100);
+    expect(qr()).toBeNull(); // hidden a second before its signed expiry, never on screen past it
+    expect(text()).toContain('Code hidden');
+    await settle(1200);
+    expect(text()).toContain('That invoice expired'); // and called expired once it has
   });
 
   it('never shows a code that has already expired', async () => {
@@ -109,7 +111,54 @@ describe('boost by QR code', () => {
     byKey('boost-qr')!.click();
     await settle(1100);
     expect(qr()).toBeNull();
-    expect(text()).toContain('already expired');
+    // Its signed expiry hasn't passed: it isn't called expired.
+    expect(text()).toContain('nearly out of time');
+    expect(text()).not.toMatch(/expired/);
+  });
+
+  describe('with controlled clocks', () => {
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] }); });
+    afterEach(() => { vi.useRealTimers(); });
+    const tick = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); flushSync(); };
+
+    it('an 8 s request with 60 s left: hidden early (conservative), but not called expired while it may be paid', async () => {
+      // The server answers 8 s after the ask; the invoice it signed has 60 s left from then.
+      replies['POST /api/qr/invoice'] = () => new Promise((ok) => setTimeout(() => ok(invoice(60_000)()), 8000));
+      open('boost');
+      byKey('boost-qr')!.click();
+      await tick(8000);
+      expect(qr()).not.toBeNull();
+      await tick(52_500); // 60.5 s after the ask: past the conservative deadline, 7.5 s of the invoice left
+      expect(qr()).toBeNull();
+      expect(text()).toContain('Code hidden. If you haven’t paid it, make a new code.');
+      expect(text()).not.toMatch(/expired|nothing can be paid/);
+    });
+
+    it('a sleep past the signed expiry (the monotonic clock frozen): hidden at the next tick, and called expired', async () => {
+      replies['POST /api/qr/invoice'] = invoice(60_000);
+      open('boost');
+      byKey('boost-qr')!.click();
+      await tick(10);
+      expect(qr()).not.toBeNull();
+      // Suspended for two minutes: the wall clock moves, performance.now() doesn't, no visibility event.
+      vi.setSystemTime(Date.now() + 120_000);
+      vi.spyOn(performance, 'now').mockReturnValue(performance.now());
+      await tick(1000);
+      expect(qr()).toBeNull();
+      expect(text()).toContain('That invoice expired');
+    });
+
+    it('on resume it is checked at once, before the next tick', async () => {
+      replies['POST /api/qr/invoice'] = invoice(60_000);
+      open('boost');
+      byKey('boost-qr')!.click();
+      await tick(10);
+      vi.setSystemTime(Date.now() + 120_000);
+      window.dispatchEvent(new Event('focus'));
+      flushSync();
+      expect(qr()).toBeNull();
+      expect(text()).toContain('That invoice expired');
+    });
   });
 
   it('the server’s own expiry counts too, if it is sooner', async () => {
@@ -118,7 +167,7 @@ describe('boost by QR code', () => {
     byKey('boost-qr')!.click();
     await settle();
     expect(qr()).toBeNull();
-    expect(text()).toContain('already expired');
+    expect(text()).toContain('nearly out of time');
   });
 
   it('the amount and message can’t change while the code is being made', async () => {
