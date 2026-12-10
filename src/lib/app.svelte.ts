@@ -14,6 +14,7 @@ import { storageStateStore } from './payments/state.ts';
 import type { BoostRequest, PaymentMeta, PaymentResult, PreparedPayment, WalletStatus } from './payments/types.ts';
 import { WalletSource } from './payments/wallet-source.ts';
 import { Player } from './player/player.svelte.ts';
+import { publicGuid, publicLink } from './public-links.ts';
 import type { Episode, Show } from './types.ts';
 import { effectiveValue } from './value.ts';
 
@@ -142,7 +143,7 @@ class App {
     void this.status.playing({
       title: episode.title,
       by: show?.title ?? '',
-      link: episode.link || show?.link || episode.enclosure.url,
+      link: publicLink(episode, show),
       remainingSeconds: (Math.max(0, (p.duration || episode.duration) - p.position)) / (p.rate || 1),
     });
     // Streaming sats.
@@ -183,7 +184,9 @@ class App {
   }
 
   sharedItem(episode: Episode, show: Show | undefined, withTime: boolean): SharedItem {
-    const item: SharedItem = { title: episode.title, by: show?.title ?? '', link: episode.link || show?.link || undefined, itemGuid: episode.guid };
+    const item: SharedItem = { title: episode.title, by: show?.title ?? '', link: publicLink(episode, show) };
+    const itemGuid = publicGuid(episode);
+    if (itemGuid) item.itemGuid = itemGuid;
     if (show?.podcastGuid) item.showGuid = show.podcastGuid;
     if (withTime && this.player.episode?.id === episode.id) item.position = this.player.position;
     return item;

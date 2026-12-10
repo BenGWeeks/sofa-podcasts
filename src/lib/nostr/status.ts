@@ -29,6 +29,10 @@ export interface NowListening {
 
 /** Statuses never claim more than this ahead: a crashed player's status is gone in 30 minutes. */
 export const MAX_STATUS_TTL = 30 * 60;
+/** Nor less than this: near the end of an episode, one post lasts until it is over. */
+export const MIN_STATUS_TTL = 3 * 60;
+/** A live status is renewed when this little of it is left (so never sooner than two minutes after the last post). */
+export const RENEW_WITHIN = 60;
 
 export function listeningContent(item: NowListening): string {
   const title = item.title.trim(), by = item.by.trim();
@@ -37,7 +41,7 @@ export function listeningContent(item: NowListening): string {
 
 export function expiryFor(item: NowListening, nowSeconds: number): number {
   const left = item.remainingSeconds > 0 ? Math.ceil(item.remainingSeconds) : MAX_STATUS_TTL;
-  return nowSeconds + Math.max(60, Math.min(left, MAX_STATUS_TTL));
+  return nowSeconds + Math.max(MIN_STATUS_TTL, Math.min(left, MAX_STATUS_TTL));
 }
 
 export function listeningStatus(item: NowListening, nowSeconds: number, slot: StatusSlot = 'music'): EventTemplate {
@@ -95,13 +99,13 @@ export class StatusController {
     this.#pauseTimer = null;
   }
 
-  /** Playing `item`. Posts if it is new, or the live status will expire within 5 minutes. */
+  /** Playing `item`. Posts if it is new, or the live status is about to expire. */
   playing(item: NowListening): Promise<void> {
     this.#cancelPause();
     if (!this.#deps.enabled()) return Promise.resolve();
     const key = `${item.title}\u0001${item.by}\u0001${item.link ?? ''}`;
     const now = this.#now();
-    if (this.#live && this.#live.key === key && this.#live.expires - now > 5 * 60) return Promise.resolve();
+    if (this.#live && this.#live.key === key && this.#live.expires - now > RENEW_WITHIN) return Promise.resolve();
     const event = listeningStatus(item, now, this.#deps.slot);
     this.#live = { key, expires: expiryFor(item, now) };
     return this.#send(event);

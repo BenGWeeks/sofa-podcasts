@@ -34,6 +34,9 @@ describe('NIP-38 now listening', () => {
     await c.playing({ ...item, remainingSeconds: 3590 });
     expect(sent).toHaveLength(1);
     now += 26 * 60_000;
+    await c.playing({ ...item, remainingSeconds: 2040 });
+    expect(sent).toHaveLength(1);
+    now += 3.5 * 60_000;
     await c.playing({ ...item, remainingSeconds: 2000 });
     expect(sent).toHaveLength(2);
     await c.playing({ ...item, title: 'Another' });
@@ -42,6 +45,15 @@ describe('NIP-38 now listening', () => {
     expect(sent.at(-1)!.content).toBe('');
     await c.stopped();
     expect(sent).toHaveLength(4);
+  });
+
+  it('does not post over and over as an episode ends', async () => {
+    let now = 1_000_000_000;
+    const at: number[] = [];
+    const c = new StatusController({ publish: async () => { at.push(now); }, enabled: () => true, now: () => now });
+    for (let left = 900; left >= 0; left -= 5, now += 5000) await c.playing({ ...item, remainingSeconds: left });
+    expect(at.length).toBeLessThanOrEqual(2);
+    for (let i = 1; i < at.length; i++) expect(at[i]! - at[i - 1]!).toBeGreaterThanOrEqual(120_000);
   });
 
   it('clears after a long pause, but not if playback resumes', async () => {
