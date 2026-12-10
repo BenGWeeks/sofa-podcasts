@@ -310,6 +310,12 @@ export class Player {
     const el = this.#el;
     const duration = el && Number.isFinite(el.duration) ? el.duration : this.duration;
     this.#library.updateProgress(this.episode, el && !el.error ? el.currentTime : this.position, duration);
+    if (force) void this.#library.flush();
+  }
+
+  /** The page is being hidden or closed: save the place reached now, not in a few seconds. */
+  saveNow(): void {
+    if (this.playing) this.#save(true); else void this.#library.flush();
   }
 
   #metadata(): void {

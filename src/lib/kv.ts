@@ -40,6 +40,9 @@ export function idbKV(name = 'sofa-podcasts', store = 'kv'): KV {
       tx.oncomplete = () => resolve(req.result as T);
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
+      // Every write is asked for by now. Without this, one made while the page is closing is undone:
+      // the browser would wait for a page that is gone to say that it has finished.
+      if (mode === 'readwrite') tx.commit();
     });
   };
   return {
