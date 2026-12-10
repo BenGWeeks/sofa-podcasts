@@ -32,8 +32,8 @@ const CHART_SIZE = 40;
 export const LIGHTNING_POOL = 200;
 /** A Lightning show must have published within this long. */
 export const LIGHTNING_RECENT_S = 60 * 24 * 60 * 60;
-/** A date further ahead than this is wrong, not recent. */
-const FUTURE_SLACK_S = 24 * 60 * 60;
+/** A date further ahead than this (clocks a little apart) is wrong, not recent. */
+const FUTURE_SLACK_S = 10 * 60;
 const LIGHTNING_KEY = 'podcastindex:lightning';
 
 /** Asked for the Lightning shows without a Podcast Index key. */
@@ -107,7 +107,7 @@ export function lightningShows(json: unknown, nowSeconds: number, size = CHART_S
   if (!Array.isArray(feeds)) return [];
   const live = feeds.filter((f) => {
     const r = (f ?? {}) as Record<string, unknown>;
-    // A date more than a day ahead is a mistake in the feed: it doesn't count (an episode's falls back to the update time).
+    // A date more than ten minutes ahead is a mistake in the feed: it doesn't count (an episode's falls back to the update time).
     const time = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= nowSeconds + FUTURE_SLACK_S ? v : 0);
     const updated = time(r.newestItemPubdate) || time(r.newestItemPublishTime) || time(r.lastUpdateTime);
     const lang = str(r.language).toLowerCase();
@@ -310,15 +310,28 @@ export class Discovery {
     return results.map((r) => (r.feedUrl ? r : { ...r, feedUrl: known.get(r.itunesId ?? '') ?? '' }));
   }
 
-  #lookup(ids: string[]): Promise<Map<string, string>> {
-    const job = (async () => {
-      const found = fromItunes(await this.#apple(`https://itunes.apple.com/lookup?id=${ids.join(',')}&entity=podcast`, CHART_TIMEOUT_MS));
-      return new Map(found.flatMap((r) => (r.itunesId ? [[r.itunesId, r.feedUrl] as const] : [])));
-    })();
-    for (const id of ids) this.#looking.set(id, job);
-    const done = () => { for (const id of ids) if (this.#looking.get(id) === job) this.#looking.delete(id); };
-    job.then(done, done);
-    return job;
+  /**
+   * Apple's feed addresses for these shows. One lookup per show at a time: a show already being
+   * looked up (for another chart, or a card being opened) shares that lookup; only the rest are
+   * asked for. An address found is never replaced by a lookup that found none.
+   */
+  async #lookup(ids: string[]): Promise<Map<string, string>> {
+    const fresh = [...new Set(ids)].filter((id) => !this.#looking.has(id));
+    const shared = [...new Set(ids.flatMap((id) => (this.#looking.has(id) ? [this.#looking.get(id)!] : [])))];
+    let job: Promise<Map<string, string>> | undefined;
+    if (fresh.length) {
+      job = (async () => {
+        const found = fromItunes(await this.#apple(`https://itunes.apple.com/lookup?id=${fresh.join(',')}&entity=podcast`, CHART_TIMEOUT_MS));
+        return new Map(found.flatMap((r) => (r.itunesId && r.feedUrl ? [[r.itunesId, r.feedUrl] as const] : [])));
+      })();
+      for (const id of fresh) this.#looking.set(id, job);
+      const done = () => { for (const id of fresh) if (this.#looking.get(id) === job) this.#looking.delete(id); };
+      job.then(done, done);
+    }
+    const maps = await Promise.all([...(job ? [job] : []), ...shared.map((p) => p.catch(() => new Map<string, string>()))]);
+    const merged = new Map<string, string>();
+    for (const map of maps) for (const [id, url] of map) if (url && !merged.has(id)) merged.set(id, url);
+    return merged;
   }
 
   /** Look up the chart's missing feed addresses and save it with them; the list it ends with. */
@@ -328,7 +341,8 @@ export class Discovery {
       const feeds = await this.#lookup(missing);
       if (!feeds.size && missing.length > 5) return results; // an empty answer, not a page of feedless shows
       // Shows Apple lists without a public feed (subscriber-only ones) can't be played here: leave them out.
-      const filled = results.map((r) => (r.feedUrl ? r : { ...r, feedUrl: feeds.get(r.itunesId!) ?? '' })).filter((r) => r.feedUrl);
+      // An address another chart found meanwhile counts too.
+      const filled = this.#withKnownFeeds(results.map((r) => (r.feedUrl ? r : { ...r, feedUrl: feeds.get(r.itunesId!) ?? '' }))).filter((r) => r.feedUrl);
       // Never a chart without playable cards in place of one that has them.
       if (!filled.length) return this.#charts.get(this.#key(id))?.results ?? results;
       this.#save(id, filled);
@@ -342,12 +356,9 @@ export class Discovery {
     const [known] = this.#withKnownFeeds([{ feedUrl: '', itunesId: id, title: '', author: '', image: '', source: 'itunes' }]);
     if (known?.feedUrl) return known.feedUrl;
     // The chart's lookup for it is under way: its answer, not a second lookup.
-    const pending = this.#looking.get(id);
-    if (pending) {
-      const found = await pending.catch(() => undefined);
-      if (found) return found.get(id) ?? '';
-    }
-    return (await this.#lookup([id])).get(id) ?? '';
+    const found = (await this.#lookup([id])).get(id);
+    // None found: one another chart's lookup saved meanwhile, if any.
+    return found || this.#withKnownFeeds([{ feedUrl: '', itunesId: id, title: '', author: '', image: '', source: 'itunes' }])[0]?.feedUrl || '';
   }
 
   // --- the Lightning shows ---

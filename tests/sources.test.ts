@@ -33,49 +33,56 @@ function storage(): Storage {
 }
 
 describe('the switches', () => {
-  it('Apple charts are on by default; Lightning shows only with a key, then on by default; Search follows', () => {
+  const both = { apple: true, lightning: true };
+  it('nothing is on until the server has said; then Apple, and Lightning only with a key; Search follows', () => {
     let key = false;
     const s = new Sources(storage(), () => key);
+    expect([s.known, s.apple, s.lightning, s.search]).toEqual([false, false, false, null]);
+    s.fromServer(both);
     expect([s.apple, s.lightningAvailable, s.lightning, s.search]).toEqual([true, false, false, 'itunes']);
     key = true;
     expect([s.apple, s.lightningAvailable, s.lightning, s.search]).toEqual([true, true, true, 'podcastindex']);
-  });
-
-  it('Search follows them: Podcast Index while Lightning is on (with a key), else Apple while it is on, else nothing', () => {
-    let key = true;
-    const s = new Sources(storage(), () => key);
-    s.set({ apple: false });
-    expect(s.search).toBe('podcastindex');
-    s.set({ lightning: false });
-    expect(s.search).toBeNull();
-    s.set({ apple: true });
+    s.fromServer({ apple: true, lightning: false });
     expect(s.search).toBe('itunes');
-    s.set({ apple: false, lightning: true });
-    key = false;
-    expect(s.search).toBeNull(); // no key: Lightning can't be on, and Apple is off
+    s.fromServer({ apple: false, lightning: false });
+    expect(s.search).toBeNull();
   });
 
-  it('are saved on the TV, and read back after a restart; a key that goes away turns Lightning off without forgetting the choice', () => {
-    const kept = storage();
-    let key = true;
-    new Sources(kept, () => key).set({ apple: false, lightning: false });
-    const again = new Sources(kept, () => key);
-    expect([again.apple, again.lightning, again.search]).toEqual([false, false, null]);
-    again.set({ lightning: true });
-    key = false;
-    const noKey = new Sources(kept, () => key);
-    expect([noKey.lightning, noKey.search]).toEqual([false, null]);
-    key = true;
-    expect(noKey.lightning).toBe(true);
+  it('a change sends only that switch, and shows what the server merged (another tab’s choice of the other included)', async () => {
+    const save = vi.fn(async (change: Partial<{ apple: boolean; lightning: boolean }>) => ({ apple: false, lightning: true, ...change })); // another tab switched Apple off
+    const s = new Sources(storage(), () => true, save);
+    s.fromServer(both);
+    await s.set('lightning', false);
+    expect(save).toHaveBeenCalledWith({ lightning: false });
+    expect([s.apple, s.lightning]).toEqual([false, false]);
   });
 
-  it('a damaged saved value is no choice', () => {
-    for (const junk of ['{', 'null', '"x"', '{"apple":"no","lightning":1}']) {
-      const st = storage();
-      st.setItem(SOURCES_KEY, junk);
-      const s = new Sources(st, () => true);
-      expect([s.apple, s.lightning]).toEqual([true, true]);
-    }
+  it('two quick changes of one switch, answered in reverse: the latest is shown, the older answer ignored', async () => {
+    const answers: ((v: { apple: boolean; lightning: boolean }) => void)[] = [];
+    const s = new Sources(storage(), () => true, () => new Promise((ok) => { answers.push(ok); }));
+    s.fromServer(both);
+    const first = s.set('apple', false), second = s.set('apple', true);
+    answers[1]!({ apple: true, lightning: true });
+    await second;
+    answers[0]!({ apple: false, lightning: true }); // the older answer, late
+    await first;
+    expect(s.apple).toBe(true);
+  });
+
+  it('a change that can’t be saved goes back to what the server has, and says so', async () => {
+    const s = new Sources(storage(), () => true, async () => { throw new Error('500'); });
+    s.fromServer(both);
+    await s.set('apple', false);
+    expect([s.apple, s.failed]).toEqual([true, true]);
+  });
+
+  it('a test version’s copy in the browser is removed, never read', () => {
+    const st = storage();
+    st.setItem(SOURCES_KEY, '{"apple":false,"lightning":false}');
+    const s = new Sources(st, () => true);
+    expect(st.getItem(SOURCES_KEY)).toBeNull();
+    s.fromServer(both);
+    expect(s.apple).toBe(true);
   });
 });
 
@@ -113,8 +120,8 @@ describe('the screens', () => {
   const hold = () => new Promise<PodcastSummary[]>((_ok, fail) => { held.push(fail); });
   beforeEach(async () => {
     localStorage.clear();
-    vi.spyOn(api, 'saveSources').mockImplementation(async (s) => s);
-    await app.sources.set({ apple: true, lightning: true });
+    vi.spyOn(api, 'saveSource').mockImplementation(async (c) => ({ apple: true, lightning: true, ...c }));
+    app.sources.fromServer({ apple: true, lightning: true });
     localStorage.clear();
     document.body.innerHTML = '';
     for (const row of charts.rows) { row.results = []; row.phase = 'idle'; }
@@ -183,7 +190,7 @@ describe('the screens', () => {
 
   it('both off: Home shows only your own rows', async () => {
     app.config = config(true);
-    app.sources.set({ apple: false, lightning: false });
+    app.sources.fromServer({ apple: false, lightning: false });
     subscribe();
     await home();
     expect(headings()).toEqual(['New episodes', 'Your shows']);
@@ -193,7 +200,7 @@ describe('the screens', () => {
 
   it('both off with nothing of your own: says so, and offers what works: pasting a feed address, or Settings', async () => {
     app.config = config(true);
-    await app.sources.set({ apple: false, lightning: false });
+    app.sources.fromServer({ apple: false, lightning: false });
     await home();
     expect(text()).toContain('Apple Podcasts and Lightning shows are off');
     expect(byKey('home-search')!.textContent).toBe('Paste a feed address');
@@ -202,28 +209,21 @@ describe('the screens', () => {
     expect(document.querySelector('section')!.getAttribute('aria-busy')).toBe('false');
   });
 
-  it('Settings hands the switches to the server, and shows what it keeps; if it can’t be reached, nothing changes and it says so', async () => {
+  it('Settings sends the one switch pressed, and shows what the server keeps; a failed save says “Couldn’t save that setting”', async () => {
     app.config = config(true);
-    const save = vi.spyOn(api, 'saveSources').mockImplementation(async (s) => ({ ...s, lightning: true })); // the server's answer wins
+    const save = vi.spyOn(api, 'saveSource').mockImplementation(async (c) => ({ apple: true, lightning: false, ...c })); // another tab switched Lightning off
     component = mount(Settings, { target: document.body });
     await settle();
     byKey('src-apple')!.click();
     await settle();
-    expect(save).toHaveBeenCalledWith({ apple: false, lightning: true });
-    expect([app.sources.apple, app.sources.lightning]).toEqual([false, true]);
-    save.mockRejectedValue(new Error('gone'));
-    byKey('src-lightning')!.click();
-    await settle();
-    expect(app.sources.lightning).toBe(true);
-    expect(byKey('src-lightning')!.textContent).toBe('On');
-    expect(byKey('src-failed')).not.toBeNull();
-  });
-
-  it('the server’s switches, from its config, win over this page’s copy (another tab changed them)', async () => {
-    await app.sources.set({ apple: true, lightning: true });
-    app.sources.fromServer({ apple: false, lightning: false });
+    expect(save).toHaveBeenCalledWith({ apple: false });
     expect([app.sources.apple, app.sources.lightning]).toEqual([false, false]);
-    expect(JSON.parse(localStorage.getItem(SOURCES_KEY)!)).toEqual({ apple: false, lightning: false });
+    save.mockRejectedValue(new Error('500'));
+    byKey('src-apple')!.click();
+    await settle();
+    expect(app.sources.apple).toBe(false);
+    expect(byKey('src-apple')!.textContent).toBe('Off');
+    expect(byKey('src-failed')!.textContent).toBe('Couldn’t save that setting. Nothing changed.');
   });
 
   it('Settings: both switches with a key, saved when pressed', async () => {
@@ -236,7 +236,6 @@ describe('the screens', () => {
     flushSync();
     expect(byKey('src-lightning')!.textContent).toBe('Off');
     expect(byKey('src-lightning')!.getAttribute('aria-pressed')).toBe('false');
-    expect(JSON.parse(localStorage.getItem(SOURCES_KEY)!)).toMatchObject({ lightning: false });
     byKey('src-apple')!.click();
     flushSync();
     expect(text()).toContain('Both off: Home shows only your own shows');
@@ -255,7 +254,7 @@ describe('the screens', () => {
     const search = vi.spyOn(api, 'search').mockResolvedValue(LIGHTNING);
     for (const [key, lightning, source] of [[true, true, 'podcastindex'], [true, false, 'itunes'], [false, true, 'itunes']] as const) {
       app.config = config(key);
-      app.sources.set({ apple: true, lightning });
+      app.sources.fromServer({ apple: true, lightning });
       search.mockClear();
       component = mount(Search, { target: document.body, props: { query: 'bitcoin' } });
       await settle();
@@ -266,7 +265,7 @@ describe('the screens', () => {
       (app.router.current as { kept?: unknown }).kept = undefined;
     }
     app.config = config(true);
-    app.sources.set({ lightning: true });
+    app.sources.fromServer({ apple: true, lightning: true });
     component = mount(Search, { target: document.body, props: { query: 'bitcoin' } });
     await settle();
     expect(document.querySelectorAll('[data-value]')).toHaveLength(2);
@@ -276,7 +275,7 @@ describe('the screens', () => {
   it('Search with both sources off: says so and asks no one; a pasted feed address still opens', async () => {
     const search = vi.spyOn(api, 'search').mockResolvedValue(LIGHTNING);
     app.config = config(true);
-    app.sources.set({ apple: false, lightning: false });
+    app.sources.fromServer({ apple: false, lightning: false });
     (app.router.current as { kept?: unknown }).kept = undefined; // not the last test's results
     component = mount(Search, { target: document.body });
     await settle();

@@ -1,7 +1,8 @@
 /**
  * Where discovery comes from, switched in Settings → Discovery. The local server keeps them
- * (PUT /api/sources) and refuses, and never itself sends, a request to a source switched off,
- * whichever tab asks; this page keeps a copy only to draw Home before the server answers.
+ * (PATCH /api/sources, one switch at a time, merged into what it keeps) and refuses, and never
+ * itself sends, a request to a source switched off, whichever tab asks. This page holds only
+ * what the server last said, and asks for nothing from a source until it has said.
  * - Apple Podcasts (charts and search): Home's Trending and category rows, and Search while
  *   Lightning shows are off. On unless switched off.
  * - Lightning shows (Podcast Index): Home's row of value-enabled shows, and Search. Only with a
@@ -10,65 +11,80 @@
  */
 import type { DiscoverySource, SourceSwitches } from '../../shared/api.ts';
 
+/** Where test versions of this page kept the switches: removed (the server keeps them now). */
 export const SOURCES_KEY = 'sofa-podcasts:sources';
 
-interface Saved { apple?: boolean; lightning?: boolean }
-
-function read(storage: Storage | null): Saved {
-  try {
-    const v = JSON.parse(storage?.getItem(SOURCES_KEY) ?? '{}') as unknown;
-    if (!v || typeof v !== 'object') return {};
-    const { apple, lightning } = v as Record<string, unknown>;
-    return { ...(typeof apple === 'boolean' ? { apple } : {}), ...(typeof lightning === 'boolean' ? { lightning } : {}) };
-  } catch { return {}; }
-}
+type Switch = keyof SourceSwitches;
 
 export class Sources {
-  #saved = $state<Saved>({});
-  #storage: Storage | null;
+  /** As shown: the server's, with this page's own changes still on their way. */
+  #shown = $state<SourceSwitches>({ apple: true, lightning: true });
+  /** As the server last said. */
+  #server: SourceSwitches = { apple: true, lightning: true };
+  /** Each switch's latest change from this page, and how many are still on their way. */
+  #latest: Record<Switch, number> = { apple: 0, lightning: 0 };
+  #pending: Record<Switch, number> = { apple: 0, lightning: 0 };
   #hasKey: () => boolean;
-  #save: (switches: SourceSwitches) => Promise<SourceSwitches>;
-  /** The last change didn't reach the server: what it keeps still holds. */
+  #save: (change: Partial<SourceSwitches>) => Promise<SourceSwitches>;
+  /** The server has said what they are: until then no source is asked for anything. */
+  known = $state(false);
+  #answered: () => void = () => undefined;
+  /** Done when the server has said (or isn't answering: then nothing is known). */
+  ready = new Promise<void>((done) => { this.#answered = done; });
+  /** The last change couldn't be saved: the switch is as it was. */
   failed = $state(false);
 
   /**
    * `hasKey`: the server has a Podcast Index key (it says only that, never the key).
-   * `save`: hands the switches to the server, which answers with what it now keeps.
+   * `save`: hands one changed switch to the server, which answers with all of them as it keeps them.
    */
-  constructor(storage: Storage | null, hasKey: () => boolean, save: (switches: SourceSwitches) => Promise<SourceSwitches> = async (s) => s) {
-    this.#storage = storage;
+  constructor(storage: Storage | null, hasKey: () => boolean, save: (change: Partial<SourceSwitches>) => Promise<SourceSwitches> = async (c) => ({ ...this.#server, ...c })) {
+    try { storage?.removeItem(SOURCES_KEY); } catch { /* nothing kept there to remove */ }
     this.#hasKey = hasKey;
     this.#save = save;
-    this.#saved = read(storage);
   }
 
-  /** What the server keeps: it wins over this page's copy. */
-  fromServer(switches: Saved | undefined): void {
+  /** What the server keeps (its config, or its answer to a change). A switch with a change of ours still on its way keeps showing that. */
+  fromServer(switches: Partial<SourceSwitches> | undefined): void {
     if (!switches) return;
-    this.#keep({ apple: switches.apple ?? true, lightning: switches.lightning ?? true });
+    this.#server = { apple: switches.apple ?? true, lightning: switches.lightning ?? true };
+    this.#shown = {
+      apple: this.#pending.apple ? this.#shown.apple : this.#server.apple,
+      lightning: this.#pending.lightning ? this.#shown.lightning : this.#server.lightning,
+    };
+    this.known = true;
+    this.#answered();
   }
 
-  #keep(saved: Saved): void {
-    this.#saved = saved;
-    try { this.#storage?.setItem(SOURCES_KEY, JSON.stringify(saved)); } catch { /* the server has them anyway */ }
-  }
+  /** The server didn't answer at start: nothing is asked of any source (it couldn't be anyway). */
+  serverDown(): void { this.#answered(); }
 
-  get apple(): boolean { return this.#saved.apple ?? true; }
+  get apple(): boolean { return this.known && this.#shown.apple; }
   /** A Podcast Index key is set, so the Lightning switch can be used. */
   get lightningAvailable(): boolean { return this.#hasKey(); }
-  get lightning(): boolean { return this.#hasKey() && (this.#saved.lightning ?? true); }
+  get lightning(): boolean { return this.known && this.#hasKey() && this.#shown.lightning; }
   /** Search uses Podcast Index while the Lightning switch is on, else Apple while it is on, else nothing. */
   get search(): DiscoverySource | null { return this.lightning ? 'podcastindex' : this.apple ? 'itunes' : null; }
 
-  /** Switch: shown at once, then as the server keeps it (if it can't be reached, back as it was). */
-  async set(change: Saved): Promise<void> {
-    const before = this.#saved;
-    this.#keep({ ...before, ...change });
+  /**
+   * Switch one: shown at once, sent alone (never the other switch), then shown as the server
+   * keeps it. An answer to an older change of the same switch is ignored; if the latest can't be
+   * saved, the switch goes back to what the server has and it says so.
+   */
+  async set(name: Switch, on: boolean): Promise<void> {
+    const mine = ++this.#latest[name];
+    this.#pending[name]++;
+    this.#shown = { ...this.#shown, [name]: on };
     try {
-      this.fromServer(await this.#save({ apple: this.apple, lightning: this.#saved.lightning ?? true }));
+      const kept = await this.#save({ [name]: on });
+      this.#pending[name]--;
+      if (mine !== this.#latest[name]) return; // a newer change of this switch is on its way
+      this.fromServer(kept);
       this.failed = false;
     } catch {
-      this.#keep(before);
+      this.#pending[name]--;
+      if (mine !== this.#latest[name]) return;
+      this.#shown = { ...this.#shown, [name]: this.#server[name] };
       this.failed = true;
     }
   }

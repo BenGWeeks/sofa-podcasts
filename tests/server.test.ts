@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -32,6 +32,10 @@ describe('who may call the API', () => {
     expect(isOwnRequest(req({ host: '127.0.0.1:5177' }), HOSTS)).toBe(false);
     expect(isOwnRequest(req({ host: 'evil.example:5177', 'x-sofa-podcasts': '1' }), HOSTS)).toBe(false);
     expect(isOwnRequest(req({ host: '127.0.0.1:5177', origin: 'https://evil.example', 'x-sofa-podcasts': '1' }), HOSTS)).toBe(false);
+    // The origin is exactly http:// and this Host: another allowed name for the server isn't enough.
+    expect(isOwnRequest(req({ host: '127.0.0.1:5177', origin: 'http://localhost:5177', 'x-sofa-podcasts': '1' }), HOSTS)).toBe(false);
+    expect(isOwnRequest(req({ host: 'localhost:5177', origin: 'http://localhost:5177', 'x-sofa-podcasts': '1' }), HOSTS)).toBe(true);
+    expect(isOwnRequest(req({ host: '127.0.0.1:5177', origin: 'https://127.0.0.1:5177', 'x-sofa-podcasts': '1' }), HOSTS)).toBe(false);
   });
 
   it('refuses other sites and other methods', async () => {
@@ -189,15 +193,42 @@ describe('the switches: kept by the server, asked at every send', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sofa-src-'));
     const api = fresh(dir);
     expect(JSON.parse((await ask(api, '/api/sources')).body)).toEqual({ apple: true, lightning: true });
-    expect(JSON.parse((await ask(api, '/api/sources', 'PUT', { apple: false, lightning: 'no', other: 1 })).body)).toEqual({ apple: false, lightning: true });
+    expect(JSON.parse((await ask(api, '/api/sources', 'PATCH', { apple: false, lightning: 'no', other: 1 })).body)).toEqual({ apple: false, lightning: true });
     expect(JSON.parse(readFileSync(join(dir, 'sources.json'), 'utf8'))).toEqual({ apple: false, lightning: true });
     const again = fresh(dir);
     expect(JSON.parse((await ask(again, '/api/config')).body).sources).toEqual({ apple: false, lightning: true });
-    expect((await ask(again, '/api/sources', 'PUT', 'x')).status).toBe(400);
+    expect((await ask(again, '/api/sources', 'PATCH', 'x')).status).toBe(400);
     // A change needs the page's origin, like any other that does something.
     const { res, out } = fakeRes();
-    await again(Object.assign(Readable.from([Buffer.from('{"apple":true}')]), { headers: { host: '127.0.0.1:5177', 'x-sofa-podcasts': '1' }, method: 'PUT', url: '/api/sources' }) as unknown as IncomingMessage, res);
+    await again(Object.assign(Readable.from([Buffer.from('{"apple":true}')]), { headers: { host: '127.0.0.1:5177', 'x-sofa-podcasts': '1' }, method: 'PATCH', url: '/api/sources' }) as unknown as IncomingMessage, res);
     expect(out.status).toBe(403);
+  });
+
+  it('a change names one switch and is merged: another tab’s choice of the other is kept', async () => {
+    const api = fresh();
+    await ask(api, '/api/sources', 'PATCH', { apple: false }); // tab A
+    expect(JSON.parse((await ask(api, '/api/sources', 'PATCH', { lightning: false })).body)).toEqual({ apple: false, lightning: false }); // tab B, stale
+    expect(JSON.parse((await ask(api, '/api/sources')).body)).toEqual({ apple: false, lightning: false });
+    // The old way of sending both is refused.
+    expect((await ask(api, '/api/sources', 'PUT', { apple: true, lightning: true })).status).toBe(405);
+  });
+
+  it('a save that fails is a 500 and changes nothing: the switch stays as it was, in force and on disk', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sofa-src-'));
+    const api = fresh(dir);
+    await ask(api, '/api/sources', 'PATCH', { apple: false });
+    // The folder can't be written now (here: the file's place taken by a folder).
+    rmSync(join(dir, 'sources.json'));
+    mkdirSync(join(dir, 'sources.json.tmp'));
+    const out = await ask(api, '/api/sources', 'PATCH', { apple: true });
+    expect(out.status).toBe(500);
+    expect(JSON.parse(out.body)).toMatchObject({ error: 'Couldn’t save that setting', apple: false });
+    const fetch = directory();
+    vi.stubGlobal('fetch', fetch);
+    try {
+      expect((await ask(api, '/api/search?q=x&source=itunes')).status).toBe(403);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('a source switched off is refused (403), whatever a tab asks, and nothing is sent', async () => {
@@ -205,7 +236,7 @@ describe('the switches: kept by the server, asked at every send', () => {
     vi.stubGlobal('fetch', fetch);
     try {
       const api = fresh();
-      await ask(api, '/api/sources', 'PUT', { apple: false, lightning: false });
+      await ask(api, '/api/sources', 'PATCH', { apple: false, lightning: false });
       for (const path of ['/api/search?q=x&source=itunes', '/api/search?q=x&source=podcastindex', '/api/trending', '/api/trending?chart=news', '/api/lightning', '/api/feed-url?id=123']) {
         const out = await ask(api, path);
         expect([path, out.status]).toEqual([path, 403]);
@@ -229,7 +260,7 @@ describe('the switches: kept by the server, asked at every send', () => {
       expect(appleUrls(fetch)).toHaveLength(1);
       const signal = fetch.mock.calls[0]![1]!.signal!;
       expect(signal.aborted).toBe(false);
-      await ask(api, '/api/sources', 'PUT', { apple: false });
+      await ask(api, '/api/sources', 'PATCH', { apple: false });
       expect(signal.aborted).toBe(true); // what was under way is stopped
       // Released anyway: shows without feed addresses, whose lookup would follow.
       release(new Response(JSON.stringify({ feed: { entry: [{ id: { attributes: { 'im:id': '1' } }, 'im:name': { label: 'One' } }] } })));
@@ -244,8 +275,8 @@ describe('the switches: kept by the server, asked at every send', () => {
     vi.stubGlobal('fetch', fetch);
     try {
       const api = fresh();
-      await ask(api, '/api/sources', 'PUT', { apple: false });
-      await ask(api, '/api/sources', 'PUT', { apple: true });
+      await ask(api, '/api/sources', 'PATCH', { apple: false });
+      await ask(api, '/api/sources', 'PATCH', { apple: true });
       expect((await ask(api, '/api/search?q=x&source=itunes')).status).toBe(200);
       expect(appleUrls(fetch)).toHaveLength(1);
     } finally { vi.unstubAllGlobals(); }

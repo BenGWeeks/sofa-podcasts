@@ -41,6 +41,8 @@
       // A pasted feed address opens that feed directly.
       if (/^https?:\/\//i.test(term)) { openShow(term); phase = 'idle'; return; }
       // Podcast Index while the Lightning switch is on (with a key), else Apple while it is on.
+      // Not before the server has said which sources are on.
+      if (!app.sources.known) await app.sources.ready;
       const source = app.sources.search;
       if (!source) { phase = 'off'; return; }
       const found = await api.search(term, source);
@@ -89,7 +91,7 @@
           <Tile key="res-{r.feedUrl}" autofocus={i === 0} title={r.title} subtitle={r.author} image={r.image} value={!!r.value} onclick={() => void openSummary(r)} />
         {/each}
       </Grid>
-    {:else if !app.sources.search}
+    {:else if app.sources.known && !app.sources.search}
       <p class="muted" data-key="search-off">Search is off. Turn on a source in Settings, or paste a feed address.</p>
     {:else}
       <p class="muted">{app.config.dictation ? 'Press the microphone and say a show, a host or a topic, or type it and choose Search.' : 'Type a show, a host or a topic, then choose Search.'} You can also type or paste a feed address.</p>

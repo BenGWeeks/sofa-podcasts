@@ -33,7 +33,11 @@ It is its own app with its own design, and is not affiliated with any other podc
   source switched off is never contacted: the server fetches nothing at start, asks the switches
   as it sends each directory request (follow-up lookups and refreshes behind a saved chart
   included), aborts that source's requests still under way when it is switched off, and answers
-  403 to any tab asking for it.
+  403 to any tab asking for it. Settings sends only the switch you pressed, which the server
+  merges into what it keeps (another tab's choice of the other switch stands) and saves to a
+  temporary file renamed over the old one; if that fails, nothing changes and Settings says
+  "Couldn't save that setting". The page asks no source for anything until the server has said
+  which are on, and keeps no copy of its own.
   - **Apple Podcasts (charts and search)** (on unless switched off): Home's Trending and category
     rows, from Apple's keyless charts for `PODCAST_COUNTRY`, and Search while Lightning shows are
     off.
@@ -348,7 +352,9 @@ API for the page, on 127.0.0.1 only:
   source is switched off. The last good charts and Lightning shows are saved in
   `~/.config/sofa-podcasts/charts.json`; a refresh whose shows have no feed address never
   replaces a chart that has some.
-- `GET`/`PUT /api/sources`: the discovery switches, `{ "apple": true, "lightning": true }`.
+- `GET /api/sources`: the discovery switches, `{ "apple": true, "lightning": true }`.
+  `PATCH /api/sources` with one of them, e.g. `{ "apple": false }`: merged, saved, and all of
+  them answered (500, and nothing changed, if it can't be saved).
 - `/api/fetch?url=`: feeds, chapters, transcripts, OPML and Lightning-address lookups, which
   most podcast hosts don't allow a web page to fetch directly (no CORS). It refuses anything that
   is not a public address (loopback, private, link-local and the like, however it is written,
@@ -360,10 +366,11 @@ API for the page, on 127.0.0.1 only:
   folders and anything outside it are refused.
 - `/api/dictate` (POST): asks Sofa to listen for a search ([Voice search](#voice-search)).
 
-Every API call must name this server in its Host header, come from its own origin, and carry
-an `x-sofa-podcasts` header, so other websites open in a browser can't use it. Only GET is
-accepted, apart from that one POST, whose contents are ignored, and `PUT /api/sources` (the
-discovery switches: two true/false values, nothing else is read). Pages get a strict Content-Security-Policy.
+Every API call must name this server in its Host header, come from its own origin (exactly
+`http://` and that Host, when the browser names one), and carry an `x-sofa-podcasts` header, so
+other websites open in a browser can't use it. Only GET is accepted, apart from that one POST,
+whose contents are ignored, and `PATCH /api/sources` (a discovery switch: true/false values,
+nothing else is read; a change must name the page's origin). Pages get a strict Content-Security-Policy.
 
 ## Project layout
 

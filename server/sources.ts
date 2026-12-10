@@ -17,6 +17,11 @@ export class SourceOff extends Error {
   constructor(source: DiscoverySource) { super(`${NAMES[source]} is switched off in Settings`); this.source = source; }
 }
 
+/** The switches couldn't be written to disk: they are as they were. */
+export class SwitchesNotSaved extends Error {
+  constructor() { super('Couldn’t save that setting'); }
+}
+
 /** What Discovery asks before each request. */
 export interface SourceGate {
   allowed(source: DiscoverySource): boolean;
@@ -60,22 +65,27 @@ export class Switches implements SourceGate {
 
   signal(source: DiscoverySource): AbortSignal { return this.#controllers[source].signal; }
 
-  /** Change them, save them, and stop whatever a source switched off still has under way. */
+  /**
+   * Merge a change (only the switches it names) into what is saved, save it (a temporary file,
+   * then renamed over the old), and only then use it: stop whatever a source switched off still
+   * has under way. If it can't be saved, nothing changes and the error is thrown.
+   */
   set(change: Partial<SourceSwitches>): SourceSwitches {
+    const next = { ...this.#state, ...cleanSwitches(change) };
+    if (this.#file) {
+      try {
+        mkdirSync(dirname(this.#file), { recursive: true });
+        writeFileSync(`${this.#file}.tmp`, JSON.stringify(next));
+        renameSync(`${this.#file}.tmp`, this.#file);
+      } catch (e) { this.#onError(e); throw new SwitchesNotSaved(); }
+    }
     const before = { itunes: this.allowed('itunes'), podcastindex: this.allowed('podcastindex') };
-    this.#state = { ...this.#state, ...cleanSwitches(change) };
+    this.#state = next;
     for (const source of ['itunes', 'podcastindex'] as const) {
       if (before[source] && !this.allowed(source)) {
         this.#controllers[source].abort(new SourceOff(source));
         this.#controllers[source] = new AbortController();
       }
-    }
-    if (this.#file) {
-      try {
-        mkdirSync(dirname(this.#file), { recursive: true });
-        writeFileSync(`${this.#file}.tmp`, JSON.stringify(this.#state));
-        renameSync(`${this.#file}.tmp`, this.#file);
-      } catch (e) { this.#onError(e); /* in force until a restart */ }
     }
     return this.get();
   }

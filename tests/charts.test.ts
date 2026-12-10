@@ -162,6 +162,31 @@ describe('charts', () => {
     expect(lookups).toHaveLength(1);
   });
 
+  it('two charts with the same show share one lookup for it; a feed address found is never replaced by an empty answer', async () => {
+    const answers: ((v: unknown) => void)[] = [];
+    const lookups: string[] = [];
+    const get = vi.fn((url: string) => {
+      if (url.includes('/rss/toppodcasts')) return Promise.resolve({ feed: { entry: url.includes('genre=') ? [entry('1', 'One'), entry('2', 'Two')] : [entry('1', 'One')] } });
+      if (url.includes('/lookup')) { lookups.push(url); return new Promise((ok) => { answers.push(ok); }); }
+      return Promise.reject(new Error('no'));
+    });
+    const d = new Discovery({ country: 'gb' }, get);
+    await d.chart('top');
+    await settle();
+    await d.chart('news');
+    await settle();
+    const opened = d.feedFor('1');
+    await settle();
+    // Trending's lookup has show 1; News's asks only for show 2.
+    expect(lookups.map((u) => new URL(u).searchParams.get('id'))).toEqual(['1', '2']);
+    answers[0]!({ results: [{ collectionId: 1, feedUrl: 'https://example.com/1', collectionName: 'One' }] });
+    answers[1]!({ results: [] });
+    expect(await opened).toBe('https://example.com/1');
+    await settle();
+    expect((await d.chart('news')).map((r) => [r.title, r.feedUrl])).toEqual([['One', 'https://example.com/1']]);
+    expect(await d.feedFor('1')).toBe('https://example.com/1');
+  });
+
   it('a refresh of all-new shows whose lookup finds no feeds keeps the last playable chart: only cards with a feed address count', async () => {
     let now = 1_000_000;
     let rss: unknown = { feed: { entry: [entry('1', 'One')] } };
@@ -341,7 +366,9 @@ describe('the Lightning shows (Podcast Index value feeds)', () => {
       feed(1, { lastUpdateTime: old, newestItemPubdate: ahead }), // the reviewer's case: out
       feed(2, { lastUpdateTime: NOW - day, newestItemPubdate: ahead }), // falls back to a recent update: in
       feed(3, { lastUpdateTime: ahead }), // only a future update: out
-      feed(4, { lastUpdateTime: old, newestItemPubdate: NOW + 3600 }), // clocks a little apart: in
+      feed(4, { lastUpdateTime: old, newestItemPubdate: NOW + 300 }), // clocks a little apart: in
+      feed(5, { lastUpdateTime: old, newestItemPubdate: NOW + 3600 }), // an hour ahead: out
+      feed(6, { lastUpdateTime: old, newestItemPubdate: NOW + day }), // a day ahead: out
     ] }, NOW);
     expect(shows.map((s) => s.title)).toEqual(['Value 2', 'Value 4']);
   });

@@ -162,7 +162,7 @@
       <div><h3>Apple Podcasts (charts and search)</h3>
         <p class="muted small">Trending, News, Comedy and more on Home, and Search while Lightning shows are off.</p>
       </div>
-      <button class="btn" class:on={app.sources.apple} data-focusable data-key="src-apple" aria-pressed={app.sources.apple} onclick={() => void app.sources.set({ apple: !app.sources.apple })}>{app.sources.apple ? 'On' : 'Off'}</button>
+      <button class="btn" class:on={app.sources.apple} data-focusable data-key="src-apple" aria-pressed={app.sources.apple} onclick={() => void app.sources.set('apple', !app.sources.apple)}>{app.sources.apple ? 'On' : 'Off'}</button>
     </div>
     <div class="item">
       <div><h3>Lightning shows (Podcast Index)</h3>
@@ -173,12 +173,12 @@
         {/if}
       </div>
       {#if app.sources.lightningAvailable}
-        <button class="btn" class:on={app.sources.lightning} data-focusable data-key="src-lightning" aria-pressed={app.sources.lightning} onclick={() => void app.sources.set({ lightning: !app.sources.lightning })}>{app.sources.lightning ? 'On' : 'Off'}</button>
+        <button class="btn" class:on={app.sources.lightning} data-focusable data-key="src-lightning" aria-pressed={app.sources.lightning} onclick={() => void app.sources.set('lightning', !app.sources.lightning)}>{app.sources.lightning ? 'On' : 'Off'}</button>
       {:else}
         <span class="pill needs" data-key="src-lightning-needs">Needs a Podcast Index key</span>
       {/if}
     </div>
-    {#if app.sources.failed}<p class="muted small note" data-key="src-failed">Couldn’t save that: the local server isn’t answering. Nothing changed.</p>{/if}
+    {#if app.sources.failed}<p class="muted small note" data-key="src-failed">Couldn’t save that setting. Nothing changed.</p>{/if}
     {#if !app.sources.apple && !app.sources.lightning}<p class="muted small note">Both off: Home shows only your own shows, and Search only opens a pasted feed address. Neither source is contacted.</p>{/if}
   </div>
 

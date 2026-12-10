@@ -7,7 +7,7 @@
  * (which a page on another site cannot add without a CORS preflight that is never answered).
  * Only GET is accepted, and nothing it does changes anything but this app's own saved charts.
  * The exceptions: POST /api/dictate, which asks Sofa to listen (server/dictate.ts), and
- * PUT /api/sources, which saves the discovery switches (server/sources.ts).
+ * PATCH /api/sources, which saves a discovery switch (server/sources.ts).
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
@@ -20,7 +20,7 @@ import type { Env } from './env.ts';
 import { log } from './log.ts';
 import { listOpmlFiles, OpmlFileError, readOpmlFile } from './opml-files.ts';
 import { FetchRefused, safeFetchText } from './safe-fetch.ts';
-import { SourceOff, Switches } from './sources.ts';
+import { SourceOff, Switches, SwitchesNotSaved } from './sources.ts';
 
 export interface ApiDeps {
   env: Env;
@@ -57,8 +57,9 @@ async function readJson(req: IncomingMessage, max: number): Promise<unknown> {
 export function isOwnRequest(req: Pick<IncomingMessage, 'headers' | 'method'>, allowedHosts: string[]): boolean {
   const host = req.headers.host ?? '';
   if (!allowedHosts.includes(host)) return false;
+  // The page's own origin is exactly the address it asked: http:// and this very Host.
   const origin = req.headers.origin;
-  if (origin && !allowedHosts.some((h) => origin === `http://${h}`)) return false;
+  if (origin && origin !== `http://${host}`) return false;
   return req.headers[CLIENT_HEADER] === '1';
 }
 
@@ -88,7 +89,7 @@ export function createApi(deps: ApiDeps) {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const url = new URL(req.url ?? '/', 'http://local');
     if (!url.pathname.startsWith('/api/')) return false;
-    const method = url.pathname === '/api/dictate' ? 'POST' : url.pathname === '/api/sources' && req.method === 'PUT' ? 'PUT' : 'GET';
+    const method = url.pathname === '/api/dictate' ? 'POST' : url.pathname === '/api/sources' && req.method === 'PATCH' ? 'PATCH' : 'GET';
     if (req.method !== method) { send(res, 405, { error: `${method} only` }); return true; }
     // A browser always names the page's origin on a POST, so for the one that makes Sofa listen it must be there.
     if (!isOwnRequest(req, deps.allowedHosts()) || (method !== 'GET' && !req.headers.origin)) { send(res, 403, { error: 'Not allowed' }); return true; }
@@ -139,10 +140,14 @@ export function createApi(deps: ApiDeps) {
           return true;
         }
         case '/api/sources': {
-          if (method === 'PUT') {
+          if (method === 'PATCH') {
+            // Only the switches named are changed: another tab's choice of the other is kept.
             const change = await readJson(req, 1024).catch(() => null);
-            if (!change || typeof change !== 'object') { send(res, 400, { error: 'Send the switches as JSON' }); return true; }
-            send(res, 200, switches.set(change as Record<string, unknown>));
+            if (!change || typeof change !== 'object' || Array.isArray(change)) { send(res, 400, { error: 'Send the switch as JSON' }); return true; }
+            try { send(res, 200, switches.set(change as Record<string, unknown>)); } catch (e) {
+              if (!(e instanceof SwitchesNotSaved)) throw e;
+              send(res, 500, { error: e.message, ...switches.get() });
+            }
           } else send(res, 200, switches.get());
           return true;
         }

@@ -49,7 +49,7 @@ class App {
 
   router = new Router();
   /** Which discovery sources are switched on (Settings → Discovery). */
-  sources = new Sources(globalThis.localStorage ?? null, () => this.config.discovery === 'podcastindex', (s) => api.saveSources(s));
+  sources = new Sources(globalThis.localStorage ?? null, () => this.config.discovery === 'podcastindex', (change) => api.saveSource(change));
   library = new Library(idbKV());
   walletSource = new WalletSource(storageStateStore(localStorage));
   payments: PaymentService;
@@ -105,6 +105,7 @@ class App {
       if (PAYMENTS && this.config.envWallet) this.walletSource.setEnvConnection(await api.envWallet());
     } catch {
       this.serverOk = false;
+      this.sources.serverDown();
     }
     this.refreshWallet();
     await this.library.load();
