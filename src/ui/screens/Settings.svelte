@@ -3,7 +3,7 @@
   import { tick } from 'svelte';
   import { focusEl } from '../../lib/nav/focus.ts';
   import { AUTO_STATUS, QR_BOOSTS, WALLET } from '../../../shared/features.ts';
-  import { api, payApi } from '../../lib/api.ts';
+  import { api, walletApi } from '../../lib/api.ts';
   import { app, VERSION } from '../../lib/app.svelte.ts';
   import { parseOpml } from '../../lib/feed/opml.ts';
   import { sats } from '../actions.ts';
@@ -72,7 +72,7 @@
     return list[Math.max(0, Math.min(list.length - 1, at + delta))]!;
   }
 
-  const settings = (update: Parameters<typeof payApi.settings>[0]) => app.walletCall(() => payApi.settings(update));
+  const settings = (update: Parameters<typeof walletApi.settings>[0]) => app.walletCall(() => walletApi.settings(update));
   const setBudget = (delta: number) => settings({ dailyBudgetSats: step(BUDGETS, app.wallet.dailyBudgetSats, delta) });
   const setMax = (delta: number) => settings({ maxPaymentSats: step(MAXES, app.wallet.maxPaymentSats, delta) });
   if (WALLET) void app.refreshWallet();
@@ -95,7 +95,7 @@
     router.openDialog({
       kind: 'confirm', title: 'Remove this wallet?', body: `The TV deletes its connection to the wallet now, and payments from it stop.${QR_BOOSTS ? ' Boosts by QR code still work.' : ''} To be sure, also delete the connection in your wallet app.`, confirmLabel: 'Remove wallet', danger: true,
       onConfirm: async () => {
-        if (!(await app.walletCall(payApi.removeWallet))) return;
+        if (!(await app.walletCall(walletApi.removeWallet))) return;
         // Removed at once; if its key could not be deleted yet, say so (the server keeps trying).
         if (app.wallet.problem) app.toast(`Wallet removed. ${app.wallet.problem}`, 'error'); else app.toast('Wallet removed');
       },
