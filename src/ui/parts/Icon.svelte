@@ -5,6 +5,12 @@
     pause: 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z',
     back: 'M11 7 6 12l5 5M6 12h12',
     next: 'M6 6l9 6-9 6zM17 6v12',
+    // The remote's media keys (as Sofa draws the SofaBaton U1's): filled shapes.
+    rew: 'M12 4 2 12l10 8zM22 4 12 12l10 8z',
+    ff: 'M2 4 12 12 2 20zM12 4 22 12 12 20z',
+    remotePlay: 'M5 2 22 12 5 22z',
+    remotePause: 'M6 4h4v16H6zM14 4h4v16h-4z',
+    stop: 'M4 4h16v16H4z',
     prev: 'M18 6l-9 6 9 6zM7 6v12',
     chapters: 'M5 6h14M5 12h14M5 18h9',
     transcript: 'M4 6h16v10H9l-5 4zM8 10h8M8 13h5',
@@ -26,7 +32,8 @@
     comments: 'M4 5h16v11h-8l-5 4v-4H4zM8 9.5h.01M12 9.5h.01M16 9.5h.01',
   };
   let { name, class: cls = 'icon' }: { name: keyof typeof PATHS | string; class?: string } = $props();
-  const filled = $derived(name === 'play' || name === 'pause' || name === 'bolt' || name === 'next' || name === 'prev');
+  const FILLED = new Set(['play', 'pause', 'bolt', 'next', 'prev', 'rew', 'ff', 'remotePlay', 'remotePause', 'stop']);
+  const filled = $derived(FILLED.has(name));
 </script>
 
 <svg class={cls} viewBox="0 0 24 24" aria-hidden="true">

@@ -46,7 +46,7 @@
     <button class="btn" data-focusable onclick={() => { lib.addToQueue(episode); app.toast('Added to Up next', 'ok'); }}><Icon name="plus" />Add to end</button>
     <!-- Whenever a way to tip is on: Boost's own read of the feed decides (saved payment details are only a hint above). -->
     {#if QR_BOOSTS || WALLET}<button class="btn" data-focusable data-key="episode-boost" onclick={() => app.router.openDialog({ kind: 'boost', episode, show })}><Icon name="bolt" />Boost</button>{/if}
-    <button class="btn" data-focusable onclick={() => app.router.openDialog({ kind: 'share', episode, show })}><Icon name="share" />Share</button>
+    <button class="btn" data-focusable onclick={() => app.router.openDialog({ kind: 'share', episode, show, pairing: app.pairing })}><Icon name="share" />Share</button>
     {#if show && app.router.current.screen.name !== 'show'}<button class="btn" data-focusable onclick={() => openShow(show.feedUrl, show.title, show.image)}>Go to show</button>{/if}
   </div>
   <!-- Long show notes scroll with the remote: the text block itself takes focus, then Up/Down scroll it. -->
@@ -58,7 +58,8 @@
     <span class="fade bottom" class:on={moreBelow} aria-hidden="true"></span>
     {#if moreBelow || moreAbove}<span class="hint small" aria-hidden="true">{moreBelow ? '▼' : '▲'} Scroll</span>{/if}
   </div>
-  <Comments {episode} {show} focus={dialog.focus === 'comments'} />
+  <!-- The newest three; opened to read them (All comments on Now playing), all of them. -->
+  <Comments {episode} {show} focus={dialog.focus === 'comments'} limit={dialog.focus === 'comments' ? undefined : 3} />
 </Frame>
 
 <style>

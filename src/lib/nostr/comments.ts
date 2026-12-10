@@ -18,6 +18,8 @@
 import { nip19 } from 'nostr-tools';
 import type { Filter } from 'nostr-tools/filter';
 import { verifyEvent, type Event } from 'nostr-tools/pure';
+import { accountPicture } from './picture.ts';
+import type { BeforeSend } from './key-guard.ts';
 
 /** At most this many comments are shown (the newest). */
 export const MAX_COMMENTS = 50;
@@ -88,6 +90,8 @@ export interface QueryOptions {
   signal?: AbortSignal;
   maxEventsPerRelay?: number;
   maxChars?: number;
+  /** The longest message read (MAX_MESSAGE_CHARS unless said): a follow list is longer than a comment. */
+  maxMessageChars?: number;
 }
 
 /**
@@ -99,6 +103,11 @@ export interface QueryResult {
   events: Event[];
   /** At least one relay finished the question (its EOSE, or its event budget). */
   complete: boolean;
+  /**
+   * The authors that were in the question as sent on a relay that finished it (a guard may have
+   * taken some out). Unset: every author asked for, as far as this reader knows.
+   */
+  answeredAuthors?: Set<string>;
 }
 
 export interface RelayReader {
@@ -138,17 +147,24 @@ function throwIfAborted(signal?: AbortSignal): void {
  */
 export class SocketReader implements RelayReader {
   #WS: typeof WebSocket | undefined;
+  #beforeSend: BeforeSend | undefined;
 
-  /** `WS`: for tests; the page's own WebSocket otherwise (looked up when asked). */
-  constructor(WS?: typeof WebSocket) {
+  /**
+   * `WS`: for tests; the page's own WebSocket otherwise (looked up when asked). `beforeSend`:
+   * asked as each socket is opened and again as its REQ is sent, what may go to that relay
+   * (null: nothing, and the socket is closed).
+   */
+  constructor(WS?: typeof WebSocket, beforeSend?: BeforeSend) {
     this.#WS = WS;
+    this.#beforeSend = beforeSend;
   }
 
-  query(relays: string[], filters: Filter[], { maxWaitMs, signal, maxEventsPerRelay = MAX_EVENTS_PER_RELAY, maxChars = MAX_RECEIVED_CHARS }: QueryOptions): Promise<QueryResult> {
+  query(relays: string[], filters: Filter[], { maxWaitMs, signal, maxEventsPerRelay = MAX_EVENTS_PER_RELAY, maxChars = MAX_RECEIVED_CHARS, maxMessageChars = MAX_MESSAGE_CHARS }: QueryOptions): Promise<QueryResult> {
     return new Promise<QueryResult>((resolve, reject) => {
       if (signal?.aborted) { reject(abortError(signal)); return; }
       const WS = this.#WS ?? globalThis.WebSocket;
       const events: Event[] = [];
+      const answeredAuthors = new Set<string>();
       const sockets: WebSocket[] = [];
       const sub = `c${Math.random().toString(36).slice(2, 10)}`;
       let chars = 0, opened = 0, finished = 0, pending = relays.length, settled = false;
@@ -167,22 +183,31 @@ export class SocketReader implements RelayReader {
         for (const ws of sockets) shut(ws);
         if (error) reject(error);
         else if (!opened) reject(new Error('No relay answered'));
-        else resolve({ events, complete: finished > 0 });
+        // Which authors were really asked about: told only when a guard may have taken some out.
+        else resolve(this.#beforeSend ? { events, complete: finished > 0, answeredAuthors } : { events, complete: finished > 0 });
       };
       const onAbort = () => finish(abortError(signal));
       signal?.addEventListener('abort', onAbort, { once: true });
       const timer = setTimeout(() => finish(), maxWaitMs);
       const relayDone = () => { if (--pending <= 0) finish(); };
       for (const url of relays) {
+        if (this.#beforeSend && !this.#beforeSend(url, filters)) { relayDone(); continue; }
         let ws: WebSocket;
         try { ws = new WS(url); } catch { relayDone(); continue; }
         sockets.push(ws);
         let count = 0, messages = 0, ended = false;
+        let sent: Filter[] = [];
+        // This relay finished the question as it was sent to it.
+        const done = () => { finished++; for (const f of sent) for (const a of f.authors ?? []) answeredAuthors.add(a); };
         const maxMessages = maxEventsPerRelay + SPARE_MESSAGES;
         const end = () => { if (ended) return; ended = true; shut(ws); relayDone(); };
         ws.onopen = () => {
           opened++;
-          try { ws.send(JSON.stringify(['REQ', sub, ...filters])); } catch { end(); }
+          // Asked again now, as it is sent: who is signed in may have changed since.
+          const sending = this.#beforeSend ? this.#beforeSend(url, filters) : filters;
+          if (!sending) { end(); return; }
+          sent = sending;
+          try { ws.send(JSON.stringify(['REQ', sub, ...sending])); } catch { end(); }
         };
         ws.onerror = end;
         ws.onclose = end;
@@ -192,14 +217,14 @@ export class SocketReader implements RelayReader {
           chars += Math.max(MESSAGE_COST, m.data.length);
           if (chars > maxChars) { finish(); return; }
           if (++messages > maxMessages) { end(); return; }
-          if (m.data.length > MAX_MESSAGE_CHARS) return;
+          if (m.data.length > maxMessageChars) return;
           let msg: unknown;
           try { msg = JSON.parse(m.data); } catch { return; }
           if (!Array.isArray(msg) || msg[1] !== sub) return;
           if (msg[0] === 'EVENT') {
             if (eventShaped(msg[2])) events.push(msg[2]);
-            if (++count >= maxEventsPerRelay) { finished++; end(); }
-          } else if (msg[0] === 'EOSE') { finished++; end(); }
+            if (++count >= maxEventsPerRelay) { done(); end(); }
+          } else if (msg[0] === 'EOSE') { done(); end(); }
           else if (msg[0] === 'CLOSED') end();
         };
       }
@@ -340,15 +365,10 @@ export function plainName(name: unknown): string {
   return shorten(name.slice(0, 400).replace(CONTROL, ' ').replace(HIDDEN, '').replace(/\s+/g, ' ').trim(), MAX_NAME);
 }
 
-/** An https picture address, or ''. */
+/** A public https picture address (accountPicture: the header's rule), or ''. */
 export function safePicture(picture: unknown): string {
   if (typeof picture !== 'string' || picture.length > MAX_PICTURE) return '';
-  try {
-    const url = new URL(picture.trim());
-    return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
-  } catch {
-    return '';
-  }
+  return accountPicture(picture);
 }
 
 // --- Boost amounts ---
@@ -418,7 +438,17 @@ export interface FetchOptions {
   maxWaitMs?: number;
   /** Abort: connections close at once, no further question is asked, and it rejects. */
   signal?: AbortSignal;
+  /**
+   * Where authors' profiles (kind 0) are asked for, read when that question is put (not when the
+   * comments were): `relays` unless said (Fountain's is only for comments).
+   */
+  profileRelays?: () => string[];
+  /** The signed-in account as it is when the profile question is put, shown as the TV knows it: its key is never in that question. */
+  own?: () => Own | null;
 }
+
+/** The signed-in account: its key, and its name and picture as the TV knows them. */
+export type Own = { pubkey: string; author: Author };
 
 /** Let the page draw and take key presses between batches of checks. */
 const yieldToPage = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -435,7 +465,7 @@ export interface FetchResult {
  * are returned as incomplete; with none, it rejects (a failure, never "no comments"). Rejects
  * too if no relay could be reached, and on abort.
  */
-export async function fetchComments(target: CommentTarget, { relays, reader, profiles = new Map(), now = Math.floor(Date.now() / 1000), maxWaitMs = QUERY_WAIT_MS, signal }: FetchOptions): Promise<FetchResult> {
+export async function fetchComments(target: CommentTarget, { relays, reader, profiles = new Map(), now = Math.floor(Date.now() / 1000), maxWaitMs = QUERY_WAIT_MS, signal, profileRelays, own }: FetchOptions): Promise<FetchResult> {
   const filters = commentFilters(target);
   if (!filters.length || !relays.length) return { comments: [], complete: true };
   throwIfAborted(signal);
@@ -461,20 +491,27 @@ export async function fetchComments(target: CommentTarget, { relays, reader, pro
   }
   throwIfAborted(signal);
   if (!complete && !comments.length) throw new Error('No relay finished');
-  await addAuthors(comments, { relays, reader, profiles, maxWaitMs, now, signal });
+  await addAuthors(comments, { relays: profileRelays?.() ?? relays, reader, profiles, maxWaitMs, now, signal, own: own?.() ?? null });
   return { comments, complete };
 }
 
-/** Fill in names and pictures from kind 0 profiles, asking only for the ones not known yet. */
-async function addAuthors(comments: Comment[], { relays, reader, profiles, maxWaitMs, now, signal }: Required<Pick<FetchOptions, 'relays' | 'reader' | 'profiles' | 'maxWaitMs' | 'now'>> & { signal?: AbortSignal }): Promise<void> {
-  const wanted = [...new Set(comments.map((c) => c.pubkey))].filter((p) => HEX64.test(p) && !profiles.has(p));
+/**
+ * Fill in names and pictures from kind 0 profiles, asking only for the ones not known yet. Also
+ * for anything else that names a person the same way (Home's rows from Nostr).
+ */
+export async function addAuthors(comments: { pubkey: string; author: Author }[], { relays, reader, profiles, maxWaitMs, now, signal, own }: Required<Pick<FetchOptions, 'relays' | 'reader' | 'profiles' | 'maxWaitMs' | 'now'>> & { signal?: AbortSignal; own?: Own | null }): Promise<void> {
+  // The signed-in account's own comments: as the TV knows them, never asked about here.
+  for (const c of comments) if (own && c.pubkey === own.pubkey) c.author = { ...own.author };
+  const wanted = [...new Set(comments.map((c) => c.pubkey))].filter((p) => HEX64.test(p) && !profiles.has(p) && p !== own?.pubkey);
   if (wanted.length) {
     throwIfAborted(signal);
     let events: Event[] = [], answered = true;
+    let askedOf: Set<string> | undefined;
     try {
       const result = await reader.query(relays, [{ kinds: [0], authors: wanted, limit: wanted.length * 2 }], { maxWaitMs, signal, maxEventsPerRelay: wanted.length * 2, maxChars: MAX_RECEIVED_CHARS / 4 });
       events = result.events;
       answered = result.complete;
+      askedOf = result.answeredAuthors;
     } catch (e) {
       if (signal?.aborted) throw e;
       answered = false; // names can wait: the comments are still worth showing
@@ -488,13 +525,19 @@ async function addAuthors(comments: Comment[], { relays, reader, profiles, maxWa
       throwIfAborted(signal);
       for (const e of candidates.slice(i, i + BATCH)) if (!newest.has(e.pubkey) && signedEvent(e)) newest.set(e.pubkey, e);
     }
-    // Kept for the session only from a finished answer: a partial one may lack a newer profile,
-    // so its names are used this time and asked for again next time.
+    // Kept for the session (a profile, or none) only for an author a finished relay was asked
+    // about: a partial answer may lack a newer profile, and a guard may have kept someone out of
+    // the question. Anything else found is used this time only, and asked for again next time.
     const found = new Map(wanted.map((pubkey) => [pubkey, newest.has(pubkey) ? parseProfile(newest.get(pubkey)!) : null]));
-    if (answered) for (const [pubkey, profile] of found) profiles.set(pubkey, profile);
-    else for (const c of comments) { const known = found.get(c.pubkey); if (known) c.author = { name: known.name || c.author.name, picture: known.picture }; }
+    const settled = (pubkey: string) => answered && (!askedOf || askedOf.has(pubkey));
+    for (const [pubkey, profile] of found) if (settled(pubkey)) profiles.set(pubkey, profile);
+    for (const c of comments) {
+      const known = found.get(c.pubkey);
+      if (known && !settled(c.pubkey)) c.author = { name: known.name || c.author.name, picture: known.picture };
+    }
   }
   for (const c of comments) {
+    if (own && c.pubkey === own.pubkey) continue;
     const known = profiles.get(c.pubkey);
     if (known) c.author = { name: known.name || c.author.name, picture: known.picture };
   }

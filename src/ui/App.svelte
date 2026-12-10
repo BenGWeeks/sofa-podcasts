@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { QR_BOOSTS, WALLET } from '../../shared/features.ts';
   import { app } from '../lib/app.svelte.ts';
   import { focusContent, focusEl, focusInitial, focusables, moveFocus, topScope } from '../lib/nav/focus.ts';
-  import { isArrow, isBrowserBack, withModifier } from '../lib/nav/keys.ts';
+  import { isArrow, isBrowserBack, withModifier, zeroOpensNowPlaying } from '../lib/nav/keys.ts';
   import type { Tab } from '../lib/nav/router.svelte.ts';
+  import AccountButton from './parts/AccountButton.svelte';
   import Icon from './parts/Icon.svelte';
   import Logo from './parts/Logo.svelte';
   import MiniPlayer from './parts/MiniPlayer.svelte';
@@ -17,6 +18,7 @@
   import NowPlaying from './screens/NowPlaying.svelte';
   import Chapters from './screens/Chapters.svelte';
   import Transcript from './screens/Transcript.svelte';
+  import AccountMenu from './dialogs/AccountMenu.svelte';
   import BoostDialog from './dialogs/BoostDialog.svelte';
   import ConfirmDialog from './dialogs/ConfirmDialog.svelte';
   import EpisodeDialog from './dialogs/EpisodeDialog.svelte';
@@ -47,13 +49,8 @@
   const fullscreen = $derived(screen.name === 'player' || screen.name === 'transcript');
   const showVideo = $derived(screen.name === 'player' && !!app.player.episode?.isVideo);
 
-  let clock = $state('');
-  function updateClock() { clock = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
-
   onMount(() => {
     app.player.attach(media);
-    updateClock();
-    const timer = setInterval(updateClock, 15_000);
     void app.start().then(() => {
       // Deep links: /?q=<search> (Sofa's catalogue search prefix, or a voice assistant), /?feed=<feed URL>.
       const params = new URLSearchParams(location.search);
@@ -67,7 +64,7 @@
     // Screens that load (a show's feed, search results) get focus when their content arrives.
     const observer = new MutationObserver(() => { if (pendingKey || router.contentFocus) placeFocus(); else recoverFocus(); });
     observer.observe(mainEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-busy', 'data-autofocus', 'disabled'] });
-    return () => { clearInterval(timer); clearTimeout(recovery); observer.disconnect(); };
+    return () => { clearTimeout(recovery); observer.disconnect(); };
   });
 
   /** Coming back to a screen: the element to focus again, if the screen is still loading it. */
@@ -122,6 +119,21 @@
     }, soon);
   }
 
+  // A dialog acting for the signed-in account (Sign out, Allow posting, Share, the account menu)
+  // goes if the account does: paired as someone else, or signed out, here or in another window.
+  $effect(() => {
+    const pairing = app.pairing;
+    // The confirmation on top made this change itself (Sign out): it closes itself, and has said so.
+    const top = router.dialogs.length - 1;
+    const own = (i: number) => {
+      const d = router.dialogs[i]!.dialog;
+      return i === top && d.kind === 'confirm' && app.confirmingFor !== undefined && d.pairing === app.confirmingFor;
+    };
+    const index = router.dialogs.findIndex(({ dialog }, i) => 'pairing' in dialog && dialog.pairing !== undefined && dialog.pairing !== pairing && !own(i));
+    if (index < 0) return;
+    untrack(() => { router.closeDialogsFrom(index); app.toast('Signed-in account changed'); });
+  });
+
   // Place focus after every screen change, and in every newly opened dialog.
   let lastDialogs = 0;
   let lastEntry: unknown = null;
@@ -150,6 +162,12 @@
     // nothing here cancels the key; a dialog that is waiting for something is told straight away.
     if (isBrowserBack(e)) { router.leaving(); return; }
     if (withModifier(e)) return;
+    // The remote's 0: Now Playing, from anywhere (the bar's button says so).
+    if (zeroOpensNowPlaying(e, { episode: !!app.player.episode, dialogs: router.dialogs.length, screen: router.current.screen.name })) {
+      e.preventDefault();
+      router.push({ name: 'player' });
+      return;
+    }
     if (isArrow(e)) {
       e.preventDefault();
       router.contentFocus = false; // the user is moving focus themselves
@@ -181,8 +199,11 @@
           </button>
         {/each}
       </nav>
-      <span class="clock">{#if app.player.playing}<i class="onair" title="Playing"></i>{/if}{clock}</span>
       <button class="tab gear" class:active={atRoot('settings')} data-focusable data-key="tab-settings" aria-label="Settings" onclick={() => choose('settings')}><Icon name="settings" /></button>
+      <span class="me">
+        {#if app.player.playing}<i class="onair" title="Playing" aria-label="Playing"></i>{/if}
+        <AccountButton />
+      </span>
     </header>
   {/if}
 
@@ -211,6 +232,7 @@
   {:else if dialog.kind === 'listen'}<ListenDialog {dialog} />
   {:else if dialog.kind === 'share'}<ShareDialog {dialog} />
   {:else if dialog.kind === 'pair'}<PairDialog />
+  {:else if dialog.kind === 'account'}<AccountMenu {dialog} />
   {:else if dialog.kind === 'episode'}<EpisodeDialog {dialog} />
   {/if}
 {/each}
@@ -229,8 +251,8 @@
   .tab.active:not(:focus) { color: var(--fg); background: var(--surface-2); }
   .gear { padding: 0.9rem; border-radius: 50%; }
   .gear :global(.icon) { width: 2.6rem; height: 2.6rem; }
-  .clock { font-variant-numeric: tabular-nums; font-size: 1.8rem; color: var(--muted); display: inline-flex; align-items: center; gap: 0.8rem; }
-  .onair { width: 1rem; height: 1rem; border-radius: 50%; background: var(--fg); }
+  .me { display: inline-flex; align-items: center; gap: 1.2rem; }
+  .onair { flex: none; width: 1rem; height: 1rem; border-radius: 50%; background: var(--fg); }
   main { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 1.5rem 4rem 4rem; scrollbar-width: none; }
   main.with-mini { padding-bottom: 11rem; }
   /* Scrolled content fades out under the header instead of being cut off. */

@@ -18,7 +18,12 @@
     keyPrefix = 'kb',
     autofocus = true,
     onmic,
-  }: { value?: string; submitLabel?: string; secret?: boolean; onsubmit: (value: string) => void; keyPrefix?: string; autofocus?: boolean; /** Shows a microphone button beside the text. */ onmic?: () => void } = $props();
+    leaves,
+  }: {
+    value?: string; submitLabel?: string; secret?: boolean; onsubmit: (value: string) => void; keyPrefix?: string; autofocus?: boolean;
+    /** Shows a microphone button beside the text. */ onmic?: () => void;
+    /** Keys it leaves to the rest of the app while the focus is outside it (Search: the 0 key, for Now Playing). */ leaves?: (e: KeyboardEvent) => boolean;
+  } = $props();
 
   let page = $state<'abc' | 'sym'>('abc');
   let shift = $state(false);
@@ -45,6 +50,7 @@
       // A dialog opened over this keyboard takes the keys.
       const scopes = document.querySelectorAll('[data-focus-scope]');
       if (!scopes[scopes.length - 1]?.contains(root)) return;
+      if (leaves?.(e) && !root.contains(document.activeElement)) return;
       if (e.key.startsWith('Arrow')) { typing = false; return; }
       if (e.key === 'Enter' && typing) {
         e.preventDefault();

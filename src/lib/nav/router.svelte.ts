@@ -10,12 +10,21 @@
  */
 import type { Episode, Show } from '../types.ts';
 
+/**
+ * The Nostr pairing a dialog acts for (app.pairing: an id for it, never its contents; null: none).
+ * A dialog with one is closed if the pairing changes while it is open, and acts for nobody else
+ * (App, ConfirmDialog, ShareDialog).
+ */
+export type Pairing = string | null;
+
 export type Dialog =
   | { kind: 'keyboard'; title: string; value?: string; hint?: string; submitLabel?: string; secret?: boolean; onSubmit: (value: string) => void | Promise<void> }
-  | { kind: 'confirm'; title: string; body: string; confirmLabel: string; cancelLabel?: string; danger?: boolean; onConfirm: () => void | Promise<void> }
+  | { kind: 'confirm'; title: string; body: string; confirmLabel: string; cancelLabel?: string; danger?: boolean; onConfirm: () => void | Promise<void>; pairing?: Pairing }
   | { kind: 'boost'; episode: Episode; show?: Show }
-  | { kind: 'share'; episode: Episode; show?: Show }
+  | { kind: 'share'; episode: Episode; show?: Show; pairing: Pairing }
   | { kind: 'pair' }
+  /** The header's account menu (signed in): who, Nostr settings, Sign out. */
+  | { kind: 'account'; pairing: Pairing }
   | { kind: 'add-wallet' }
   /** Sofa is listening for a search: Back (or Cancel) stops it. */
   | { kind: 'listen'; onText: (text: string) => void }
@@ -64,13 +73,24 @@ export class Router {
   contentFocus = true;
   #baseTitle = 'Sofa Podcasts';
   #titleTimer: ReturnType<typeof setTimeout> | null = null;
-  #skipPops = 0;
+  /**
+   * Marks the history entries of the screens open now. Going to a tab doesn't step history back
+   * over the screens it closes (history.go lands a moment later, and a show opened in between
+   * would land under it: Back then stayed on the show). It turns the current entry into the tab's
+   * and moves to a new epoch; the older entries left below count as below the root, like the guard.
+   * Starts from the clock, so entries from before a reload are old too.
+   */
+  #epoch = Date.now();
   #afterClose: (() => void) | null = null;
 
   start(win: Window = window): void {
     win.history.replaceState({ [GUARD]: true }, '');
-    win.history.pushState({ depth: 1, dialogs: 0 }, '');
+    win.history.pushState(this.#state(1, 0), '');
     win.addEventListener('popstate', (e) => this.#onPop(e.state as Record<string, unknown> | null, win));
+  }
+
+  #state(depth: number, dialogs: number) {
+    return { depth, dialogs, epoch: this.#epoch };
   }
 
   get tab(): Tab {
@@ -90,13 +110,13 @@ export class Router {
     this.stack.push({ screen });
     this.restoreKey = null;
     this.contentFocus = true;
-    const state = { depth: this.stack.length, dialogs: 0 };
+    const state = this.#state(this.stack.length, 0);
     if (fromDialog) history.replaceState(state, ''); else history.pushState(state, '');
   }
 
   openDialog(dialog: Dialog): void {
     this.dialogs.push({ dialog, returnFocus: document.activeElement as HTMLElement | null });
-    history.pushState({ depth: this.stack.length, dialogs: this.dialogs.length }, '');
+    history.pushState(this.#state(this.stack.length, this.dialogs.length), '');
   }
 
   /**
@@ -107,6 +127,14 @@ export class Router {
     if (!this.dialogs.length) { after?.(); return; }
     this.#afterClose = after ?? null;
     this.back();
+  }
+
+  /** Close the dialog at `index` and every one above it, as Back would (each one's `whenLeaving` first). */
+  closeDialogsFrom(index: number): void {
+    const closing = this.dialogs.slice(Math.max(0, index));
+    if (!closing.length) return;
+    for (const d of closing.reverse()) d.onLeaving?.();
+    history.go(-closing.length);
   }
 
   /**
@@ -135,10 +163,10 @@ export class Router {
     // Chosen from the tab bar: focus stays on that tab.
     this.restoreKey = `tab-${screen.name}`;
     this.contentFocus = false;
-    // Drop the history entries of the screens we just closed.
+    // The entries of the screens we just closed become old: Back from here goes below the root.
     if (extra > 0) {
-      this.#skipPops += 1;
-      history.go(-extra);
+      this.#epoch += 1;
+      history.replaceState(this.#state(1, 0), '');
     }
   }
 
@@ -155,9 +183,9 @@ export class Router {
   }
 
   #onPop(state: Record<string, unknown> | null, win: Window): void {
-    if (this.#skipPops > 0) { this.#skipPops--; return; }
-    if (state?.[GUARD]) {
-      win.history.pushState({ depth: 1, dialogs: 0 }, '');
+    // Below the root: the guard, or an entry of screens a tab change closed.
+    if (state?.[GUARD] || state?.epoch !== this.#epoch) {
+      win.history.pushState(this.#state(1, 0), '');
       this.dialogs = [];
       this.contentFocus = false;
       if (this.stack.length > 1) this.#popTo(1);

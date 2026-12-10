@@ -375,6 +375,8 @@ describe('plain, short text', () => {
     expect(plainName(42)).toBe('');
     expect(safePicture('https://images.example.com/a.png')).toBe('https://images.example.com/a.png');
     for (const bad of ['http://images.example.com/a.png', 'javascript:alert(1)', 'data:image/png;base64,AAAA', 'https://user:pw@example.com/a.png', '//example.com/a.png', `https://example.com/${'a'.repeat(2000)}`, 7]) expect(safePicture(bad), String(bad)).toBe('');
+    // The header's rule (accountPicture): never the TV's own network, nor a name that spells out an address.
+    for (const local of ['https://192.168.1.10/a.png', 'https://[::1]/a.png', 'https://router.lan/a.png', 'https://nas.local/a.png', 'https://localhost/a.png', 'https://10.0.0.1.nip.io/a.png']) expect(safePicture(local), local).toBe('');
   });
 
   it('reads a profile, plainly', () => {
@@ -524,6 +526,39 @@ describe('fetching', () => {
     expect(reader.asked[1]!.filters).toEqual([{ kinds: [0], authors: [getPublicKey(bob), getPublicKey(alice)], limit: 4 }]);
   });
 
+  it('your own comments show your account as the TV knows it; your key is never in a profile question, and profiles are asked of your relays only', async () => {
+    const me = getPublicKey(alice);
+    const reader = new FakeReader([
+      sign(alice, 1, about, 'Mine', NOW - 300),
+      sign(bob, 1, about, 'Theirs', NOW - 100),
+      sign(alice, 0, [], JSON.stringify({ name: 'Relay Alice' }), NOW - 1000),
+    ]);
+    const list = await fetchList(target, { relays: ['wss://relay.example.com', 'wss://relay.fountain.fm'], profileRelays: () => ['wss://relay.example.com'], reader, now: NOW, own: () => ({ pubkey: me, author: { name: 'Me, here', picture: '' } }) });
+    expect(list.map((c) => [c.text, c.author.name])).toEqual([['Theirs', expect.stringMatching(/^npub1/)], ['Mine', 'Me, here']]);
+    const profileQuestions = reader.asked.filter((q) => q.filters.some((f) => f.kinds?.includes(0)));
+    expect(profileQuestions).toHaveLength(1);
+    expect(profileQuestions[0]!.relays).toEqual(['wss://relay.example.com']);
+    expect(JSON.stringify(profileQuestions[0]!.filters)).not.toContain(me);
+  });
+
+  it('signed in (and relays set) while the comments were being read: the profile question is put as things are then', async () => {
+    const me = getPublicKey(alice);
+    let signedIn = false;
+    const reader = new FakeReader([sign(alice, 1, about, 'Mine'), sign(bob, 1, about, 'Theirs')]);
+    const query = reader.query.bind(reader);
+    // Signed in, with relays set, as the comments came.
+    reader.query = (relays, filters, options) => { if (!filters.some((f) => f.kinds?.includes(0))) signedIn = true; return query(relays, filters, options); };
+    const list = await fetchList(target, {
+      relays: ['wss://fallback.example.com', 'wss://relay.fountain.fm'], reader, now: NOW,
+      profileRelays: () => (signedIn ? ['wss://mine.example.com'] : ['wss://fallback.example.com']),
+      own: () => (signedIn ? { pubkey: me, author: { name: 'Me', picture: '' } } : null),
+    });
+    const profiles = reader.asked.filter((q) => q.filters.some((f) => f.kinds?.includes(0)));
+    expect(profiles.map((q) => q.relays)).toEqual([['wss://mine.example.com']]);
+    expect(JSON.stringify(profiles[0]!.filters)).not.toContain(me);
+    expect(list.find((c) => c.text === 'Mine')!.author.name).toBe('Me');
+  });
+
   it('a profile from the future is not believed', async () => {
     const reader = new FakeReader([
       sign(alice, 1, about, 'Hi'),
@@ -596,10 +631,17 @@ describe('fetching', () => {
     expect(reader.calls).toHaveLength(1);
   });
 
-  it('reads from the app’s wss relays, else two public ones', () => {
-    expect(readRelays(['wss://relay.example.com', 'ws://insecure.example.com', 'https://example.com', 'nonsense', 'wss://relay.example.com'])).toEqual(['wss://relay.example.com']);
-    expect(readRelays([])).toEqual(FALLBACK_RELAYS);
+  it('reads from the app’s wss relays, else two public ones, and Fountain’s either way', () => {
+    expect(readRelays(['wss://relay.example.com', 'ws://insecure.example.com', 'https://example.com', 'nonsense', 'wss://relay.example.com'])).toEqual(['wss://relay.example.com', 'wss://relay.fountain.fm']);
+    expect(readRelays([])).toEqual([...FALLBACK_RELAYS, 'wss://relay.fountain.fm']);
     expect(FALLBACK_RELAYS.length).toBeLessThanOrEqual(2);
+    // Fountain's once, even if configured too; at most six configured ones besides.
+    expect(readRelays(['wss://relay.fountain.fm', 'wss://a.example'])).toEqual(['wss://relay.fountain.fm', 'wss://a.example']);
+    expect(readRelays(Array.from({ length: 9 }, (_, i) => `wss://r${i}.example`))).toHaveLength(7);
+    // Read from only: the configured list itself (posting, status, the account) is left as it is.
+    const configured = ['wss://relay.example.com'];
+    readRelays(configured);
+    expect(configured).toEqual(['wss://relay.example.com']);
   });
 });
 
@@ -619,6 +661,35 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     expect(store(new FakeReader()).enabled).toBe(false);
     c.setEnabled(true);
     expect(store(new FakeReader()).enabled).toBe(true);
+  });
+
+  it('comments are read with Fountain’s relay too; profiles of your relays only, never with your own key', async () => {
+    const me = getPublicKey(alice);
+    const reader = new FakeReader([sign(alice, 1, about, 'Mine'), sign(bob, 1, about, 'Theirs')]);
+    const c = new Comments({ storage, relays: () => ['wss://relay.example.com'], reader, own: () => ({ pubkey: me, author: { name: 'Me', picture: '' } }) });
+    c.markListed(SHOW.key, 'podcastindex');
+    c.open(ep(), SHOW);
+    await settle();
+    const [notes, profiles] = reader.asked;
+    expect(notes!.relays).toEqual(['wss://relay.example.com', 'wss://relay.fountain.fm']);
+    expect(profiles!.relays).toEqual(['wss://relay.example.com']);
+    expect(profiles!.filters[0]!.authors).toEqual([getPublicKey(bob)]);
+  });
+
+  it('signed in with no relays set when the read began, relays and account set before the comments came: your key goes nowhere, the profiles to your relays', async () => {
+    const me = getPublicKey(alice);
+    let relays: string[] = [], signedIn = false;
+    const reader = new FakeReader([sign(alice, 1, about, 'Mine'), sign(bob, 1, about, 'Theirs')]);
+    const query = reader.query.bind(reader);
+    reader.query = (r, filters, options) => { if (!filters.some((f) => f.kinds?.includes(0))) { signedIn = true; relays = ['wss://mine.example.com']; } return query(r, filters, options); };
+    const c = new Comments({ storage, relays: () => relays, reader, own: () => (signedIn ? { pubkey: me, author: { name: 'Me', picture: '' } } : null) });
+    c.markListed(SHOW.key, 'podcastindex');
+    c.open(ep(), SHOW);
+    await settle();
+    const [notes, profiles] = reader.asked;
+    expect(notes!.relays).toEqual([...FALLBACK_RELAYS, 'wss://relay.fountain.fm']);
+    expect(profiles!.relays).toEqual(['wss://mine.example.com']);
+    expect(profiles!.filters[0]!.authors).toEqual([getPublicKey(bob)]);
   });
 
   it('off: no request at all', async () => {
@@ -1100,11 +1171,13 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     expect(a.isListed('https://shows.example.com/2000') && b.isListed('https://shows.example.com/1999')).toBe(true);
   });
 
-  it('a show without a guid: replies to its socialInteract root are still found', async () => {
-    const noGuid = { ...SHOW, podcastGuid: undefined } as Show;
+  it('a show without a guid (added by address, turned on): replies to its socialInteract root are still found', async () => {
+    // (A directory show without one has the spec's derived guid: tests/podcast-guid.test.ts.)
+    const noGuid = { ...SHOW, key: 'https://typed.example.com/feed.xml', feedUrl: 'https://typed.example.com/feed.xml', podcastGuid: undefined } as Show;
     const reader = new FakeReader([sign(alice, 1, [['e', ROOT, '', 'root']], 'Reply to the show'), sign(bob, 1, about, 'Ids only')]);
     const c = store(reader);
-    const s = c.open(ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }), noGuid);
+    c.setShowAllowed(noGuid.key, true);
+    const s = c.open(ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }, noGuid), noGuid);
     await settle();
     expect(s.state.status).toBe('ready');
     expect(s.state.comments.map((x) => x.text)).toEqual(['Reply to the show']);
@@ -1252,11 +1325,11 @@ describe('on screen', () => {
     return store;
   }
 
-  async function render(reader: RelayReader, options: { enabled?: boolean; listed?: boolean; focus?: boolean; episode?: Episode; denied?: boolean } = {}) {
+  async function render(reader: RelayReader, options: { enabled?: boolean; listed?: boolean; focus?: boolean; episode?: Episode; denied?: boolean; limit?: number } = {}) {
     const store = useStore(reader, options);
     if (options.denied) store.notePublisher(SHOW.key, true); // a read of the feed said no
     const Part = (await import('../src/ui/parts/Comments.svelte')).default;
-    component = mount(Part, { target: document.body, props: { episode: options.episode ?? ep(), show: SHOW, focus: options.focus ?? false } });
+    component = mount(Part, { target: document.body, props: { episode: options.episode ?? ep(), show: SHOW, focus: options.focus ?? false, limit: options.limit } });
     flushSync();
     await settle();
   }
@@ -1276,6 +1349,26 @@ describe('on screen', () => {
     expect(rows[0]!.textContent).toContain('2 min ago');
     expect(rows[0]!.querySelector('b, a')).toBeNull();
     expect(rows[0]!.textContent).toContain('<b>bold?</b> https://example.com');
+  });
+
+  it('inline (the episode page): the newest three, then All comments (n) shows the rest, the focus on the fourth', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    await render(new FakeReader(['One', 'Two', 'Three', 'Four', 'Five'].map((text, i) => sign(i % 2 ? bob : alice, 1, about, text, now - 60 * (i + 1)))), { limit: 3 });
+    const rows = () => [...document.querySelectorAll<HTMLElement>('[data-key^="comment-"]')].map((r) => r.querySelector('.text')!.textContent);
+    expect(rows()).toEqual(['One', 'Two', 'Three']);
+    const all = document.querySelector<HTMLElement>('[data-key="comments-all"]')!;
+    expect(all.textContent).toBe('All comments (5)');
+    all.click();
+    await settle();
+    expect(rows()).toEqual(['One', 'Two', 'Three', 'Four', 'Five']);
+    expect((document.activeElement as HTMLElement).dataset.key).toBe('comment-3');
+    expect(document.querySelector('[data-key="comments-all"]')).toBeNull();
+  });
+
+  it('inline, with three or fewer: no All comments', async () => {
+    await render(new FakeReader([sign(alice, 1, about, 'Only one')]), { limit: 3 });
+    expect(document.querySelectorAll('[data-key^="comment-"]')).toHaveLength(1);
+    expect(document.querySelector('[data-key="comments-all"]')).toBeNull();
   });
 
   it('says when there are none, and fails quietly', async () => {
@@ -1395,7 +1488,11 @@ describe('on screen', () => {
     reader.calls[1]?.answer([]);
     await settle();
     expect(button().disabled).toBe(false);
-    expect(button().textContent).toContain('Comments (1)');
+    expect(button().textContent).toContain('All comments (1)');
+    // The newest (up to three) are shown under the buttons, to glance at: not stops for the remote.
+    const said = document.querySelector('[data-key="np-said"]')!;
+    expect(said.textContent).toContain('Hi');
+    expect(said.querySelectorAll('[data-focusable]')).toHaveLength(0);
     app.player.episode = null;
   });
 

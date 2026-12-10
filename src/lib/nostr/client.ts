@@ -28,6 +28,8 @@ export interface PublishOptions {
   signal?: AbortSignal;
   /** Signed, and about to go to the relays: from here on it cannot be called back. */
   onSending?: () => void;
+  /** Asked at the last moment, after signing: false, and it is not posted (the signed-in account changed meanwhile). */
+  stillFor?: () => boolean;
 }
 
 /** The event and nothing else: whatever more a signer adds is not the person's to have posted. */
@@ -108,6 +110,19 @@ export class NostrClient {
     return standard(event);
   }
 
+  /**
+   * Another window changed what is saved (paired, unpaired, allowed posting): take it as it is
+   * now. The same pairing keeps its session (the same object: a post waiting for the phone goes
+   * on); a signer for a pairing that is no longer the saved one is let go.
+   */
+  reload(): void {
+    const loaded = this.#storage.load(), was = this.session, now = loaded.session;
+    const same = !!was && !!now && was.clientSecret === now.clientSecret && was.userPubkey === now.userPubkey && was.bunker.pubkey === now.bunker.pubkey;
+    if (!same && this.#signer) { const old = this.#signer; this.#signer = null; void old.close?.().catch(() => undefined); }
+    this.session = same ? was : now;
+    this.settings = loaded.settings;
+  }
+
   approve(now = Date.now()): void {
     this.settings = { ...this.settings, approvedAt: now };
     this.#save();
@@ -147,7 +162,7 @@ export class NostrClient {
    * being waited for posts nothing, even if it signs later. Once the post is on its way to the
    * relays it is too late, and the real result is returned.
    */
-  async publish(template: EventTemplate, { signal, onSending }: PublishOptions = {}): Promise<{ event: VerifiedEvent; result: PublishResult }> {
+  async publish(template: EventTemplate, { signal, onSending, stillFor }: PublishOptions = {}): Promise<{ event: VerifiedEvent; result: PublishResult }> {
     const session = this.session;
     if (!session) throw new NostrNotReady('Pair a Nostr signer first (Settings → Nostr)');
     if (!this.approved) throw new NostrNotReady('Posting has not been approved yet');
@@ -160,6 +175,7 @@ export class NostrClient {
     // The last moment it can be stopped.
     if (this.session !== session) throw new NostrCancelled('Not posted: the signer was unpaired');
     if (signal?.aborted) throw new NostrCancelled('Not posted');
+    if (stillFor && !stillFor()) throw new NostrCancelled('Not posted: the signed-in account changed');
     onSending?.();
     const result = await this.#publisher.publish(event, this.#relays());
     if (!result.ok.length) throw new Error('No relay accepted the post');
@@ -167,8 +183,10 @@ export class NostrClient {
   }
 }
 
+export const NOSTR_KEY = 'sofa-podcasts:nostr';
+
 /** Keep the session and settings in localStorage (this app's browser profile). */
-export function localNostrStorage(storage: Pick<Storage, 'getItem' | 'setItem'>, key = 'sofa-podcasts:nostr'): NostrStorage {
+export function localNostrStorage(storage: Pick<Storage, 'getItem' | 'setItem'>, key = NOSTR_KEY): NostrStorage {
   return {
     load() {
       try {

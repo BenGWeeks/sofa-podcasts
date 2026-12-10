@@ -300,13 +300,51 @@ pressed the button (its bar shows). Don't run this on a PC whose other users you
 
 ### Nostr pairing (optional)
 
-1. Settings → Nostr → **Pair signer**. A `nostrconnect://` QR code appears.
+1. **Sign in** at the top right (or Settings → Nostr → **Pair signer**). A `nostrconnect://`
+   QR code appears. Signing in posts nothing, and the TV never holds your private key.
 2. Scan it with your signer app (for example Amber) and approve. Or choose **Use bunker://**
    and paste a `bunker://` string from your signer.
 3. Choose **Allow posting**: Nostr posts are public and permanent, so nothing is posted until
    you allow it (the first Share asks too).
 
 Relays come from `NOSTR_RELAYS` in `.env` (wss:// only).
+
+Once signed in, the top right shows your picture and name from your Nostr profile (kind 0:
+display name, else name, else a short npub). It is read only from those configured relays, once
+the server's config has loaded (with none configured, or the server not answering, it isn't
+asked for, and the short npub shows). It is asked once while you are signed in, and kept on the
+TV for the last four accounts. The picture is shown only from a public https address, loaded
+straight from there without a referrer. Pressing it opens a menu with **Nostr settings** and
+**Sign out**, which asks first, then forgets the pairing (the same as Unpair) and what the TV
+kept of your profile: signing in again reads it afresh.
+
+Sign out, Unpair, Allow posting, Share and the account menu each act only for the account
+signed in when they were opened: if another window pairs someone else or signs out meanwhile,
+they close and say "Signed-in account changed".
+
+Comments on episodes are read from those relays and also from Fountain's, `wss://relay.fountain.fm`,
+where most podcast comments are. That relay is only read from, for comments: nothing is posted
+to it, and it is never asked about your account or your "now listening" status.
+
+Comments show where you listen: the newest three under Now playing and on an episode's page,
+with **All comments (n)** for the rest. Home has two rows from Nostr, when comments are on and
+Podcast Index can be asked (a key, and its switch on in Settings → Discovery):
+
+- **On Nostr now**: episodes people wrote about in the last two weeks (kind 1 and kind 1111
+  notes tagged `k=podcast:item:guid`), newest first, each with how many notes. Each is looked
+  up in Podcast Index by its show's `podcast:guid` and its own guid; one it can't name, or whose
+  publisher said no to comments, is left out. OK opens the episode.
+- **From people you follow** (signed in only): the same, by the people on your follow list
+  (kind 3), with who wrote it. Your key is sent only to read that list, and only to the
+  configured relays; the relays are then asked about the people you follow.
+
+Everything is read only, within the comments' limits (relays, events, characters, time), every
+note signature-checked, and shown as plain text.
+
+A show whose feed has no `podcast:guid` is matched by the guid the Podcasting 2.0 spec derives
+from its feed address (or Podcast Index's guid for it), but only for shows opened from a public
+directory (Apple or Podcast Index). A show added by its address never is: the derived guid is a
+hash of the address, and a private feed's address could be guessed back from it.
 
 ## Run it on the TV, inside Sofa
 

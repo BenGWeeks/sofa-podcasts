@@ -3,7 +3,7 @@
   import { api } from '../../lib/api.ts';
   import { app } from '../../lib/app.svelte.ts';
   import { focusEl } from '../../lib/nav/focus.ts';
-  import { isArrow } from '../../lib/nav/keys.ts';
+  import { isArrow, zeroOpensNowPlaying } from '../../lib/nav/keys.ts';
   import { openShow, openSummary } from '../actions.ts';
   import Grid from '../parts/Grid.svelte';
   import Keyboard from '../parts/Keyboard.svelte';
@@ -13,6 +13,8 @@
   let { query = '' }: { query?: string } = $props();
   // The screen is rebuilt for each new deep link, so the first query is all it needs.
   const initial = untrack(() => query);
+  /** The remote's 0 opens Now Playing from the results, the tabs and the bar; in the keyboard it types a 0. */
+  const zeroHere = (e: KeyboardEvent) => zeroOpensNowPlaying(e, { episode: !!app.player.episode, dialogs: app.router.dialogs.length, screen: 'search' });
   /** Back from a result: the same words, the same results (and the App focuses the same one). */
   interface Kept { text: string; searched: string; results: PodcastSummary[]; phase: 'idle' | 'loading' | 'ready' | 'error' | 'off' }
   const entry = untrack(() => app.router.current);
@@ -76,7 +78,7 @@
 <section class="search" aria-busy={phase === 'loading'}>
   <div class="kb">
     <h1>Search</h1>
-    <Keyboard bind:value={text} submitLabel="Search" onsubmit={run} keyPrefix="search" autofocus={!results.length} onmic={app.config.dictation ? listen : undefined} />
+    <Keyboard bind:value={text} submitLabel="Search" onsubmit={run} keyPrefix="search" autofocus={!results.length} onmic={app.config.dictation ? listen : undefined} leaves={zeroHere} />
   </div>
   <div class="results" bind:this={resultsEl}>
     {#if phase === 'loading'}

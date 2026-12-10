@@ -8,6 +8,9 @@
   import Artwork from '../parts/Artwork.svelte';
   import Icon from '../parts/Icon.svelte';
   import SkipIcon from '../parts/SkipIcon.svelte';
+  import Avatar from '../parts/Avatar.svelte';
+  import { ago } from '../../lib/ago.ts';
+  import { sats } from '../actions.ts';
   import type { CommentsState } from '../../lib/comments.svelte.ts';
   import { comments } from '../comments.ts';
 
@@ -18,8 +21,9 @@
   const video = $derived(!!p.episode?.isVideo);
   const toc = $derived(tocChapters(p.chapters));
   const fraction = $derived(p.duration ? Math.min(1, p.position / p.duration) : 0);
-  /** Comments from Nostr on what is playing (read-only): the count, and a way to read them. */
+  /** Comments from Nostr on what is playing (read-only): the newest three, the count, and a way to read them. */
   let said = $state.raw<CommentsState | null>(null);
+  const newest = $derived(said && (said.status === 'ready' || said.status === 'ready-partial') ? said.comments.slice(0, 3) : []);
   $effect.pre(() => {
     if (!p.episode) { said = null; return; }
     // The library's latest copy, not the one the player kept: a feed read since may have said no.
@@ -57,7 +61,7 @@
     <button class="btn primary" data-focusable data-autofocus onclick={() => router.back()}>Back</button>
   </section>
 {:else}
-  <section class="np" class:video class:hidden={video && !controlsVisible}>
+  <section class="np" class:video class:with-said={!video && newest.length > 0} class:hidden={video && !controlsVisible}>
     {#if !video}
       <div class="backdrop" style:background-image={p.artwork ? `url("${p.artwork.replace(/"/g, '%22')}")` : 'none'}></div>
       <div class="cover">
@@ -98,10 +102,18 @@
         <button class="btn" data-focusable data-key="np-queue" onclick={() => router.openTab({ name: 'library' })}><Icon name="queue" />Up next ({upNext})</button>
         <!-- Whenever a way to tip is on: Boost's own read of the feed decides if this show can be tipped (never saved data). -->
         {#if (QR_BOOSTS || WALLET)}<button class="btn" data-focusable data-key="np-boost" disabled={!p.episode} onclick={() => router.openDialog({ kind: 'boost', episode: p.episode!, show: p.show })}><Icon name="bolt" />Boost</button>{/if}
-        <button class="btn" data-focusable data-key="np-share" onclick={() => router.openDialog({ kind: 'share', episode: p.episode!, show: p.show })}><Icon name="share" />Share</button>
-        {#if said && (said.status === 'loading' || said.status === 'ready' || said.status === 'ready-partial' || said.status === 'failed')}<button class="btn" data-focusable data-key="np-comments" disabled={!said.comments.length} onclick={() => router.openDialog({ kind: 'episode', episode: p.episode!, show: p.show, focus: 'comments' })}><Icon name="comments" />Comments{said.comments.length ? ` (${said.comments.length})` : ''}</button>{/if}
+        <button class="btn" data-focusable data-key="np-share" onclick={() => router.openDialog({ kind: 'share', episode: p.episode!, show: p.show, pairing: app.pairing })}><Icon name="share" />Share</button>
+        {#if said && (said.status === 'loading' || said.status === 'ready' || said.status === 'ready-partial' || said.status === 'failed')}<button class="btn" data-focusable data-key="np-comments" disabled={!said.comments.length} onclick={() => router.openDialog({ kind: 'episode', episode: p.episode!, show: p.show, focus: 'comments' })}><Icon name="comments" />{said.comments.length ? `All comments (${said.comments.length}${said.comments.length >= 50 ? '+' : ''})` : 'Comments'}</button>{/if}
       </div>
     </div>
+    <!-- The newest three, to glance at (All comments, above, reads them all). Plain text. -->
+    {#if !video && newest.length}
+      <ol class="said" aria-label="Latest comments from Nostr" data-key="np-said">
+        {#each newest as c (c.id)}
+          <li><Avatar picture={c.author.picture} name={c.author.name} size="3.2rem" /><p><span class="name"><bdi>{c.author.name}</bdi></span><span class="muted small">{ago(c.createdAt)}</span><span class="text"><bdi>{c.text || (c.sats ? `⚡ ${sats(c.sats)}` : '')}</bdi></span></p></li>
+        {/each}
+      </ol>
+    {/if}
   </section>
 {/if}
 
@@ -131,6 +143,14 @@
   .big { min-width: 8rem; min-height: 6.4rem; }
   .big :global(.icon) { width: 3rem; height: 3rem; }
   .extras .btn { font-size: 1.45rem; }
+  /* With comments: a strip of the newest three along the bottom, under the cover and the controls. */
+  .with-said { grid-template-columns: 34rem 1fr; grid-template-rows: 1fr auto; align-items: center; row-gap: 2.4rem; padding-block: 4rem 3.6rem; }
+  .with-said .panel { gap: 1.4rem; }
+  .said { grid-column: 1 / -1; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.4rem; }
+  .said li { display: grid; grid-template-columns: 3.2rem 1fr; gap: 1.2rem; align-items: start; padding: 1.2rem 1.4rem; border-radius: var(--radius); background: rgba(15, 18, 22, 0.72); }
+  .said p { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 1rem; row-gap: 0.2rem; min-width: 0; }
+  .said .name { font-weight: 700; font-size: var(--text-min); white-space: nowrap; max-width: 70%; overflow: hidden; text-overflow: ellipsis; }
+  .said .text { flex-basis: 100%; color: var(--muted); font-size: var(--text-min); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
   .btn:disabled { opacity: 0.4; }
   /* Video: the picture fills the screen; the controls sit along the bottom. */
   .video { grid-template-columns: 1fr; align-items: end; padding: 0 6rem 4rem; background: linear-gradient(transparent 45%, rgba(0, 0, 0, 0.85)); }
