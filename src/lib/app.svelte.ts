@@ -182,7 +182,6 @@ class App {
     void this.status.playing({
       title: episode.title,
       by: show?.title ?? '',
-      link: publicLink(episode, show),
       remainingSeconds: (Math.max(0, (p.duration || episode.duration) - p.position)) / (p.rate || 1),
     });
     // Streaming sats.

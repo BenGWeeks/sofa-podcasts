@@ -288,8 +288,9 @@ music player.
   only if it is a proper one (a UUID).
 - **Switching Now listening off**, or unpairing, also stops a status that is still waiting to be
   signed. Only the empty one that clears it is posted after that.
-- **Now listening (NIP-38)**: kind 30315 with `d` = `"music"`, an `r` tag linking to the
-  episode, and a NIP-40 `expiration`. Why `music` and not `general`: NIP-38 defines `general` as
+- **Now listening (NIP-38)**: kind 30315 with `d` = `"music"` and a NIP-40 `expiration`. It
+  has the names of the episode and the show, and never a web address, not even one in a title: it
+  is posted with nobody looking, and a paid feed's pages can be the listener's own. Why `music` and not `general`: NIP-38 defines `general` as
   the status a person sets by hand ("Working", "Hiking"), so writing to it would overwrite
   theirs; `music` is defined as "what you are currently listening to", set live by a player and
   expiring when playback stops, and clients already show it as "listening to". (NIP-38 allows
@@ -365,6 +366,20 @@ Not yet:
 - OPML export (the code exists, `toOpml`, but no button yet).
 - Nostr: showing other people's boosts and comments; zaps (NIP-57) instead of keysend.
 - A balance display for the wallet (`get_balance` is allowed but not shown).
+
+### Known issues
+
+All rare, and left for later:
+
+- If saving fails while a show is opened during a refresh, and the TV then restarts within half a
+  minute, an episode its feed has just dropped can be missing from Continue listening.
+- An episode that has played, is added to Up next again and then won't play leaves Up next anyway.
+- The browser's own Back button (not the remote's Back) doesn't give up a pairing that was started
+  by typing a `bunker://` address.
+- In a feed over 5 MB, a date written inside old show notes can make the app keep the oldest
+  episodes instead of the newest.
+- An episode marked played by hand in an early version (commit 14f3243 or before) starts near where
+  it was left when played again, not at the beginning.
 
 ## Licence
 

@@ -8,14 +8,28 @@ import { MockPublisher } from '../src/lib/nostr/publisher.ts';
 import { PERMISSIONS, connectBunker, looksLikePrivateKey, pairingUri, startPairing, type SavedSession, type Signer } from '../src/lib/nostr/signer.ts';
 import { MAX_STATUS_TTL, StatusController, clearedStatus, listeningStatus } from '../src/lib/nostr/status.ts';
 
-const item = { title: 'Episode 7', by: 'The Example Hour', link: 'https://example.com/ep7', remainingSeconds: 600 };
+const item = { title: 'Episode 7', by: 'The Example Hour', remainingSeconds: 600 };
+const shared = { ...item, link: 'https://example.com/ep7' };
 
 describe('NIP-38 now listening', () => {
-  it('uses the music slot, links the episode and expires when it ends', () => {
+  it('uses the music slot, names the episode and expires when it ends', () => {
     const e = listeningStatus(item, 1000);
     expect(e.kind).toBe(30315);
-    expect(e.tags).toEqual([['d', 'music'], ['r', 'https://example.com/ep7'], ['expiration', '1600']]);
+    expect(e.tags).toEqual([['d', 'music'], ['expiration', '1600']]);
     expect(e.content).toBe('Episode 7 – The Example Hour');
+  });
+
+  it('never carries a web address, whatever the titles hold', () => {
+    const addresses = ['https://paid.example/u/abc', 'HTTP://paid.example', 'feed://paid.example/abc', '(https://me:pw@paid.example/x?token=abc)', 'www.paid.example', 'paid.example/u/abc', 'me:pw@paid.example/abc', 'paid.example?token=abc', 'paid.example:8080/abc', 'see:https://paid.example/abc'];
+    for (const address of addresses) {
+      for (const [title, by, text] of [[`One ${address} two`, 'Show', 'One two – Show'], ['One', `Show ${address}`, 'One – Show'], [address, 'Show', 'Show'], [`One\n${address}`, '', 'One'], [address, address, 'A podcast']] as const) {
+        const e = listeningStatus({ title, by, remainingSeconds: 600 }, 1000);
+        expect(e.content, address).toBe(text);
+        expect(JSON.stringify(e), address).not.toMatch(/paid\.example|abc/i);
+        expect(e.tags.map(([name]) => name)).toEqual(['d', 'expiration']);
+      }
+    }
+    expect(listeningStatus({ title: '9/11, and/or 3.5/10: Booking.com & Node.js', by: 'U.S. News', remainingSeconds: 1 }, 1).content).toBe('9/11, and/or 3.5/10: Booking.com & Node.js – U.S. News');
   });
 
   it('never claims more than 30 minutes ahead', () => {
@@ -82,7 +96,7 @@ describe('NIP-38 now listening', () => {
 
 describe('notes', () => {
   it('shares an episode with the time and NIP-73 ids', () => {
-    const n = shareNote({ ...item, position: 754, itemGuid: 'ep-7', showGuid: 'show-guid' }, 10);
+    const n = shareNote({ ...shared, position: 754, itemGuid: 'ep-7', showGuid: 'show-guid' }, 10);
     expect(n.kind).toBe(1);
     expect(n.content).toBe('Listening to “Episode 7” from The Example Hour (at 12:34)\n\nhttps://example.com/ep7');
     expect(n.tags).toContainEqual(['i', 'podcast:item:guid:ep-7', 'https://example.com/ep7']);
@@ -90,7 +104,7 @@ describe('notes', () => {
   });
 
   it('boost notes carry the amount and message', () => {
-    const n = boostNote(item, 2100, 'Loved it', 10);
+    const n = boostNote(shared, 2100, 'Loved it', 10);
     expect(n.content).toContain('2,100 sats');
     expect(n.content).toContain('“Loved it”');
   });
@@ -129,12 +143,12 @@ describe('NostrClient posting rules', () => {
   it('posts nothing until paired and approved', async () => {
     const pub = new MockPublisher();
     const client = new NostrClient(memoryStorage(), pub, () => ['wss://relay.example.com'], () => fakeSigner());
-    await expect(client.publish(shareNote(item, 1))).rejects.toThrow(NostrNotReady);
+    await expect(client.publish(shareNote(shared, 1))).rejects.toThrow(NostrNotReady);
     client.adopt(fakeSigner(), saved);
-    await expect(client.publish(shareNote(item, 1))).rejects.toThrow(/approved/);
+    await expect(client.publish(shareNote(shared, 1))).rejects.toThrow(/approved/);
     expect(pub.sent).toHaveLength(0);
     client.approve();
-    const { event } = await client.publish(shareNote(item, 1));
+    const { event } = await client.publish(shareNote(shared, 1));
     expect(verifyEvent(event)).toBe(true);
     expect(pub.sent).toHaveLength(1);
   });
@@ -143,7 +157,7 @@ describe('NostrClient posting rules', () => {
     const client = new NostrClient(memoryStorage(), new MockPublisher(), () => ['wss://r.example'], () => fakeSigner(generateSecretKey()));
     client.adopt(fakeSigner(generateSecretKey()), saved);
     client.approve();
-    await expect(client.publish(shareNote(item, 1))).rejects.toThrow(/someone else/);
+    await expect(client.publish(shareNote(shared, 1))).rejects.toThrow(/someone else/);
   });
 
   it('status sharing needs pairing, approval and the switch; unpair forgets approval', async () => {
@@ -174,7 +188,7 @@ describe('NostrClient posting rules', () => {
     const client = new NostrClient(memoryStorage(), pub, () => ['wss://r.example'], () => signer);
     client.adopt(signer, saved);
     client.approve();
-    await expect(client.publish(shareNote(item, 1))).rejects.toThrow(/changed the post/);
+    await expect(client.publish(shareNote(shared, 1))).rejects.toThrow(/changed the post/);
     expect(pub.sent).toHaveLength(0);
   });
 
@@ -192,13 +206,13 @@ describe('NostrClient posting rules', () => {
     const client = new NostrClient(memoryStorage(), pub, () => ['wss://r.example']);
     client.adopt(slow.signer, saved);
     client.approve();
-    const posting = client.publish(shareNote(item, 1), { signal: stop.signal });
+    const posting = client.publish(shareNote(shared, 1), { signal: stop.signal });
     stop.abort();
     await expect(posting).rejects.toThrow(NostrCancelled);
     slow.sign();
     await flush();
     expect(pub.sent).toHaveLength(0);
-    await expect(client.publish(shareNote(item, 1), { signal: stop.signal })).rejects.toThrow(NostrCancelled);
+    await expect(client.publish(shareNote(shared, 1), { signal: stop.signal })).rejects.toThrow(NostrCancelled);
   });
 
   it('is asked once more right before the relays, and says when it is too late to stop', async () => {
@@ -208,12 +222,12 @@ describe('NostrClient posting rules', () => {
     const client = new NostrClient(memoryStorage(), pub, () => ['wss://r.example']);
     client.adopt(signer, saved);
     client.approve();
-    await expect(client.publish(shareNote(item, 1), { signal: stop.signal, onSending })).rejects.toThrow(NostrCancelled);
+    await expect(client.publish(shareNote(shared, 1), { signal: stop.signal, onSending })).rejects.toThrow(NostrCancelled);
     expect(onSending).not.toHaveBeenCalled();
     expect(pub.sent).toHaveLength(0);
     client.adopt(fakeSigner(), saved);
     const late = new AbortController();
-    await client.publish(shareNote(item, 1), { signal: late.signal, onSending: () => { expect(pub.sent).toHaveLength(0); late.abort(); } });
+    await client.publish(shareNote(shared, 1), { signal: late.signal, onSending: () => { expect(pub.sent).toHaveLength(0); late.abort(); } });
     expect(pub.sent).toHaveLength(1);
   });
 
@@ -223,7 +237,7 @@ describe('NostrClient posting rules', () => {
     const client = new NostrClient(memoryStorage(), pub, () => ['wss://r.example']);
     client.adopt(signer, saved);
     client.approve();
-    await client.publish(shareNote(item, 1));
+    await client.publish(shareNote(shared, 1));
     expect(Object.keys(pub.sent[0]!.event).sort()).toEqual(['content', 'created_at', 'id', 'kind', 'pubkey', 'sig', 'tags']);
     expect(verifyEvent(JSON.parse(JSON.stringify(pub.sent[0]!.event)))).toBe(true);
   });
@@ -305,7 +319,7 @@ describe('NostrClient posting rules', () => {
     const client = new NostrClient(storage, pub, () => ['wss://r.example']);
     client.adopt(slow.signer, saved);
     client.approve();
-    const waiting = client.publish(shareNote(item, 1));
+    const waiting = client.publish(shareNote(shared, 1));
     const signNote = slow.sign;
     signNote(); // signed, but the answer arrives after unpairing
     const farewell = client.unpair(clearedStatus(5));

@@ -8,8 +8,11 @@
  * We publish podcast listening as "music". Using "general" would overwrite the status the person
  * set by hand in another client, and it is not meant to expire as playback moves on. "music" is
  * the live listening slot that clients already show as "listening to"; NIP-38 allows other `d`
- * values ("podcast") but no client would show them. So: `d` = "music", an `r` tag linking to the
- * episode, and a NIP-40 `expiration`; an empty status clears it when playback stops.
+ * values ("podcast") but no client would show them. So: `d` = "music" and a NIP-40
+ * `expiration`; an empty status clears it when playback stops.
+ *
+ * It never carries a web address, though NIP-38 allows a link: it is posted with nobody looking,
+ * and a paid feed's pages can be the listener's own, which no rule can tell for certain.
  */
 import type { EventTemplate } from 'nostr-tools/pure';
 
@@ -21,8 +24,6 @@ export interface NowListening {
   title: string;
   /** Show (or artist). */
   by: string;
-  /** A web link to it, for the `r` tag. */
-  link?: string;
   /** Seconds left at the current speed (0 or less: unknown). */
   remainingSeconds: number;
 }
@@ -34,9 +35,16 @@ export const MIN_STATUS_TTL = 3 * 60;
 /** A live status is renewed when this little of it is left (so never sooner than two minutes after the last post). */
 export const RENEW_WITHIN = 60;
 
+/** "https://…", "www.…" and "example.com/…" (a name alone, such as "Booking.com", is only a name). */
+const ADDRESS = /:\/\/|\bwww\.|[\p{L}\p{N}-]\.\p{L}{2,}[/?#:]\S/iu;
+
+/** The text without the words that are, or hold, a web address. */
+function withoutAddresses(text: string): string {
+  return text.trim().split(/\s+/).filter((word) => !ADDRESS.test(word)).join(' ');
+}
+
 export function listeningContent(item: NowListening): string {
-  const title = item.title.trim(), by = item.by.trim();
-  return (by ? `${title} – ${by}` : title).slice(0, 280);
+  return ([item.title, item.by].map(withoutAddresses).filter(Boolean).join(' – ') || 'A podcast').slice(0, 280);
 }
 
 export function expiryFor(item: NowListening, nowSeconds: number): number {
@@ -45,9 +53,7 @@ export function expiryFor(item: NowListening, nowSeconds: number): number {
 }
 
 export function listeningStatus(item: NowListening, nowSeconds: number, slot: StatusSlot = 'music'): EventTemplate {
-  const tags = [['d', slot]];
-  if (item.link) tags.push(['r', item.link]);
-  tags.push(['expiration', String(expiryFor(item, nowSeconds))]);
+  const tags = [['d', slot], ['expiration', String(expiryFor(item, nowSeconds))]];
   return { kind: STATUS_KIND, created_at: nowSeconds, tags, content: listeningContent(item) };
 }
 
@@ -120,7 +126,7 @@ export class StatusController {
   playing(item: NowListening): Promise<void> {
     this.#cancelPause();
     if (!this.#deps.enabled()) return Promise.resolve();
-    const key = `${item.title}\u0001${item.by}\u0001${item.link ?? ''}`;
+    const key = `${item.title}\u0001${item.by}`;
     const now = this.#now();
     if (this.#live && this.#live.key === key && this.#live.expires - now > RENEW_WITHIN) return Promise.resolve();
     const event = listeningStatus(item, now, this.#deps.slot);
