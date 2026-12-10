@@ -13,7 +13,7 @@ ExecStart=/usr/bin/node server/main.ts
 Environment=PORT=5177
 Restart=on-failure
 RestartSec=3
-# The server only reads the project folder and writes nothing outside ~/.config/sofa-podcasts.
+# The server only reads the project folder. It writes one file: ~/.config/sofa-podcasts/charts.json.
 NoNewPrivileges=true
 PrivateTmp=true
 

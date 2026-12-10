@@ -14,15 +14,20 @@ It is its own app with its own design, and is not affiliated with any other podc
 
 ## What it does
 
-- **10-foot interface.** Everything works with arrows, OK and Back. A bright lime focus ring
-  shows where you are (the tab you are on is a raised panel with a lime bar, so it never looks
-  like the focus), each new screen puts the focus on its first useful item, and text is readable from the sofa (sized for 4K, nothing smaller than
-  24 px at 1080p). No hover-only controls. The only typing is search, with an on-screen keyboard
-  (a plugged-in keyboard and paste work too).
+- **10-foot interface.** Everything works with arrows, OK and Back. Lime means "you are
+  here": one lime outline on a card, or a lime button, and nothing else on the screen looks like
+  it. Each new screen puts the focus on its first useful item, and text is readable from the
+  sofa (sized for 4K, nothing smaller than 24 px at 1080p). No hover-only controls. The only
+  typing is search, with an on-screen keyboard (a plugged-in keyboard, paste and Sofa's own
+  keyboard work too: typed text followed by Enter searches).
+- **Home, Search, Library**, and a gear for Settings. Home always has something to play: what
+  you were listening to, new episodes and your shows, then the charts (Trending, News, Comedy,
+  True crime, History, Science). Library has Up next and your shows.
 - **Media keys.** Play/pause, next/previous and seek work through the browser's Media Session,
   which is also how Sofa's "now playing" (and Nod.ie) sees what's playing, over MPRIS.
-- **Discovery.** Search and trending from the [Podcast Index](https://podcastindex.org) API,
-  or Apple's keyless iTunes Search API and charts when no Podcast Index key is set. A feed
+- **Discovery.** Search and charts from the [Podcast Index](https://podcastindex.org) API, or
+  Apple's keyless iTunes Search API and charts when no Podcast Index key is set. The last good
+  charts are kept on disk and shown at once, so Home works when Apple's feeds don't. A feed
   address typed into Search opens that feed.
 - **Library.** Subscribe and unsubscribe; OPML import; new episodes across your shows; per-show
   episode lists; played/unplayed; resume where you left off; an Up next queue that plays on by
@@ -31,8 +36,9 @@ It is its own app with its own design, and is not affiliated with any other podc
   Podcasting 2.0 chapters (with chapter art, and next/previous jump by chapter), and
   transcripts shown as a big "lyrics" view of the line being spoken. Full-screen Now playing
   with artwork.
-- **Value for value (Lightning).** Reads `podcast:value` blocks (recipients and splits).
-  Boosts with an optional message, and streaming sats per minute, paid through Nostr Wallet
+- **Value for value (Lightning): locked off in this version.** The code is here, but nothing
+  can pay and the screens don't show it; see [Payments are locked off](#payments-are-locked-off).
+  When unlocked: reads `podcast:value` blocks (recipients and splits). Boosts with an optional message, and streaming sats per minute, paid through Nostr Wallet
   Connect: keysend to node recipients, or LNURL-pay for Lightning-address recipients.
   Off by default, with a daily budget (see [Payment safety](#payment-safety)).
 - **Nostr.** "Now listening" status (NIP-38), a Share button (kind 1 note with the episode
@@ -68,10 +74,13 @@ screen. Never commit `.env`.
 3. Restart the server. Settings → About says "discovery via Podcast Index".
 
 The secret stays on the local server, which signs each request: it is never sent to the page.
-Without a key, search uses Apple's iTunes Search API and trending uses Apple's podcast charts
-for `PODCAST_COUNTRY` (default `gb`).
+Without a key, search uses Apple's iTunes Search API and the charts come from Apple's iTunes RSS
+feeds for `PODCAST_COUNTRY` (default `gb`), then Apple's newer marketing feed if that fails.
 
-### A wallet for boosts and streaming sats (optional)
+### A wallet for boosts and streaming sats (not in this version)
+
+This is how it will work once payments are unlocked. Until then `NWC_URL`, `NWC_MOCK` and
+`DAILY_BUDGET_SATS` are ignored.
 
 1. In a wallet that offers **Nostr Wallet Connect** (NWC), create a new connection for this app
    **with its own spending limit** (a budget in the wallet itself is the strongest cap).
@@ -149,7 +158,8 @@ How it fits with Sofa, using standard web APIs only:
   MPRIS. Sofa's "pause when going Home" uses the same.
 - **Your data**: subscriptions, progress, queue, settings, the Nostr pairing and a wallet
   string entered on screen live in the browser profile Sofa keeps for this app.
-  OPML files to import go in `~/.config/sofa-podcasts/import/`.
+  OPML files to import go in `~/.config/sofa-podcasts/import/`. The server keeps one file of its
+  own, `~/.config/sofa-podcasts/charts.json` (the last good charts).
 
 ## Remote
 
@@ -165,20 +175,22 @@ How it fits with Sofa, using standard web APIs only:
 
 ## Look and brand
 
-Sofa Podcasts is a KnowAll AI app and uses KnowAll's brand: lime `#9dfe0a` for focus and the
-main action (with ink `#0d1013` text on it), charcoal `#0f1216` and the panel greys
-`#1a2027` / `#232b34` / `#2d3641`, text `#f1f5f8` and mist `#b6c1cc`, all set in `src/app.css`.
+Sofa Podcasts is a KnowAll AI app and uses KnowAll's brand: lime `#9dfe0a` for the focus and
+the logo only, plus the progress bar on Now playing (with ink `#0d1013` text on it), charcoal `#0f1216` and the panel greys
+`#1a2027` / `#232b34` / `#2d3641`, text `#f1f5f8` and mist `#b6c1cc`, all set in `src/app.css`,
+with the whole focus style (`--focus*`) beside them. Surfaces are told apart by shade, not lines.
 The font is Mulish, bundled from `@fontsource-variable/mulish` and served by the app itself:
 the TV never calls a font host.
 
-The app's own mark is a sofa sending out sound waves, in lime on charcoal:
+The app's own mark is a sofa wearing headphones, in lime on charcoal, drawn to stay clear at
+32 pixels:
 
 | File | What |
 |---|---|
-| `assets/brand/logo.svg` | The mark (also `public/icon.svg`, the favicon, and drawn in the header) |
+| `assets/brand/logo.svg` | The mark (copied to `public/icon.svg`: the favicon, the header and Settings → About) |
 | `assets/brand/logo-512.png` | The mark, 512×512 |
-| `assets/brand/tile.png` | Sofa's launcher tile, 1280×800: the mark and "Sofa Podcasts" with a lime glow |
-| `assets/brand/build.py` | Rebuilds the PNGs and `tile.svg` (the wordmark as outlines, from the bundled Mulish) |
+| `assets/brand/tile.png` | Sofa's launcher tile, 1280×800: the mark and "Sofa Podcasts" |
+| `assets/brand/build.py` | Copies the favicon and rebuilds the PNGs and `tile.svg` (the wordmark as outlines, from the bundled Mulish) |
 | `public/brand/knowall*.png` | KnowAll AI's own logo, tinted, for the "by KnowAll AI" credit (header, Settings → About) |
 
 To rebuild after changing `logo.svg` (needs `rsvg-convert` and `uv`):
@@ -187,7 +199,21 @@ To rebuild after changing `logo.svg` (needs `rsvg-convert` and `uv`):
 uv run --with fonttools --with brotli --with uharfbuzz python assets/brand/build.py
 ```
 
+## Payments are locked off
+
+`PAYMENTS` in `shared/features.ts` is `false`, and it is a constant in the source on purpose:
+nothing in `.env`, in the browser's saved settings or in a link can turn it on. While it is off,
+the server has no wallet endpoint and never reads `NWC_URL`, no wallet is ever handed out, the
+payment service refuses every call, and the screens show no wallet, boost or streaming controls.
+`tests/payments-lock.test.ts` starts the whole app with old "payments on" settings to prove it.
+
+Before it is switched on: the wallet secret must stay in the server rather than reach the page,
+and the daily budget must be kept by the server, where neither a changed clock nor a cleared
+browser profile resets it.
+
 ## Payment safety
+
+How payments work once unlocked.
 
 All payments are made in the page, by one module (`src/lib/payments/service.ts`), and every
 rule is enforced there in code, not only in the screens:
@@ -237,11 +263,13 @@ music player.
   theirs; `music` is defined as "what you are currently listening to", set live by a player and
   expiring when playback stops, and clients already show it as "listening to". (NIP-38 allows
   other `d` values such as `podcast`, but no client would show them.) The status is posted when
-  an episode starts or resumes, refreshed before it expires, never claims more than 30 minutes
+  an episode starts or resumes, renewed in its last minute (never more than once every two minutes), never claims more than 30 minutes
   ahead (so a crashed player's status soon disappears), cleared with an empty status on stop,
   and after two minutes paused.
 - **Share**: a kind 1 note, "Listening to “Episode” from Show (at 12:34)", with the episode link
   and NIP-73 `i`/`k` tags (`podcast:item:guid`, `podcast:guid`). It shows you the note first.
+- **Never a private address**: paid feeds carry a personal token in their feed and audio
+  addresses, so those are never posted as a link or an id (`src/lib/public-links.ts`).
 - **Boosts to Nostr**: on the boost screen, "Also post on Nostr" (after posting is allowed).
 - Tests use a mock publisher and fake signers: they never reach a relay.
 
@@ -250,14 +278,15 @@ music player.
 `server/` is a small Node server with no dependencies of its own. It serves `dist/` and an
 API for the page, on 127.0.0.1 only:
 
-- `/api/search`, `/api/trending`: Podcast Index (signed here) or iTunes.
+- `/api/search`, `/api/trending?chart=`, `/api/feed-url?id=`: Podcast Index (signed here) or
+  Apple. The last good charts are saved in `~/.config/sofa-podcasts/charts.json`.
 - `/api/fetch?url=`: feeds, chapters, transcripts, OPML and Lightning-address lookups, which
   most podcast hosts don't allow a web page to fetch directly (no CORS). It refuses anything that
-  resolves to this machine or the home network (loopback, private, link-local and similar
-  addresses, `.local` names), re-checks every redirect, and has size and time limits. Text is
+  is not a public address (loopback, private, link-local and the like, however it is written,
+  including IPv4 hidden inside IPv6, and `.local` names), connects only to the addresses it
+  checked, checks every redirect the same way, and has size and time limits. Text is
   passed back as text, never as HTML.
 - `/api/opml/local`: OPML files in `~/.config/sofa-podcasts/import/`.
-- `/api/wallet/env`: `NWC_URL` from `.env`, for the app's own page.
 
 Every API call must name this server in its Host header, come from its own origin, and carry
 an `x-sofa-podcasts` header, so other websites open in a browser can't use it. Only GET is
@@ -267,7 +296,7 @@ accepted. Pages get a strict Content-Security-Policy.
 
 ```
 server/            local server: static files, discovery, guarded fetch, .env, redacting log
-shared/api.ts      types shared by server and page
+shared/            types shared by server and page, and features.ts (the payments lock)
 src/lib/feed/      RSS + Podcasting 2.0 parsing, OPML, chapters, transcripts
 src/lib/library/   subscriptions, progress, new episodes, Up next (pure rules + store)
 src/lib/payments/  value-for-value: splits, budget, NWC wallet, LNURL, payment service
@@ -290,8 +319,9 @@ discovery, and remote focus.
 Not yet:
 
 - Not yet tried on the TV with a real remote, a real wallet or a real signer. The UI has been
-  driven with arrow keys in a headless browser at 1920×1080, not yet on the TV.
-- Voice search (Sofa's voice assistant can already open `/?q=`).
+  driven with arrow keys in a headless browser at 1920×1080.
+- Payments ([locked off](#payments-are-locked-off)).
+- Voice search with a microphone button (Sofa's voice assistant can already open `/?q=`).
 - `podcast:valueTimeSplit` (value splits that change during an episode, such as for music in
   a show), `podcast:liveItem`, `podcast:alternateEnclosure`, `podcast:remoteItem` and
   Podcasting 2.0 "funding" links.
