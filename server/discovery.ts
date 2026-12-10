@@ -1,13 +1,16 @@
 /**
- * Search and trending: the Podcast Index API when a key is set (its secret stays on this
- * server and never reaches the page), otherwise Apple's public, keyless iTunes Search API.
+ * Search, Apple's charts and the Lightning shows.
  *
- * Charts are served from the last good copy at once and refreshed behind it. Sources are tried
- * in order, each with a short time limit: Podcast Index (with a key), Apple's iTunes RSS charts,
- * then Apple's newer marketing feed, which often hangs.
+ * Search: the Podcast Index API when a key is set and the page asks for it (the key and secret
+ * stay on this server and never reach the page), otherwise Apple's public, keyless iTunes Search.
+ *
+ * Apple's charts: Apple's iTunes RSS charts, then its newer marketing feed, which often hangs.
+ * The Lightning shows (with a key only): Podcast Index's feeds with a `podcast:value` block.
+ * Both are served from the last good copy at once and refreshed behind it, each source with a
+ * short time limit.
  */
 import { createHash } from 'node:crypto';
-import { CHARTS, type ChartId, type PodcastSummary } from '../shared/api.ts';
+import { CHARTS, type ChartId, type DiscoverySource, type PodcastSummary } from '../shared/api.ts';
 import { MemoryChartStore, type ChartStore } from './charts.ts';
 import { USER_AGENT } from './safe-fetch.ts';
 
@@ -24,6 +27,16 @@ export const CHART_TIMEOUT_MS = 5_000;
 /** A saved chart older than this is still served, and refreshed behind it. */
 export const CHART_FRESH_MS = 60 * 60_000;
 const CHART_SIZE = 40;
+/** Podcast Index's most popular value feeds asked for; the live, recent, English ones are kept. */
+export const LIGHTNING_POOL = 200;
+/** A Lightning show must have published within this long. */
+export const LIGHTNING_RECENT_S = 60 * 24 * 60 * 60;
+const LIGHTNING_KEY = 'podcastindex:lightning';
+
+/** Asked for the Lightning shows without a Podcast Index key. */
+export class NoPodcastIndexKey extends Error {
+  constructor() { super('Lightning shows need a Podcast Index key'); }
+}
 
 const PI = 'https://api.podcastindex.org/api/1.0';
 
@@ -67,8 +80,31 @@ export function fromPodcastIndex(json: unknown): PodcastSummary[] {
     };
     const guid = str(r.podcastGuid);
     if (guid) out.podcastGuid = guid;
+    if (hasValueBlock(r.value)) out.value = true;
     return [out];
   }));
+}
+
+/** Podcast Index's `value` field: a block with at least one destination. */
+const hasValueBlock = (v: unknown): boolean => {
+  const destinations = (v as { destinations?: unknown } | null)?.destinations;
+  return Array.isArray(destinations) && destinations.length > 0;
+};
+
+/**
+ * `/podcasts/bytag?podcast-value`: value feeds, most popular first. Kept in that order: those
+ * still alive, in English (or with no language given) and updated in the last 60 days.
+ */
+export function lightningShows(json: unknown, nowSeconds: number, size = CHART_SIZE): PodcastSummary[] {
+  const feeds = (json as { feeds?: unknown[] } | null)?.feeds;
+  if (!Array.isArray(feeds)) return [];
+  const live = feeds.filter((f) => {
+    const r = (f ?? {}) as Record<string, unknown>;
+    const updated = typeof r.lastUpdateTime === 'number' ? r.lastUpdateTime : 0;
+    const lang = str(r.language).toLowerCase();
+    return hasValueBlock(r.value) && r.dead !== 1 && nowSeconds - updated < LIGHTNING_RECENT_S && (!lang || lang.startsWith('en'));
+  });
+  return fromPodcastIndex({ feeds: live }).slice(0, size);
 }
 
 export function fromItunes(json: unknown): PodcastSummary[] {
@@ -145,7 +181,8 @@ export class Discovery {
     this.#now = now;
   }
 
-  get mode(): 'podcastindex' | 'itunes' {
+  /** `podcastindex` when a Podcast Index key and secret are set. */
+  get mode(): DiscoverySource {
     return this.#config.key && this.#config.secret ? 'podcastindex' : 'itunes';
   }
 
@@ -153,16 +190,27 @@ export class Discovery {
     return this.#getJson(`${PI}${path}`, podcastIndexHeaders(this.#config.key!, this.#config.secret!, this.#now()), timeoutMs);
   }
 
-  async search(query: string): Promise<PodcastSummary[]> {
+  /**
+   * Search one source: Podcast Index only with a key, and only when asked for (the page asks
+   * while its Lightning switch is on); otherwise Apple. Podcast Index's results don't say which
+   * feeds have a value block, so the same search limited to those (`val=any`) marks them.
+   */
+  async search(query: string, source: DiscoverySource = this.mode): Promise<PodcastSummary[]> {
     const q = query.trim().slice(0, 200);
     if (!q) return [];
-    if (this.mode === 'podcastindex') return fromPodcastIndex(await this.#pi(`/search/byterm?q=${encodeURIComponent(q)}&max=40`));
+    if (source === 'podcastindex' && this.mode === 'podcastindex') {
+      const term = `/search/byterm?q=${encodeURIComponent(q)}&max=40`;
+      const [all, valued] = await Promise.all([this.#pi(term), this.#pi(`${term}&val=any`).then(fromPodcastIndex, () => [])]);
+      const tippable = new Set(valued.map((r) => r.feedUrl));
+      return fromPodcastIndex(all).map((r) => (tippable.has(r.feedUrl) ? { ...r, value: true as const } : r));
+    }
     return fromItunes(await this.#getJson(`https://itunes.apple.com/search?media=podcast&entity=podcast&limit=40&term=${encodeURIComponent(q)}`));
   }
 
   // --- charts ---
 
-  #key(id: ChartId): string { return `${this.mode}:${this.#config.country}:${id}`; }
+  /** Apple's charts are saved per country (a key changes nothing about them). */
+  #key(id: ChartId): string { return `itunes:${this.#config.country}:${id}`; }
 
   /** A chart: the saved one at once (refreshed behind it when old), else fetched now. */
   async chart(id: ChartId = 'top'): Promise<PodcastSummary[]> {
@@ -185,12 +233,9 @@ export class Discovery {
   }
 
   async #fetchChart(id: ChartId): Promise<PodcastSummary[]> {
-    const { genre, category } = CHARTS.find((c) => c.id === id)!;
+    const { genre } = CHARTS.find((c) => c.id === id)!;
     const { country } = this.#config;
     const sources: (() => Promise<PodcastSummary[]>)[] = [];
-    if (this.mode === 'podcastindex') {
-      sources.push(async () => fromPodcastIndex(await this.#pi(`/podcasts/trending?max=${CHART_SIZE}&lang=en${category ? `&cat=${encodeURIComponent(category)}` : ''}`, CHART_TIMEOUT_MS)));
-    }
     sources.push(async () => fromItunesRss(await this.#getJson(`https://itunes.apple.com/${country}/rss/toppodcasts/limit=${CHART_SIZE}${genre ? `/genre=${genre}` : ''}/json`, undefined, CHART_TIMEOUT_MS)));
     // The marketing feed has no genre charts.
     if (!genre) sources.push(async () => fromMarketingFeed(await this.#getJson(`https://rss.marketingtools.apple.com/api/v2/${country}/podcasts/top/30/podcasts.json`, undefined, CHART_TIMEOUT_MS)));
@@ -243,13 +288,39 @@ export class Discovery {
     return known?.feedUrl || ((await this.#lookup([id])).get(id) ?? '');
   }
 
+  // --- the Lightning shows ---
+
+  /** The Lightning shows: the saved list at once (refreshed behind it when old), else fetched now. */
+  async lightning(): Promise<PodcastSummary[]> {
+    if (this.mode !== 'podcastindex') throw new NoPodcastIndexKey();
+    const saved = this.#charts.get(LIGHTNING_KEY);
+    if (!saved) return this.refreshLightning();
+    if (Math.abs(this.#now() * 1000 - saved.at) > CHART_FRESH_MS) this.refreshLightning().catch(() => undefined);
+    return saved.results;
+  }
+
+  /** Fetch the Lightning shows and save them; an empty answer keeps the last good list. */
+  refreshLightning(): Promise<PodcastSummary[]> {
+    let job = this.#refreshing.get(LIGHTNING_KEY);
+    if (!job) {
+      job = (async () => {
+        const results = lightningShows(await this.#pi(`/podcasts/bytag?podcast-value&max=${LIGHTNING_POOL}`, CHART_TIMEOUT_MS), this.#now());
+        if (!results.length) throw new Error('No Lightning shows came back');
+        this.#charts.set(LIGHTNING_KEY, { at: this.#now() * 1000, results });
+        return results;
+      })().finally(() => this.#refreshing.delete(LIGHTNING_KEY));
+      this.#refreshing.set(LIGHTNING_KEY, job);
+    }
+    return job;
+  }
+
   /**
    * At server start (the TV logs in, the network may not be up yet): get every chart, so Home has
    * them before anyone looks. Tries again for a few minutes while any is missing.
    */
   async warm(tries = 8, waitMs = 20_000): Promise<void> {
     for (let i = 0; i < tries; i++) {
-      const done = await Promise.allSettled(CHARTS.map((c) => this.chart(c.id)));
+      const done = await Promise.allSettled([...CHARTS.map((c) => this.chart(c.id)), ...(this.mode === 'podcastindex' ? [this.lightning()] : [])]);
       if (done.every((d) => d.status === 'fulfilled')) return;
       await new Promise<void>((resolve) => { setTimeout(resolve, waitMs).unref(); });
     }

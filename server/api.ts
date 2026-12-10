@@ -14,7 +14,7 @@ import { CHARTS, CLIENT_HEADER, type ServerConfig } from '../shared/api.ts';
 import { PAYMENTS } from '../shared/features.ts';
 import { FileChartStore } from './charts.ts';
 import { dictate, dictationAvailable, dictationFailure, DICTATE_TIMEOUT_MS } from './dictate.ts';
-import { Discovery } from './discovery.ts';
+import { Discovery, NoPodcastIndexKey } from './discovery.ts';
 import type { Env } from './env.ts';
 import { log } from './log.ts';
 import { listOpmlFiles, OpmlFileError, readOpmlFile } from './opml-files.ts';
@@ -84,8 +84,15 @@ export function createApi(deps: ApiDeps) {
           send(res, 200, config);
           return true;
         }
-        case '/api/search':
-          send(res, 200, { results: await discovery.search(url.searchParams.get('q') ?? '') });
+        case '/api/search': {
+          // The page says which source its switches allow; Podcast Index still needs a key.
+          const source = url.searchParams.get('source');
+          send(res, 200, { results: await discovery.search(url.searchParams.get('q') ?? '', source === 'podcastindex' || source === 'itunes' ? source : undefined) });
+          return true;
+        }
+        case '/api/lightning':
+          if (discovery.mode !== 'podcastindex') { send(res, 404, { error: new NoPodcastIndexKey().message }); return true; }
+          send(res, 200, { results: await discovery.lightning() });
           return true;
         case '/api/trending': {
           const wanted = url.searchParams.get('chart') ?? 'top';

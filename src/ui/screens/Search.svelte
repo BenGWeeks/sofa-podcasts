@@ -40,7 +40,8 @@
     try {
       // A pasted feed address opens that feed directly.
       if (/^https?:\/\//i.test(term)) { openShow(term); phase = 'idle'; return; }
-      const found = await api.search(term);
+      // Podcast Index while the Lightning switch is on (with a key), otherwise Apple.
+      const found = await api.search(term, app.sources.search);
       if (mine !== latest) return;
       results = found;
       phase = 'ready';
@@ -78,9 +79,10 @@
       <p class="muted">Search failed: {error}</p>
     {:else if phase === 'ready'}
       <h2>{results.length ? `Shows for “${searched}”` : `Nothing found for “${searched}”`}</h2>
+      {#if results.length}<p class="muted small from">From {results[0]!.source === 'podcastindex' ? 'Podcast Index' : 'Apple Podcasts'}{#if results.some((r) => r.value)} · the bolt marks shows you can tip{/if}</p>{/if}
       <Grid columns={3}>
         {#each results as r, i (i)}
-          <Tile key="res-{r.feedUrl}" autofocus={i === 0} title={r.title} subtitle={r.author} image={r.image} onclick={() => void openSummary(r)} />
+          <Tile key="res-{r.feedUrl}" autofocus={i === 0} title={r.title} subtitle={r.author} image={r.image} value={!!r.value} onclick={() => void openSummary(r)} />
         {/each}
       </Grid>
     {:else}
@@ -93,4 +95,5 @@
   .search { display: grid; grid-template-columns: 44rem 1fr; gap: 4rem; align-items: start; }
   .kb { display: grid; gap: 2rem; position: sticky; top: 0; }
   .results { display: grid; gap: 1.6rem; padding-top: 6rem; }
+  .from { margin-top: -1rem; }
 </style>

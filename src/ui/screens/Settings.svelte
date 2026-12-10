@@ -156,6 +156,31 @@
     </div>
   </div>
 
+  <div class="group">
+    <h2>Discovery</h2>
+    <div class="item">
+      <div><h3>Apple charts</h3>
+        <p class="muted small">Trending, News, Comedy and more on Home, from Apple Podcasts.</p>
+      </div>
+      <button class="btn" class:on={app.sources.apple} data-focusable data-key="src-apple" aria-pressed={app.sources.apple} onclick={() => app.sources.set({ apple: !app.sources.apple })}>{app.sources.apple ? 'On' : 'Off'}</button>
+    </div>
+    <div class="item">
+      <div><h3>Lightning shows (Podcast Index)</h3>
+        {#if app.sources.lightningAvailable}
+          <p class="muted small">A row of shows whose feeds carry Lightning payment details, so they can be tipped. While this is on, Search uses Podcast Index too.</p>
+        {:else}
+          <p class="muted small">Add <code>PODCASTINDEX_API_KEY</code> and <code>PODCASTINDEX_API_SECRET</code> to <code>.env</code> on the TV PC, then restart. Search uses Apple meanwhile.</p>
+        {/if}
+      </div>
+      {#if app.sources.lightningAvailable}
+        <button class="btn" class:on={app.sources.lightning} data-focusable data-key="src-lightning" aria-pressed={app.sources.lightning} onclick={() => app.sources.set({ lightning: !app.sources.lightning })}>{app.sources.lightning ? 'On' : 'Off'}</button>
+      {:else}
+        <span class="pill needs" data-key="src-lightning-needs">Needs a Podcast Index key</span>
+      {/if}
+    </div>
+    {#if !app.sources.apple && !app.sources.lightning}<p class="muted small note">Both off: Home shows only your own shows, and Search uses Apple.</p>{/if}
+  </div>
+
   {#if PAYMENTS}
   <div class="group">
     <h2>Value for value <span class="pill">Lightning</span></h2>
@@ -227,7 +252,7 @@
       <div class="app">
         <img class="mark" src="/icon.svg" alt="" />
         <div><h3>Sofa Podcasts {VERSION}</h3>
-          <p class="muted small">Discovery via {app.config.discovery === 'podcastindex' ? 'Podcast Index' : 'iTunes Search (add a Podcast Index key for more)'}{app.serverOk ? '' : ' · the local server is not answering'}</p>
+          <p class="muted small">Search via {app.sources.search === 'podcastindex' ? 'Podcast Index' : 'Apple Podcasts'}{app.sources.lightningAvailable ? '' : ' (add a Podcast Index key for Lightning shows)'}{app.serverOk ? '' : ' · the local server is not answering'}</p>
           <p class="muted small">Open standards: RSS, OPML and Podcasting 2.0. MIT licence.</p>
         </div>
       </div>
@@ -250,6 +275,8 @@
   .stepper .btn { width: 4.4rem; padding: 0; justify-content: center; font-size: 2.4rem; font-weight: 800; }
   .stepper .value { min-width: 13rem; text-align: center; font-weight: 650; font-variant-numeric: tabular-nums; }
   .btn:disabled { opacity: 0.4; }
+  .needs { flex: none; color: var(--muted); }
+  .note { padding: 0 2rem; }
   .about { padding: 2rem 2.4rem; }
   .app { display: flex; gap: 2rem; align-items: center; }
   .mark { width: 7rem; height: 7rem; flex: none; }

@@ -87,6 +87,46 @@ describe('who may call the API', () => {
   });
 });
 
+describe('discovery routes: the page says which source, the key stays here', () => {
+  const ask = async (api: ReturnType<typeof createApi>, path: string) => {
+    const { res, out } = fakeRes();
+    await api(req({ host: '127.0.0.1:5177', 'x-sofa-podcasts': '1' }, 'GET', path), res);
+    return out;
+  };
+  const directory = () => vi.fn(async (url: string) => new Response(JSON.stringify(url.includes('podcastindex') ? { feeds: [{ url: 'https://example.com/pi', title: 'PI' }] } : { results: [{ feedUrl: 'https://example.com/apple', collectionName: 'Apple' }] })));
+  const withKey = { ...env, podcastIndexKey: 'KEY12345', podcastIndexSecret: 'SECRET12345' };
+
+  it('without a key: no Lightning shows (and nothing asked), and Search is Apple whatever the page asks', async () => {
+    const fetch = directory();
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const api = createApi({ env, version: 't', allowedHosts: () => HOSTS });
+      const none = await ask(api, '/api/lightning');
+      expect(none.status).toBe(404);
+      expect(JSON.parse(none.body).error).toMatch(/Podcast Index key/);
+      expect(fetch).not.toHaveBeenCalled();
+      const found = await ask(api, '/api/search?q=x&source=podcastindex');
+      expect(JSON.parse(found.body).results.map((r: { source: string }) => r.source)).toEqual(['itunes']);
+      expect(fetch.mock.calls.every(([url]) => String(url).startsWith('https://itunes.apple.com/'))).toBe(true);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('with a key: Search goes where the page asks; neither the key nor the secret is ever sent to the page', async () => {
+    const fetch = directory();
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const api = createApi({ env: withKey, version: 't', allowedHosts: () => HOSTS });
+      const apple = await ask(api, '/api/search?q=x&source=itunes');
+      expect(JSON.parse(apple.body).results[0].source).toBe('itunes');
+      const pi = await ask(api, '/api/search?q=x&source=podcastindex');
+      expect(JSON.parse(pi.body).results[0].source).toBe('podcastindex');
+      const config = await ask(api, '/api/config');
+      for (const out of [apple, pi, config]) { expect(out.body).not.toContain('KEY12345'); expect(out.body).not.toContain('SECRET12345'); }
+      expect(JSON.parse(config.body).discovery).toBe('podcastindex');
+    } finally { vi.unstubAllGlobals(); }
+  });
+});
+
 describe('discovery', () => {
   it('signs Podcast Index requests', () => {
     const h = podcastIndexHeaders('KEY', 'SECRET', 1700000000);

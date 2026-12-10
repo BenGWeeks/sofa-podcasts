@@ -1,5 +1,5 @@
 /** Calls to the app's small local server (server/api.ts). */
-import { CLIENT_HEADER, type ChartId, type DictationReply, type PodcastSummary, type ServerConfig } from '../../shared/api.ts';
+import { CLIENT_HEADER, type ChartId, type DictationReply, type DiscoverySource, type PodcastSummary, type ServerConfig } from '../../shared/api.ts';
 
 export class ApiError extends Error {}
 
@@ -16,7 +16,9 @@ async function get(path: string, init: RequestInit = {}): Promise<Response> {
 
 export const api = {
   config: async (): Promise<ServerConfig> => (await get('/api/config')).json(),
-  search: async (q: string): Promise<PodcastSummary[]> => ((await (await get(`/api/search?q=${encodeURIComponent(q)}`)).json()) as { results: PodcastSummary[] }).results,
+  search: async (q: string, source: DiscoverySource = 'itunes'): Promise<PodcastSummary[]> => ((await (await get(`/api/search?q=${encodeURIComponent(q)}&source=${source}`)).json()) as { results: PodcastSummary[] }).results,
+  /** Home's Lightning shows (the server has a Podcast Index key). */
+  lightning: async (): Promise<PodcastSummary[]> => ((await (await get('/api/lightning')).json()) as { results: PodcastSummary[] }).results,
   chart: async (id: ChartId): Promise<PodcastSummary[]> => ((await (await get(`/api/trending?chart=${id}`)).json()) as { results: PodcastSummary[] }).results,
   /** The feed of a chart entry that came without one. */
   feedUrl: async (itunesId: string): Promise<string> => ((await (await get(`/api/feed-url?id=${itunesId}`)).json()) as { feedUrl: string }).feedUrl,

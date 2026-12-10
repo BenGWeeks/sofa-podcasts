@@ -8,6 +8,7 @@ import { api } from './api.ts';
 import { idbKV } from './kv.ts';
 import { Library } from './library/library.svelte.ts';
 import { Router } from './nav/router.svelte.ts';
+import { Sources } from './sources.svelte.ts';
 import { NostrClient, RelayPublisher, StatusController, localNostrStorage, shareNote, boostNote, type SharedItem } from './nostr/index.ts';
 import { PaymentService } from './payments/service.ts';
 import { forgetSavedWallet, storageStateStore } from './payments/state.ts';
@@ -47,6 +48,8 @@ class App {
   serverOk = $state(true);
 
   router = new Router();
+  /** Which discovery sources are switched on (Settings → Discovery). */
+  sources = new Sources(globalThis.localStorage ?? null, () => this.config.discovery === 'podcastindex');
   library = new Library(idbKV());
   walletSource = new WalletSource(storageStateStore(localStorage));
   payments: PaymentService;
