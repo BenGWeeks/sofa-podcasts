@@ -1,6 +1,6 @@
 <script lang="ts">
   import { nip19 } from 'nostr-tools';
-  import { PAYMENTS } from '../../../shared/features.ts';
+  import { AUTO_STATUS, PAYMENTS } from '../../../shared/features.ts';
   import { api } from '../../lib/api.ts';
   import { app, VERSION } from '../../lib/app.svelte.ts';
   import { parseOpml } from '../../lib/feed/opml.ts';
@@ -112,7 +112,7 @@
     router.openDialog({
       kind: 'confirm',
       title: 'Allow posting to Nostr?',
-      body: `Posts on Nostr are public and permanent: they cannot really be deleted. Sofa Podcasts only posts when you choose Share${PAYMENTS ? ', add a boost to Nostr,' : ''} or switch on “Now listening”, and your signer app signs each one.`,
+      body: `Posts on Nostr are public and permanent: they cannot really be deleted. Sofa Podcasts only posts when you choose Share${PAYMENTS ? ', add a boost to Nostr,' : ''}${AUTO_STATUS ? ' or switch on “Now listening”' : ''}, and your signer app signs each one.`,
       confirmLabel: 'Allow posting',
       onConfirm: () => { app.nostr.approve(); app.nostrChanged(); app.toast('Posting allowed', 'ok'); },
     });
@@ -214,10 +214,10 @@
         <div><h3>Posting</h3><p class="muted small">{app.nostrApproved ? 'Allowed. Each post is still signed on your phone.' : 'Not allowed yet. Nothing is posted until you allow it.'}</p></div>
         {#if !app.nostrApproved}<button class="btn" data-focusable data-key="n-approve" onclick={approvePosting}>Allow posting</button>{/if}
       </div>
-      <div class="item">
+      {#if AUTO_STATUS}<div class="item">
         <div><h3>Now listening</h3><p class="muted small">Show what you're playing as your Nostr status (NIP-38). It expires by itself and clears when you stop.</p></div>
         <button class="btn" class:on={app.nostrShareStatus} data-focusable data-key="n-status" disabled={!app.nostrApproved} onclick={toggleStatus}>{app.nostrShareStatus ? 'On' : 'Off'}</button>
-      </div>
+      </div>{/if}
     {/if}
   </div>
 

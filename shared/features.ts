@@ -9,3 +9,12 @@
  * call, and the interface shows none of it.
  */
 export const PAYMENTS = false as boolean;
+
+/**
+ * The automatic "Now listening" status (NIP-38) is locked off in this version. It is posted with
+ * nobody looking, and a paid feed can put the listener's own address or code in any name, which no
+ * filter can be sure to find. It can come back for shows that are found in a public podcast
+ * directory, whose feeds are the same for everyone. Sharing by hand is not affected: what is
+ * posted is shown first.
+ */
+export const AUTO_STATUS = false as boolean;

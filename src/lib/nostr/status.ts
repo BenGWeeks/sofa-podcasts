@@ -43,7 +43,8 @@ const PRIVATE_LOOKING = /:\/\/|\bwww\.|\S@\S|[\p{L}\p{N}-]\.\p{L}{2,}\.?(?:\/|[?
 
 /** The name, or nothing at all when any of it could be private: cutting pieces out would leave others behind. */
 function publicName(name: string): string {
-  return PRIVATE_LOOKING.test(name) ? '' : name.trim().replace(/\s+/g, ' ');
+  const text = name.slice(0, 1000);
+  return PRIVATE_LOOKING.test(text) ? '' : text.trim().replace(/\s+/g, ' ');
 }
 
 export function listeningContent(item: NowListening): string {

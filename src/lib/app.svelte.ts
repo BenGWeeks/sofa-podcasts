@@ -3,7 +3,7 @@
  * Components import `app` and read its reactive state.
  */
 import type { ServerConfig } from '../../shared/api.ts';
-import { PAYMENTS } from '../../shared/features.ts';
+import { AUTO_STATUS, PAYMENTS } from '../../shared/features.ts';
 import { api } from './api.ts';
 import { idbKV } from './kv.ts';
 import { Library } from './library/library.svelte.ts';
@@ -72,7 +72,7 @@ class App {
     });
     this.nostr = new NostrClient(localNostrStorage(localStorage), new RelayPublisher(), () => this.config.nostrRelays);
     this.status = new StatusController({
-      enabled: () => this.nostr.statusAllowed,
+      enabled: () => AUTO_STATUS && this.nostr.statusAllowed,
       account: () => this.nostr.session,
       publish: async (event, signal) => { await this.nostr.publish(event, { signal }); },
       onError: () => { /* a missed status is not worth a toast */ },

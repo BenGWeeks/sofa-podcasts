@@ -43,7 +43,7 @@ It is its own app with its own design, and is not affiliated with any other podc
   When unlocked: reads `podcast:value` blocks (recipients and splits). Boosts with an optional message, and streaming sats per minute, paid through Nostr Wallet
   Connect: keysend to node recipients, or LNURL-pay for Lightning-address recipients.
   Off by default, with a daily budget (see [Payment safety](#payment-safety)).
-- **Nostr.** "Now listening" status (NIP-38), a Share button (kind 1 note with the episode
+- **Nostr.** A Share button (kind 1 note with the episode
   link and time), and boost messages can also go to Nostr. Signing only through a NIP-46 remote
   signer such as Amber: your key stays on your phone (see [Nostr](#nostr)).
 
@@ -121,7 +121,6 @@ pressed the button (its bar shows). Don't run this on a PC whose other users you
    and paste a `bunker://` string from your signer.
 3. Choose **Allow posting**: Nostr posts are public and permanent, so nothing is posted until
    you allow it (the first Share asks too).
-4. Optionally switch on **Now listening**.
 
 Relays come from `NOSTR_RELAYS` in `.env` (wss:// only).
 
@@ -288,7 +287,10 @@ music player.
   only if it is a proper one (a UUID).
 - **Switching Now listening off**, or unpairing, also stops a status that is still waiting to be
   signed. Only the empty one that clears it is posted after that.
-- **Now listening (NIP-38)**: kind 30315 with `d` = `"music"` and a NIP-40 `expiration`. It
+- **Now listening (NIP-38) is locked off** in this version (`AUTO_STATUS` in `shared/features.ts`),
+  because it posts with nobody looking and no filter finds every private address or code a paid feed
+  can put in a name. It can come back for shows found in a public podcast directory. When on, it is
+  kind 30315 with `d` = `"music"` and a NIP-40 `expiration`. It
   has the names of the episode and the show, and never a web address: it is posted with nobody
   looking, and a paid feed's pages can be the listener's own. A name that holds anything like an
   address, a login or a code is left out whole. Why `music` and not `general`: NIP-38 defines `general` as
