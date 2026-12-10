@@ -82,15 +82,33 @@ export function fetchFailure(e: unknown): string {
   return 'fetch failed';
 }
 
+/** A response's body as text, refused (and the rest left unread) past `maxBytes`. */
+export async function cappedText(res: Response, maxBytes: number): Promise<string> {
+  if (Number(res.headers.get('content-length') ?? 0) > maxBytes) { await res.body?.cancel(); throw new Error('The directory’s answer is too long'); }
+  const reader = res.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) { await reader.cancel(); throw new Error('The directory’s answer is too long'); }
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
 export function createApi(deps: ApiDeps) {
   const features = deps.features ?? { qrBoosts: QR_BOOSTS, wallet: WALLET };
   const fetchText = deps.fetchText ?? safeFetchText;
-  const getJson = async (url: string, headers?: Record<string, string>, timeoutMs = 15_000, stop?: AbortSignal) => {
+  const getJson = async (url: string, headers?: Record<string, string>, timeoutMs = 15_000, stop?: AbortSignal, maxBytes?: number) => {
     // A signed request (Podcast Index's key in its headers) never follows a redirect: the key stays with it.
     const signal = stop ? AbortSignal.any([AbortSignal.timeout(timeoutMs), stop]) : AbortSignal.timeout(timeoutMs);
     const res = await fetch(url, { headers: headers ?? {}, signal, redirect: headers ? 'error' : 'follow' });
     if (!res.ok) throw new Error(`Directory answered ${res.status}`);
-    return res.json() as Promise<unknown>;
+    if (maxBytes === undefined) return res.json() as Promise<unknown>;
+    return JSON.parse(await cappedText(res, maxBytes)) as unknown;
   };
   const switches = new Switches(join(deps.env.dataDir, 'sources.json'), Boolean(deps.env.podcastIndexKey && deps.env.podcastIndexSecret), (e) => log.warn('discovery switches: couldn’t read or save sources.json:', e));
   const discovery = new Discovery({ key: deps.env.podcastIndexKey, secret: deps.env.podcastIndexSecret, country: deps.env.country }, getJson, undefined,
@@ -149,6 +167,26 @@ export function createApi(deps: ApiDeps) {
           if (source === 'podcastindex' && discovery.mode !== 'podcastindex') { send(res, 404, { error: new NoPodcastIndexKey().message }); return true; }
           if (off(res, source)) return true;
           send(res, 200, { results: await discovery.search(url.searchParams.get('q') ?? '', source) });
+          return true;
+        }
+        case '/api/episode-by-guid': {
+          // Home's rows from Nostr: a show's podcast:guid and an episode's guid, as the notes tag them.
+          if (discovery.mode !== 'podcastindex') { send(res, 404, { error: new NoPodcastIndexKey().message }); return true; }
+          if (off(res, 'podcastindex')) return true;
+          // The page gave up (the refresh's deadline, or Home left): Podcast Index is asked no more.
+          const gone = new AbortController();
+          const onClose = () => { if (!res.writableFinished) gone.abort(new Error('The page has gone')); };
+          res.once('close', onClose);
+          try {
+            const found = await discovery.episodeByGuid(url.searchParams.get('guid') ?? '', url.searchParams.get('item') ?? '', gone.signal);
+            if (gone.signal.aborted) return true;
+            if (found) send(res, 200, found); else send(res, 404, { error: 'Not in Podcast Index' });
+          } catch (e) {
+            if (gone.signal.aborted) return true;
+            throw e;
+          } finally {
+            res.off('close', onClose);
+          }
           return true;
         }
         case '/api/lightning':

@@ -18,11 +18,19 @@
 import { untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { fetchComments, rootNoteId, type Author, type Comment, type CommentTarget, type RelayReader } from './nostr/comments.ts';
+import { derivedPodcastGuid } from './feed/podcast-guid.ts';
 import { publicGuid, publicShowGuid } from './public-links.ts';
 import type { Episode, Show } from './types.ts';
 
 /** Used only when no relays are set (NOSTR_RELAYS): two well-known public ones. */
 export const FALLBACK_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol'];
+/**
+ * Read from for comments too, whatever is configured: Fountain's relay, where most podcast
+ * comments are (Fountain's listeners write them there). Comments are only ever read from it;
+ * nothing is posted there, and it is never asked about the signed-in account or its status
+ * (those use the configured relays alone).
+ */
+export const COMMENT_RELAYS = ['wss://relay.fountain.fm'];
 const MAX_RELAYS = 6;
 /** The whole lookup (comments, then names) is stopped after this. */
 export const COMMENTS_DEADLINE_MS = 12_000;
@@ -66,24 +74,44 @@ export interface CommentsHandle {
 
 export type CommentsStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
 
-/** The relays to read from: the app's wss ones, else a couple of well-known public relays. */
-export function readRelays(configured: readonly string[]): string[] {
+/** The app's wss relays (at most MAX_RELAYS), else a couple of well-known public ones: where comment authors' profiles are asked for. */
+export function profileRelays(configured: readonly string[]): string[] {
   const wss = configured.filter((r) => { try { return new URL(r).protocol === 'wss:'; } catch { return false; } });
   const list = [...new Set(wss)].slice(0, MAX_RELAYS);
   return list.length ? list : [...FALLBACK_RELAYS];
 }
 
+/** The relays to read comments from: profileRelays, and Fountain's (COMMENT_RELAYS) either way. */
+export function readRelays(configured: readonly string[]): string[] {
+  return [...new Set([...profileRelays(configured), ...COMMENT_RELAYS])];
+}
+
+/**
+ * The show's guid when its feed has none (no podcast:guid at all), for a show opened from a public
+ * directory only: the directory's own (Podcast Index's podcastGuid), else the spec's, derived
+ * from the listed feed address (a UUIDv5 of it). Never for a show added by address, even with
+ * comments turned on: the derived one is a hash of the address, and a private feed's address
+ * could be guessed back from it. A feed's own podcast:guid always wins (commentTarget).
+ */
+export function listedShowGuid(listed: { guid?: string } | null, showKey: string, show?: Show): string | undefined {
+  if (!listed || !show || show.podcastGuid) return undefined;
+  return listed.guid || derivedPodcastGuid(showKey) || undefined;
+}
+
 /**
  * What to ask the relays about this episode, or null when there is nothing safe to ask.
- * - The episode's id, only with the show's podcast:guid (a comment counts only with both:
- *   episode guids are reused, UUIDs included), and only if the guid may be said in public
+ * - The episode's id, only with the show's guid (a comment counts only with both: episode
+ *   guids are reused, UUIDs included), and only if the guid may be said in public
  *   (publicGuid), exactly as the feed has it (a UUID also in lower case, the same id either way).
+ *   The show's guid is its feed's podcast:guid; only a feed with none takes `listedGuid`
+ *   (listedShowGuid: a directory show's).
  * - The socialInteract root note, if any: its replies count with or without a show guid. With
  *   no episode id to ask about, only the root is asked about; the episode's own ids are kept
  *   for matching here only (a reply naming another episode is left out), never sent.
  */
-export function commentTarget(episode: Episode, show?: Show): CommentTarget | null {
-  const showGuid = publicShowGuid(episode, show);
+export function commentTarget(episode: Episode, show?: Show, listedGuid?: string): CommentTarget | null {
+  const fallback = !show?.podcastGuid && listedGuid && UUID.test(listedGuid) ? listedGuid : undefined;
+  const showGuid = show?.podcastGuid ? publicShowGuid(episode, show) : fallback;
   const rootId = rootNoteId(episode.nostrThread);
   const target: CommentTarget = { ids: [], showIds: showGuid ? [`podcast:guid:${showGuid.toLowerCase()}`] : [] };
   const guid = showGuid ? publicGuid(episode, show) : undefined;
@@ -107,6 +135,8 @@ export interface CommentsDeps {
   reader: RelayReader;
   now?: () => number;
   deadlineMs?: number;
+  /** The signed-in account (its key and how it is shown), if any: its own comments are shown so, never asked about. */
+  own?: () => { pubkey: string; author: Author } | null;
   /** Tell the store when another tab changed storage (the storage event's key; null: cleared). */
   watchStorage?: (changed: (key: string | null) => void) => void;
 }
@@ -131,10 +161,12 @@ function writtenAt(raw: string | null): number {
   }
 }
 
-function listedFrom(raw: string | null): { from: Directory; at: number } | null {
+function listedFrom(raw: string | null): { from: Directory; at: number; guid?: string } | null {
   try {
-    const v = JSON.parse(raw ?? 'null') as { from?: unknown; at?: unknown } | null;
-    return v && (v.from === 'itunes' || v.from === 'podcastindex') ? { from: v.from, at: typeof v.at === 'number' ? v.at : 0 } : null;
+    const v = JSON.parse(raw ?? 'null') as { from?: unknown; at?: unknown; guid?: unknown } | null;
+    if (!v || (v.from !== 'itunes' && v.from !== 'podcastindex')) return null;
+    const guid = typeof v.guid === 'string' && UUID.test(v.guid) ? v.guid.toLowerCase() : undefined;
+    return { from: v.from, at: typeof v.at === 'number' ? v.at : 0, ...(guid ? { guid } : {}) };
   } catch {
     return null;
   }
@@ -256,11 +288,13 @@ export class Comments {
 
   /**
    * The show was opened from a public directory (search, charts): its ids are public. Writes its
-   * own key, with the time; past MAX_LISTED, the longest unopened go (by the stored times).
+   * own key, with the time (and the directory's guid for it, if it gave one: a UUID); past
+   * MAX_LISTED, the longest unopened go (by the stored times).
    */
-  markListed(showKey: string, from: Directory): void {
+  markListed(showKey: string, from: Directory, podcastGuid?: string): void {
     if (!showKey) return;
-    if (!this.#write(LISTED_KEY + showKey, JSON.stringify({ from, at: this.#now() }))) {
+    const guid = podcastGuid && UUID.test(podcastGuid) ? podcastGuid.toLowerCase() : undefined;
+    if (!this.#write(LISTED_KEY + showKey, JSON.stringify({ from, at: this.#now(), ...(guid ? { guid } : {}) }))) {
       this.listed = this.#capped(this.listed, showKey, from, MAX_LISTED);
       return;
     }
@@ -325,6 +359,11 @@ export class Comments {
 
   #isPublisherOff(showKey: string): boolean {
     return !!this.publisherOff[showKey] || this.#heldDenials.has(showKey) || this.#read(PUBLISHER_OFF_KEY + showKey) !== null;
+  }
+
+  /** Has this show's publisher said no to comments (its feed, as last read)? */
+  publisherSaysNo(showKey: string): boolean {
+    return this.#isPublisherOff(showKey);
   }
 
   isListed(showKey: string): boolean {
@@ -397,7 +436,8 @@ export class Comments {
     // (and could bring back a no since lifted, or miss a newer one). Nothing outweighs it.
     if (episode.commentsOff || this.#isPublisherOff(showKey) || this.#isPublisherOff(episode.showKey)) return fixed('publisher-off');
     if (!this.showAllowed(showKey) || !this.#storedAllowed(showKey)) return fixed('show-off');
-    const target = commentTarget(episode, show);
+    // A feed with no podcast:guid of its own: a directory show's guid (stored, so as listed now).
+    const target = commentTarget(episode, show, listedShowGuid(listedFrom(this.#read(LISTED_KEY + showKey)), showKey, show));
     if (!target) return fixed('unavailable');
     // Per episode as this library knows it: two feeds never share a lookup, whatever their ids.
     const key = `${episode.id}\u0001${JSON.stringify(target)}`;
@@ -443,6 +483,9 @@ export class Comments {
     try {
       const { comments, complete } = await fetchComments(target, {
         relays: readRelays(this.#deps.relays()),
+        // Read as the profile question is put: who is signed in, and the relays, then.
+        profileRelays: () => profileRelays(this.#deps.relays()),
+        own: () => this.#deps.own?.() ?? null,
         reader: this.#deps.reader,
         profiles: this.#profiles,
         now: Math.floor(this.#now() / 1000),

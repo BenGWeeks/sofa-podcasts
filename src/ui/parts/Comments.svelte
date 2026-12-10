@@ -4,15 +4,23 @@
    * comment take the focus, so Up and Down go through them with the remote. Text is shown as
    * plain text: links are not links. A result arriving later never moves the focus.
    */
+  import { accountPicture } from '../../lib/nostr/picture.ts';
+  import { tick } from 'svelte';
   import { app } from '../../lib/app.svelte.ts';
   import type { CommentsState } from '../../lib/comments.svelte.ts';
   import type { Episode, Show } from '../../lib/types.ts';
+  import { ago } from '../../lib/ago.ts';
   import { sats } from '../actions.ts';
   import { comments } from '../comments.ts';
   import Artwork from './Artwork.svelte';
 
-  /** `focus`: opened to read the comments: the head takes the focus first. */
-  let { episode, show, focus = false }: { episode: Episode; show?: Show; focus?: boolean } = $props();
+  /**
+   * `focus`: opened to read the comments: the head takes the focus first. `limit`: only the
+   * newest few, then "All comments (n)", which shows the rest here (the focus on the first of them).
+   */
+  let { episode, show, focus = false, limit }: { episode: Episode; show?: Show; focus?: boolean; limit?: number } = $props();
+  let all = $state(false);
+  let listEl: HTMLElement | undefined = $state();
   let found = $state.raw<CommentsState>({ status: 'off', comments: [] });
   // Held while shown: closing, or another episode, stops a lookup nobody else is showing. The
   // library's latest copy: a feed read since may have turned comments off.
@@ -23,6 +31,13 @@
     return handle.release;
   });
   const list = $derived(found.comments);
+  const visible = $derived(limit && !all ? list.slice(0, limit) : list);
+  async function showAll() {
+    const from = visible.length;
+    all = true;
+    await tick();
+    listEl?.querySelector<HTMLElement>(`[data-key="comment-${from}"]`)?.focus();
+  }
   /** Comments to show: the full answer, or what came before the wait was over. */
   const shown = $derived(found.status === 'ready' || found.status === 'ready-partial');
   const status = $derived.by(() => {
@@ -36,15 +51,6 @@
     }
   });
 
-  function ago(seconds: number, now = Date.now() / 1000): string {
-    const s = Math.max(0, now - seconds);
-    if (s < 60) return 'just now';
-    if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-    if (s < 86_400) return `${Math.floor(s / 3600)} h ago`;
-    if (s < 7 * 86_400) return `${Math.floor(s / 86_400)} d ago`;
-    const d = new Date(seconds * 1000);
-    return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
-  }
 </script>
 
 {#if found.status === 'publisher-off'}
@@ -59,12 +65,12 @@
       {#if status}<p class="muted small" data-key="comments-status" data-status={found.status}>{status}</p>{/if}
     </div>
     {#if shown && list.length}
-      <ol>
-        {#each list as c, i (c.id)}
+      <ol bind:this={listEl}>
+        {#each visible as c, i (c.id)}
           <!-- A comment is read, not pressed: it takes the focus so the remote can go through them. -->
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <li class="comment" data-focusable data-key="comment-{i}" tabindex="0">
-            <div class="avatar"><Artwork src={c.author.picture} title={c.author.name} /></div>
+            <div class="avatar"><Artwork src={accountPicture(c.author.picture)} title={c.author.name} /></div>
             <div class="body">
               <p class="who"><span class="name">{c.author.name}</span><span class="muted small">{ago(c.createdAt)}</span>{#if c.sats}<span class="pill boost">⚡ {sats(c.sats)}</span>{/if}</p>
               {#if c.text}<p class="text">{c.text}</p>{/if}
@@ -72,12 +78,16 @@
           </li>
         {/each}
       </ol>
+      {#if visible.length < list.length}
+        <button class="btn all" data-focusable data-key="comments-all" onclick={showAll}>All comments ({list.length}{list.length >= 50 ? '+' : ''})</button>
+      {/if}
     {/if}
   </section>
 {/if}
 
 <style>
   .comments { display: grid; gap: 1rem; }
+  .all { justify-self: start; }
   .off { padding: 0 0.2rem; }
   .head { display: grid; gap: 0.4rem; padding: 0.6rem 1rem; margin: 0 -1rem; border-radius: var(--radius); }
   .head:focus { background: var(--surface-2); }

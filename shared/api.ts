@@ -27,6 +27,15 @@ export interface PodcastSummary {
 
 export type DiscoverySource = 'podcastindex' | 'itunes';
 
+/**
+ * GET /api/episode-by-guid: a show (by its podcast:guid) and one of its episodes (by its guid),
+ * as Podcast Index lists them: for Home's rows from Nostr, whose notes carry only those ids.
+ */
+export interface GuidEpisode {
+  show: PodcastSummary;
+  episode: { guid: string; title: string };
+}
+
 /** Home's row of value-enabled shows from Podcast Index (only with a key). */
 export const LIGHTNING_ROW = { id: 'lightning', title: 'Lightning shows' } as const;
 /** A discovery row on Home: one of Apple's charts, or the Lightning shows. */

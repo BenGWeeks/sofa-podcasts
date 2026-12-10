@@ -155,6 +155,24 @@ describe('NostrClient posting rules', () => {
     expect(pub.sent).toHaveLength(1);
   });
 
+  it('asks stillFor at the last moment, after signing: false, and nothing is posted', async () => {
+    const pub = new MockPublisher();
+    let signed!: () => void;
+    const slow: Signer = { getPublicKey: async () => getPublicKey(userSk), signEvent: (t) => new Promise((resolve) => { signed = () => resolve(finalizeEvent(t, userSk)); }) };
+    const client = new NostrClient(memoryStorage(), pub, () => ['wss://relay.example.com'], () => slow);
+    client.adopt(slow, saved);
+    client.approve();
+    let still = true;
+    const stillFor = vi.fn(() => still);
+    const posting = client.publish(shareNote(shared, 1), { stillFor });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(stillFor).not.toHaveBeenCalled(); // not before signing
+    still = false; // the account changed while the signer was asked
+    signed();
+    await expect(posting).rejects.toThrow(/signed-in account changed/);
+    expect(pub.sent).toHaveLength(0);
+  });
+
   it('refuses an event signed by someone else', async () => {
     const client = new NostrClient(memoryStorage(), new MockPublisher(), () => ['wss://r.example'], () => fakeSigner(generateSecretKey()));
     client.adopt(fakeSigner(generateSecretKey()), saved);

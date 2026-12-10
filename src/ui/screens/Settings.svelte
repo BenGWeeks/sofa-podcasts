@@ -113,6 +113,7 @@
       body: `Posts on Nostr are public and permanent: they cannot really be deleted. Sofa Podcasts only posts when you choose Share${WALLET ? ', add a boost to Nostr,' : ''}${AUTO_STATUS ? ' or switch on “Now listening”' : ''}, and your signer app signs each one.`,
       confirmLabel: 'Allow posting',
       onConfirm: () => { app.nostr.approve(); app.nostrChanged(); app.toast('Posting allowed', 'ok'); },
+      pairing: app.pairing,
     });
   }
 
@@ -130,6 +131,7 @@
     router.openDialog({
       kind: 'confirm', title: 'Unpair your signer?', body: 'Sofa Podcasts forgets the pairing and stops posting. You can pair again at any time.', confirmLabel: 'Unpair', danger: true,
       onConfirm: () => { app.unpairNostr(); app.toast('Signer unpaired'); },
+      pairing: app.pairing,
     });
   }
 </script>

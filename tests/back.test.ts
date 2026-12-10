@@ -150,7 +150,7 @@ describe('Back (Alt+Left) goes back one step, from everywhere', () => {
     await openShow();
     const episode = app.library.episodes[FEED]![0]!, show = app.library.show(FEED);
     const noop = () => undefined;
-    for (const dialog of [{ kind: 'episode', episode, show }, { kind: 'share', episode, show }, { kind: 'confirm', title: 'Sure?', body: '', confirmLabel: 'Yes', onConfirm: noop }, { kind: 'keyboard', title: 'Type', onSubmit: noop }] as const) {
+    for (const dialog of [{ kind: 'episode', episode, show }, { kind: 'share', episode, show, pairing: app.pairing }, { kind: 'confirm', title: 'Sure?', body: '', confirmLabel: 'Yes', onConfirm: noop }, { kind: 'keyboard', title: 'Type', onSubmit: noop }] as const) {
       app.router.openDialog(dialog);
       await settle();
       if (dialog.kind === 'episode') document.querySelector<HTMLElement>('.notes')!.focus();
@@ -231,7 +231,7 @@ describe('the remote’s 0 key opens Now Playing', () => {
     expect(where()).toEqual(['show', 0]);
     input.remove();
     // A dialog open (Share), the focus in it.
-    app.router.openDialog({ kind: 'share', episode: app.library.episodes[FEED]![0]!, show: app.library.show(FEED) });
+    app.router.openDialog({ kind: 'share', episode: app.library.episodes[FEED]![0]!, show: app.library.show(FEED), pairing: app.pairing });
     await settle();
     expect(zero().defaultPrevented).toBe(false);
     await settle();
@@ -279,7 +279,7 @@ describe('Share and Back', () => {
     app.nostr.adopt({ getPublicKey: async () => saved.userPubkey, signEvent }, saved);
     app.nostr.approve();
     app.nostrChanged();
-    app.router.openDialog({ kind: 'share', episode: app.library.episodes[FEED]![0]!, show: app.library.show(FEED) });
+    app.router.openDialog({ kind: 'share', episode: app.library.episodes[FEED]![0]!, show: app.library.show(FEED), pairing: app.pairing });
     await settle();
     document.querySelector<HTMLElement>('[role=dialog] .primary')!.click();
     await settle();
@@ -371,7 +371,7 @@ describe('the focus is never lost', () => {
     app.nostr.approve();
     app.nostrChanged();
     await openShow();
-    app.router.openDialog({ kind: 'share', episode: app.library.episodes[FEED]![0]!, show: app.library.show(FEED) });
+    app.router.openDialog({ kind: 'share', episode: app.library.episodes[FEED]![0]!, show: app.library.show(FEED), pairing: app.pairing });
     await settle();
     document.querySelector<HTMLElement>('[role=dialog] .primary')!.focus();
     await ok();

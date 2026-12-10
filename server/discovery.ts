@@ -10,7 +10,7 @@
  * short time limit.
  */
 import { createHash } from 'node:crypto';
-import { CHARTS, type ChartId, type DiscoverySource, type PodcastSummary } from '../shared/api.ts';
+import { CHARTS, type ChartId, type DiscoverySource, type GuidEpisode, type PodcastSummary } from '../shared/api.ts';
 import { MemoryChartStore, type ChartStore } from './charts.ts';
 import { USER_AGENT } from './safe-fetch.ts';
 import { OPEN_GATE, SourceOff, type SourceGate } from './sources.ts';
@@ -21,7 +21,8 @@ export interface DiscoveryConfig {
   country: string;
 }
 
-type GetJson = (url: string, headers?: Record<string, string>, timeoutMs?: number, signal?: AbortSignal) => Promise<unknown>;
+/** `maxBytes`: a longer answer is refused, unread. */
+type GetJson = (url: string, headers?: Record<string, string>, timeoutMs?: number, signal?: AbortSignal, maxBytes?: number) => Promise<unknown>;
 
 /** Each chart source gets this long; the next one is tried after it. */
 export const CHART_TIMEOUT_MS = 5_000;
@@ -37,6 +38,17 @@ const FOUND_KEPT = 5000;
 /** A date further ahead than this (clocks a little apart) is wrong, not recent. */
 const FUTURE_SLACK_S = 10 * 60;
 const LIGHTNING_KEY = 'podcastindex:lightning';
+/** Shows and episodes found by guid, kept in memory: how many, and how long (found, not found). */
+const BY_GUID_KEPT = 500;
+const BY_GUID_FOUND_S = 6 * 60 * 60;
+const BY_GUID_MISSING_S = 60 * 60;
+/** Podcast Index's answer about one show or episode, at most (its episode answer can carry long notes). */
+export const BY_GUID_MAX_BYTES = 256 * 1024;
+const MAX_KEPT_TEXT = 300;
+const MAX_KEPT_URL = 2048;
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+/** An episode guid asked about: any text, as feeds have them, but short and plain. */
+export const validItemGuid = (item: string): boolean => item.length > 0 && item.length <= 2048 && !/\p{Cc}/u.test(item);
 
 /** Asked for the Lightning shows without a Podcast Index key. */
 export class NoPodcastIndexKey extends Error {
@@ -198,6 +210,8 @@ export class Discovery {
   /** Chart fills under way. */
   #fills = 0;
   #gate: SourceGate;
+  /** Found by guid (episodeByGuid): the answer, or null for none, with when it was found. */
+  #byGuid = new Map<string, { at: number; found: GuidEpisode | null }>();
 
   constructor(config: DiscoveryConfig, getJson: GetJson, now: () => number = () => Math.floor(Date.now() / 1000), charts: ChartStore = new MemoryChartStore(), gate: SourceGate = OPEN_GATE) {
     this.#gate = gate;
@@ -217,15 +231,17 @@ export class Discovery {
    * follow-up never goes out after its source is switched off), and aborted if it is switched off
    * while under way.
    */
-  #get(source: DiscoverySource, url: string, headers?: Record<string, string>, timeoutMs?: number): Promise<unknown> {
+  #get(source: DiscoverySource, url: string, headers?: Record<string, string>, timeoutMs?: number, maxBytes?: number, stop?: AbortSignal): Promise<unknown> {
     if (!this.#gate.allowed(source)) return Promise.reject(new SourceOff(source));
-    return this.#getJson(url, headers, timeoutMs, this.#gate.signal(source));
+    if (stop?.aborted) return Promise.reject(stop.reason);
+    const off = this.#gate.signal(source);
+    return this.#getJson(url, headers, timeoutMs, stop ? AbortSignal.any([off, stop]) : off, maxBytes);
   }
 
   #apple(url: string, timeoutMs?: number): Promise<unknown> { return this.#get('itunes', url, undefined, timeoutMs); }
 
-  #pi(path: string, timeoutMs?: number): Promise<unknown> {
-    return this.#get('podcastindex', `${PI}${path}`, podcastIndexHeaders(this.#config.key!, this.#config.secret!, this.#now()), timeoutMs);
+  #pi(path: string, timeoutMs?: number, maxBytes?: number, stop?: AbortSignal): Promise<unknown> {
+    return this.#get('podcastindex', `${PI}${path}`, podcastIndexHeaders(this.#config.key!, this.#config.secret!, this.#now()), timeoutMs, maxBytes, stop);
   }
 
   /**
@@ -398,6 +414,39 @@ export class Discovery {
     if (!found && failed.has(id)) { if (saved()) return saved(); throw failed.get(id); }
     // None found: one another chart's lookup saved meanwhile, if any.
     return found || saved();
+  }
+
+  // --- shows and episodes by guid (Home's rows from Nostr) ---
+
+  /**
+   * A show by its podcast:guid and one of its episodes by its guid, from Podcast Index (with a
+   * key; Apple can't look up either). Null if it has no such show, or that show no such episode.
+   * `stop` (the page has gone): both requests are dropped, and the second is never sent.
+   */
+  async episodeByGuid(guid: string, item: string, stop?: AbortSignal): Promise<GuidEpisode | null> {
+    if (this.mode !== 'podcastindex') throw new NoPodcastIndexKey();
+    if (!UUID.test(guid) || !validItemGuid(item)) return null;
+    const key = `${guid.toLowerCase()}\n${item}`, now = this.#now();
+    const kept = this.#byGuid.get(key);
+    if (kept && now - kept.at < (kept.found ? BY_GUID_FOUND_S : BY_GUID_MISSING_S)) return kept.found;
+    const feed = (await this.#pi(`/podcasts/byguid?guid=${encodeURIComponent(guid.toLowerCase())}`, undefined, BY_GUID_MAX_BYTES, stop) as { feed?: Record<string, unknown> } | null)?.feed;
+    const listed = feed && !Array.isArray(feed) ? fromPodcastIndex({ feeds: [feed] })[0] : undefined;
+    // Only what Home shows is kept, each piece short: a huge answer can't fill the server's memory.
+    const show: PodcastSummary | undefined = listed && listed.feedUrl.length <= MAX_KEPT_URL && listed.image.length <= MAX_KEPT_URL
+      ? { feedUrl: listed.feedUrl, title: listed.title.slice(0, MAX_KEPT_TEXT), author: listed.author.slice(0, MAX_KEPT_TEXT), image: listed.image, source: 'podcastindex', podcastGuid: guid.toLowerCase() }
+      : undefined;
+    let found: GuidEpisode | null = null;
+    if (show && typeof feed!.id === 'number' && Number.isSafeInteger(feed!.id)) {
+      stop?.throwIfAborted();
+      const episode = (await this.#pi(`/episodes/byguid?guid=${encodeURIComponent(item)}&feedid=${feed!.id}`, undefined, BY_GUID_MAX_BYTES, stop) as { episode?: Record<string, unknown> } | null)?.episode;
+      if (episode && !Array.isArray(episode) && str(episode.guid) === item.trim()) {
+        found = { show, episode: { guid: item, title: str(episode.title).slice(0, MAX_KEPT_TEXT) || 'Untitled episode' } };
+      }
+    }
+    this.#byGuid.delete(key);
+    this.#byGuid.set(key, { at: now, found });
+    for (const k of this.#byGuid.keys()) { if (this.#byGuid.size <= BY_GUID_KEPT) break; this.#byGuid.delete(k); }
+    return found;
   }
 
   // --- the Lightning shows ---

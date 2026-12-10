@@ -22,10 +22,13 @@ beforeEach(() => {
   vi.restoreAllMocks();
   document.body.innerHTML = '';
   app.toasts = [];
-  app.nostrPaired = app.nostrApproved = true;
+  // Paired (a pretend signer, never asked here) and allowed to post, as saved.
+  app.nostr.adopt({ getPublicKey: async () => 'a'.repeat(64), signEvent: vi.fn() } as never, { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: [], secret: null }, userPubkey: 'a'.repeat(64) });
+  app.nostr.approve();
+  app.nostrChanged();
   vi.spyOn(app.nostr, 'approve').mockReturnValue();
   vi.spyOn(app, 'nostrChanged').mockReturnValue();
-  component = mount(ShareDialog, { target: document.body, props: { dialog: { kind: 'share', episode, show: undefined } } });
+  component = mount(ShareDialog, { target: document.body, props: { dialog: { kind: 'share', episode, show: undefined, pairing: app.pairing } } });
   flushSync();
 });
 const press = () => { document.querySelector<HTMLElement>('.btn.primary')!.click(); flushSync(); };
@@ -70,7 +73,7 @@ describe('closing Share', () => {
     expect(template.tags).toEqual([]);
     expect(template.content).toBe('Listening to a podcast episode'); // no titles in posts, for now
     document.body.innerHTML = '';
-    const dialog = mount(ShareDialog, { target: document.body, props: { dialog: { kind: 'share', episode: ep, show } } });
+    const dialog = mount(ShareDialog, { target: document.body, props: { dialog: { kind: 'share', episode: ep, show, pairing: app.pairing } } });
     flushSync();
     expect([...document.querySelectorAll('.note')].map((n) => n.textContent)).toEqual([template.content]);
     expect(document.body.textContent).toContain('That is the whole post');
