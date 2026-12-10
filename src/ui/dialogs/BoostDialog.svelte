@@ -9,11 +9,12 @@
    * the server handed out for it.
    */
   import { onMount, untrack } from 'svelte';
-  import { QR_BOOSTS, WALLET } from '../../../shared/features.ts';
-  import { ApiError, qrApi, walletApi } from '../../lib/api.ts';
+  import { QR_BOOSTS, WALLET, ZAPS } from '../../../shared/features.ts';
+  import { ApiError, qrApi, walletApi, zapApi } from '../../lib/api.ts';
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
-  import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost } from '../../../shared/payments.ts';
+  import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost, ZapTarget } from '../../../shared/payments.ts';
+  import { planZap, signZap } from '../../lib/nostr/zap.ts';
   import { episodeDetails, readPaymentFeed, sameFeed, type FeedRead } from '../../lib/feed/payment-details.ts';
   import { TipFeedChanged, type TipFeed } from '../../lib/feed/tip-feeds.ts';
   import { qrRecipient, UNUSABLE_MESSAGE, type ValueBlock } from '../../lib/value.ts';
@@ -51,6 +52,31 @@
   // value block the QR request sends.
   const recipient = $derived(QR_BOOSTS && check === 'done' ? qrRecipient(value) : null);
   const AMOUNTS = [100, 500, 1000, 2100, 5000, 10000];
+
+  /**
+   * ZAPS: a QR boost goes as a zap (NIP-57) when the recipient's Lightning address takes zaps and
+   * names their Nostr account, and a signer is paired with posting approved. Otherwise, or if
+   * anything on the way fails, it is a plain boost, and is called one. "Zap" is said only when it
+   * can be one; the code itself says which it is (`invoice.zap`).
+   */
+  let zapTarget = $state.raw<ZapTarget | null>(null);
+  const canZap = $derived(ZAPS && !!recipient && zapTarget?.address === recipient.address && app.nostrPaired && app.nostrApproved);
+  /** The first zap is public: said until a zap's code has been shown once. */
+  const ZAP_NOTICE_SEEN = 'sofa-podcasts:zap-public-seen';
+  let zapNoticeSeen = $state(ZAPS ? (() => { try { return localStorage.getItem(ZAP_NOTICE_SEEN) === '1'; } catch { return false; } })() : true);
+  /** Waiting for the phone's signer: Back stops the wait (and no zap is made). */
+  let signing = $state(false);
+  let signAbort: AbortController | null = null;
+  if (ZAPS) {
+    $effect(() => {
+      const address = recipient?.address, block = value;
+      zapTarget = null;
+      if (!address || !block || !app.nostrPaired || !app.nostrApproved) return;
+      let current = true;
+      void zapApi.zapTarget(block).then((r) => { if (current && r.target?.address === address) zapTarget = r.target; }).catch(() => undefined);
+      return () => { current = false; };
+    });
+  }
 
   let amount = $state(1000);
   let message = $state('');
@@ -160,7 +186,21 @@
     const askedAt = performance.now(), askedAtWall = Date.now();
     try {
       const using = read;
-      const got = await qrApi.qrInvoice({ sats: amount, message, value });
+      // A zap if it can be one: the phone's signer signs the request first. Anything short of
+      // that, and it goes as a plain boost.
+      let zap: string | null = null;
+      if (ZAPS && canZap) {
+        const template = planZap({ enabled: ZAPS, target: zapTarget, address: recipient?.address, paired: app.nostrPaired, approved: app.nostrApproved, relays: app.config.nostrRelays, sats: amount, message, episodeGuid: episode.guid, showGuid: show?.podcastGuid, now: Date.now() });
+        if (template) {
+          signing = true;
+          signAbort = new AbortController();
+          zap = await signZap(template, (t, o) => app.nostr.sign(t, o), { signal: signAbort.signal });
+          signing = false;
+          signAbort = null;
+          if (gone) return;
+        }
+      }
+      const got = await qrApi.qrInvoice({ sats: amount, message, value, ...(zap ? { zap } : {}) });
       // The feed confirmed for tips changed while it was asked for: this code isn't shown.
       const tipFeed = gone ? 'same' : read !== using ? 'changed' : await confirmedIs(using);
       if (!gone && tipFeed !== 'same') {
@@ -181,11 +221,12 @@
       if (Math.min(showUntil - at, leftOnWall) <= 1000 || clocksDisagree()) { error = 'That code had too little time left. Make a new one.'; return; }
       now = at;
       invoice = got;
+      if (ZAPS && got.zap) { zapNoticeSeen = true; try { localStorage.setItem(ZAP_NOTICE_SEEN, '1'); } catch { /* said again next time */ } }
       codeNotice = ''; // a code that can be vouched for is on screen now
       step = 'qr';
     } catch (e) {
       error = (e as Error).message;
-    } finally { busy = false; }
+    } finally { busy = false; signing = false; signAbort = null; }
   }
 
   /** A sleep, or the PC's clock set, since the code was asked for. */
@@ -364,6 +405,7 @@
   function leave() {
     if (gone) return;
     gone = true;
+    signAbort?.abort();
     hideCode();
     if (WALLET && prepared && step === 'review') void walletApi.cancelBoost(prepared.confirmId).catch(() => undefined);
   }
@@ -524,7 +566,7 @@
     </div>
   {:else if step === 'choose'}
     <p class="muted">
-      {#if recipient}Boost to <b>{recipient.name || recipient.address}</b> ({recipient.address}), paid with your phone’s wallet.{:else}Paid from your wallet.{/if}
+      {#if recipient}{ZAPS && canZap ? 'Zap' : 'Boost to'} <b>{recipient.name || recipient.address}</b> ({recipient.address}), paid with your phone’s wallet.{:else}Paid from your wallet.{/if}
       {#if WALLET && wallet}From the wallet, it is split between {value.recipients.length} recipient{value.recipients.length === 1 ? '' : 's'} as the show asks.{/if}
     </p>
     <div class="row amounts">
@@ -539,6 +581,8 @@
       {/if}
     </div>
     {#if WALLET && wallet}{#each recent as r, i (i)}<p class="warn">{recentText(r)}</p>{/each}{/if}
+    {#if ZAPS && canZap && !zapNoticeSeen}<p class="warn" data-key="zap-public">This zap is public on Nostr, from your account.</p>{/if}
+    {#if ZAPS && signing}<p class="muted" data-key="zap-signing">Approve the zap on your phone’s Nostr signer…</p>{/if}
     {#if error}<p class="err">{noRetry(error)}</p>{/if}
     <div class="row">
       <button class="btn" data-focusable onclick={close}>Cancel</button>
@@ -549,7 +593,7 @@
     <div class="pay">
       <QrCode text={`lightning:${invoice.invoice}`.toUpperCase()} />
       <div class="side">
-        <p>Boost to <b>{invoice.recipient}</b>: <b class="amt">{sats(invoice.sats)}</b></p>
+        <p data-key="qr-kind">{ZAPS && invoice.zap ? 'Zap' : 'Boost to'} <b>{invoice.recipient}</b>: <b class="amt">{sats(invoice.sats)}</b></p>
         <p class="muted small address">{invoice.address}</p>
         <p class="muted">Scan it with your phone’s wallet and approve it there.</p>
         <p class="muted small">{invoice.verifiable ? 'This screen will say when the recipient confirms it is paid.' : 'Paid on your phone? Thanks!'} The code goes in {clock(left)}.</p>

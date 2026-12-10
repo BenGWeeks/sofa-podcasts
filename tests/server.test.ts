@@ -70,9 +70,22 @@ describe('who may call the API', () => {
     }
     expect(await ask('GET', '/api/qr/paid?id=x')).toBe(200);
     expect(await ask('GET', '/api/qr/invoice')).toBe(405); // there: POST only
+    expect(await ask('GET', '/api/qr/zap-target')).toBe(404); // ZAPS off: not there at all
     expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '9000' })).toMatchObject({ walletPairingPort: undefined });
     expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '9000' }, true)).toMatchObject({ walletPairingPort: 9000 });
     expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '80' }, true)).toMatchObject({ walletPairingPort: undefined });
+  });
+
+  it('has the zap target endpoint only with ZAPS on (and QR boosts)', async () => {
+    const ask = async (features: { qrBoosts: boolean; wallet: boolean; zaps?: boolean }) => {
+      const reply = fakeRes();
+      await createApi({ env, version: 't', allowedHosts: () => HOSTS, features })(req({ host: '127.0.0.1:5177', origin: 'http://127.0.0.1:5177', 'x-sofa-podcasts': '1' }, 'GET', '/api/qr/zap-target'), reply.res);
+      return reply.out.status;
+    };
+    expect(await ask({ qrBoosts: true, wallet: false, zaps: true })).toBe(405); // there: POST only
+    expect(await ask({ qrBoosts: true, wallet: false, zaps: false })).toBe(404);
+    expect(await ask({ qrBoosts: true, wallet: false })).toBe(404);
+    expect(await ask({ qrBoosts: false, wallet: false, zaps: true })).toBe(404); // no QR boosts, no zaps
   });
 
   it('answers 400 for a chart it does not have', async () => {

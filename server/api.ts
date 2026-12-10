@@ -14,7 +14,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { CHARTS, CLIENT_HEADER, type ServerConfig } from '../shared/api.ts';
-import { QR_BOOSTS, WALLET } from '../shared/features.ts';
+import { QR_BOOSTS, WALLET, ZAPS } from '../shared/features.ts';
 import { FileChartStore } from './charts.ts';
 import { dictate, dictationAvailable, dictationFailure, DICTATE_TIMEOUT_MS } from './dictate.ts';
 import { Discovery, NoPodcastIndexKey } from './discovery.ts';
@@ -83,7 +83,7 @@ export function fetchFailure(e: unknown): string {
 }
 
 export function createApi(deps: ApiDeps) {
-  const features = deps.features ?? { qrBoosts: QR_BOOSTS, wallet: WALLET };
+  const features = deps.features ?? { qrBoosts: QR_BOOSTS, wallet: WALLET, zaps: ZAPS };
   const fetchText = deps.fetchText ?? safeFetchText;
   const getJson = async (url: string, headers?: Record<string, string>, timeoutMs = 15_000, stop?: AbortSignal) => {
     // A signed request (Podcast Index's key in its headers) never follows a redirect: the key stays with it.

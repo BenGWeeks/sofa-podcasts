@@ -45,6 +45,16 @@ export interface QrBoostRequest {
   sats: number;
   message?: string;
   value: unknown;
+  /** ZAPS: a zap request (kind 9734) the paired signer signed, as JSON. Checked, else a plain boost. */
+  zap?: string;
+}
+
+/** POST /api/qr/zap-target {value}: who a QR boost would zap, if it can be a zap (ZAPS). */
+export interface ZapTarget {
+  /** The recipient's Nostr key (hex): the zap request's `p`. */
+  pubkey: string;
+  /** Their Lightning address, so the page can tell it is still the one the code will pay. */
+  address: string;
 }
 
 export interface QrInvoice {
@@ -65,6 +75,8 @@ export interface QrInvoice {
   showForMs: number;
   /** The recipient can prove it is paid (LUD-21 with a preimage). */
   verifiable: boolean;
+  /** A NIP-57 zap (the invoice describes the signed zap request); false: a plain boost. */
+  zap: boolean;
 }
 
 /** What a payment is for: written into the boostagram so the podcaster sees it. */
@@ -130,3 +142,6 @@ export interface PaymentResult {
   outcomes: PaymentOutcome[];
   budgetLeftSats: number;
 }
+
+/** A boost message as it is sent: control characters as spaces, trimmed, at most 500 characters. */
+export const cleanBoostMessage = (message: unknown): string => (typeof message === 'string' ? message.replace(/\p{Cc}/gu, ' ').trim().slice(0, 500) : '');

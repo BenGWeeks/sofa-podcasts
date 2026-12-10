@@ -6,3 +6,4 @@
 export const QR_BOOSTS = true as boolean;
 export const WALLET = true as boolean;
 export const AUTO_STATUS = false as boolean;
+export const ZAPS = true as boolean;

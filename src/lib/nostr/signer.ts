@@ -8,6 +8,7 @@
  * pairing code or bunker:// string is used to connect and then dropped. There is no code
  * here that accepts, stores or uses an nsec.
  */
+import { ZAPS } from '../../../shared/features.ts';
 import { generateSecretKey, getPublicKey, type EventTemplate, type VerifiedEvent } from 'nostr-tools/pure';
 import { BunkerSigner, createNostrConnectURI, parseBunkerInput, type BunkerPointer } from 'nostr-tools/nip46';
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
@@ -58,8 +59,8 @@ async function finishPairing(signer: BunkerSigner, clientSecret: Uint8Array, sig
   }
 }
 
-/** What this app asks the signer for: notes and statuses, nothing else. */
-export const PERMISSIONS = ['get_public_key', 'sign_event:1', 'sign_event:30315'];
+/** What this app asks the signer for: notes and statuses, and zap requests when ZAPS is on; nothing else. */
+export const PERMISSIONS = ['get_public_key', 'sign_event:1', 'sign_event:30315', ...(ZAPS ? ['sign_event:9734'] : [])];
 
 export class SignerInputError extends Error {}
 

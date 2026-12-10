@@ -7,7 +7,7 @@ import type { Episode, Show } from '../src/lib/types.ts';
 import { VALUE_FORMAT, type ValueBlock } from '../src/lib/value.ts';
 import { EPISODE_ID, FEED_URL, feedXml, xmlOf } from './value-feed.ts';
 
-vi.mock('../shared/features.ts', () => ({ QR_BOOSTS: true, WALLET: true, AUTO_STATUS: false }));
+vi.mock('../shared/features.ts', () => ({ QR_BOOSTS: true, WALLET: true, AUTO_STATUS: false, ZAPS: false }));
 vi.mock('../src/lib/kv.ts', async (original) => {
   const kv = await original<{ memoryKV: () => unknown }>();
   return { ...kv, idbKV: () => kv.memoryKV() };

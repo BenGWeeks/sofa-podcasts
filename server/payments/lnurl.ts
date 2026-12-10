@@ -7,10 +7,15 @@
  * SHA-256 of that exact metadata (so it is the invoice for this address and request), and it must
  * not have expired (no expiry field means BOLT 11's default, an hour). A verify address (LUD-21)
  * is kept if it is https. The address's server is still trusted to issue the invoice.
+ *
+ * A zap (NIP-57, server/payments/zap.ts): only if the address takes zaps. The zap request goes in
+ * the `nostr` parameter (no comment: the message is the request's content), and the invoice's
+ * description hash must be the SHA-256 of that exact request JSON instead of the metadata's.
  */
 import { createHash } from 'node:crypto';
 import { decodeInvoice, InvoiceError, type DecodedInvoice } from './bolt11.ts';
 import { isLightningAddress } from '../../src/lib/value.ts';
+import { zapReceiptKey } from './zap.ts';
 
 export type JsonFetch = (url: string) => Promise<unknown>;
 
@@ -45,6 +50,29 @@ export interface LnurlInvoice {
   expiresAt: number;
   /** LUD-21: asks the recipient whether it has been paid. */
   verify?: string;
+  /** Asked for as a zap, and the address took it as one (its description hash is the zap request's). */
+  zap: boolean;
+}
+
+export interface PayParams {
+  raw: Record<string, unknown>;
+  callback: URL;
+  min: number;
+  max: number;
+  metadata: string;
+}
+
+/** The address's LNURL-pay answer, checked: a pay request with an https callback and amounts. */
+export async function readPayParams(address: string, getJson: JsonFetch): Promise<PayParams> {
+  if (!isLightningAddress(address)) throw new LnurlError('Not a Lightning address');
+  const [user, domain] = address.split('@') as [string, string];
+  const params = await getJson(`https://${domain}/.well-known/lnurlp/${encodeURIComponent(user)}`) as Record<string, unknown>;
+  if (!params || typeof params !== 'object' || params.status === 'ERROR') throw new LnurlError('The Lightning address did not answer');
+  if (params.tag !== 'payRequest' || typeof params.callback !== 'string' || typeof params.metadata !== 'string') throw new LnurlError('The Lightning address is not a pay request');
+  const callback = https(params.callback, 'callback');
+  const min = Number(params.minSendable), max = Number(params.maxSendable);
+  if (!(min > 0 && max >= min)) throw new LnurlError('The Lightning address gave no amounts it accepts');
+  return { raw: params, callback, min, max, metadata: params.metadata };
 }
 
 const https = (value: unknown, what: string): URL => {
@@ -54,35 +82,35 @@ const https = (value: unknown, what: string): URL => {
   return url;
 };
 
-export async function requestInvoice(address: string, amountMsats: number, comment: string | undefined, getJson: JsonFetch, now: () => number = Date.now): Promise<LnurlInvoice> {
-  if (!isLightningAddress(address)) throw new LnurlError('Not a Lightning address');
-  const [user, domain] = address.split('@') as [string, string];
-  const params = await getJson(`https://${domain}/.well-known/lnurlp/${encodeURIComponent(user)}`) as Record<string, unknown>;
-  if (!params || typeof params !== 'object' || params.status === 'ERROR') throw new LnurlError('The Lightning address did not answer');
-  if (params.tag !== 'payRequest' || typeof params.callback !== 'string' || typeof params.metadata !== 'string') throw new LnurlError('The Lightning address is not a pay request');
-  const callback = https(params.callback, 'callback');
-  const min = Number(params.minSendable), max = Number(params.maxSendable);
-  if (!(min > 0 && max >= min)) throw new LnurlError('The Lightning address gave no amounts it accepts');
+/**
+ * `zapRequest`: a zap request JSON already checked (zap.ts). Used only if the address takes zaps;
+ * otherwise this is a plain request (with the comment), and `zap` is false.
+ */
+export async function requestInvoice(address: string, amountMsats: number, comment: string | undefined, getJson: JsonFetch, now: () => number = Date.now, zapRequest?: string): Promise<LnurlInvoice> {
+  const { raw: params, callback, min, max, metadata } = await readPayParams(address, getJson);
   if (!(amountMsats >= min && amountMsats <= max)) {
     throw new LnurlError(`This recipient takes ${Math.ceil(min / 1000).toLocaleString('en')} to ${Math.floor(max / 1000).toLocaleString('en')} sats`);
   }
-  checkMetadataIdentity(params.metadata, address);
+  checkMetadataIdentity(metadata, address);
   callback.searchParams.set('amount', String(amountMsats));
+  const zap = !!zapRequest && zapReceiptKey(params) !== null;
   const allowed = Math.max(0, Math.floor(Number(params.commentAllowed) || 0));
-  if (comment && allowed > 0) callback.searchParams.set('comment', comment.slice(0, allowed));
+  if (zap) callback.searchParams.set('nostr', zapRequest!);
+  else if (comment && allowed > 0) callback.searchParams.set('comment', comment.slice(0, allowed));
   const answer = await getJson(callback.href) as Record<string, unknown>;
   if (!answer || typeof answer !== 'object' || answer.status === 'ERROR' || typeof answer.pr !== 'string') throw new LnurlError('The Lightning address gave no invoice');
   let decoded: DecodedInvoice;
   try { decoded = decodeInvoice(answer.pr); } catch (e) { throw new LnurlError(e instanceof InvoiceError ? e.message : 'The invoice could not be read'); }
   if (decoded.amountMsats !== amountMsats) throw new LnurlError('The invoice amount does not match');
-  const metadataHash = createHash('sha256').update(params.metadata, 'utf8').digest('hex');
-  if (decoded.descriptionHash !== metadataHash) throw new LnurlError('The invoice is not for this Lightning address (its description hash does not match)');
+  // A zap's invoice describes the zap request (NIP-57); any other, the metadata (LUD-06).
+  const described = createHash('sha256').update(zap ? zapRequest! : metadata, 'utf8').digest('hex');
+  if (decoded.descriptionHash !== described) throw new LnurlError(zap ? 'The invoice is not for this zap (its description hash does not match)' : 'The invoice is not for this Lightning address (its description hash does not match)');
   // Dated more than a few seconds ahead of this PC's clock: one of the two clocks is wrong, so how
   // long it has left can't be worked out. Not used.
   if (decoded.timestamp * 1000 > now() + MAX_FUTURE_MS) throw new LnurlError('The recipient’s invoice is dated in the future: check this PC’s clock');
   const expiresAt = (decoded.timestamp + (decoded.expirySeconds ?? DEFAULT_EXPIRY_SECONDS)) * 1000;
   if (expiresAt - now() < MIN_INVOICE_LIFE_MS) throw new LnurlError('That code had too little time left. Make a new one.');
-  const result: LnurlInvoice = { invoice: answer.pr, decoded, expiresAt };
+  const result: LnurlInvoice = { invoice: answer.pr, decoded, expiresAt, zap };
   // Only an https verify address is asked; any other is ignored (the TV then can't say it was paid).
   if (typeof answer.verify === 'string') { try { result.verify = https(answer.verify, 'verify address').href; } catch { /* not asked */ } }
   return result;
