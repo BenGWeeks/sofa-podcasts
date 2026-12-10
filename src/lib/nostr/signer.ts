@@ -8,9 +8,12 @@
  * pairing code or bunker:// string is used to connect and then dropped. There is no code
  * here that accepts, stores or uses an nsec.
  */
-import { generateSecretKey, getPublicKey, type EventTemplate, type VerifiedEvent } from 'nostr-tools/pure';
+import { generateSecretKey, getPublicKey, verifyEvent, type Event, type EventTemplate, type VerifiedEvent } from 'nostr-tools/pure';
 import { BunkerSigner, createNostrConnectURI, parseBunkerInput, type BunkerPointer } from 'nostr-tools/nip46';
+import { decrypt, getConversationKey } from 'nostr-tools/nip44';
+import { SimplePool, type AbstractSimplePool } from 'nostr-tools/pool';
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
+import { AUTO_STATUS } from '../../../shared/features.ts';
 
 export interface Signer {
   getPublicKey(): Promise<string>;
@@ -33,13 +36,39 @@ export function withoutSecret(pointer: BunkerPointer): BunkerPointer {
 /** Given up before it was done: the phone may still answer, but nobody is listening. */
 export class PairingCancelled extends Error {}
 
+/** An account key as a signer must give it: 64 lowercase hex characters. */
+export function isAccountKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+
+/** The pool a signer, or one pairing attempt, owns alone (a fake in tests). */
+export type PoolMaker = () => AbstractSimplePool;
+const newPool: PoolMaker = () => new SimplePool();
+
+/**
+ * A signer for one bunker, pinned to its transport key from the start, with a pool of its own:
+ * closing it closes its subscription and every connection of that pool.
+ */
+export function pinnedSigner(clientSecret: Uint8Array, pointer: BunkerPointer, makePool: PoolMaker = newPool): BunkerSigner {
+  const pool = makePool();
+  const signer = BunkerSigner.fromBunker(clientSecret, pointer, { pool });
+  const close = signer.close?.bind(signer);
+  signer.close = async () => {
+    try { await close?.(); } finally { pool.destroy(); }
+  };
+  return signer;
+}
+
 /**
  * The rest of pairing, once there is a connection to the phone. Aborted at any point before the
  * end, it fails straight away, and the signer is closed: a late answer pairs nothing.
  */
-async function finishPairing(signer: BunkerSigner, clientSecret: Uint8Array, signal: AbortSignal, connect?: () => Promise<unknown>): Promise<{ signer: Signer; saved: SavedSession }> {
+async function finishPairing(signer: BunkerSigner, pointer: BunkerPointer, clientSecret: Uint8Array, signal: AbortSignal, connect?: () => Promise<unknown>): Promise<{ signer: Signer; saved: SavedSession }> {
+  // The bunker as it was pinned: what is saved never follows what the live signer was told since.
+  const bunker = withoutSecret(pointer);
+  let stop = () => {};
   const given = new Promise<never>((_resolve, reject) => {
-    const stop = () => reject(new PairingCancelled('Pairing was cancelled'));
+    stop = () => reject(new PairingCancelled('Pairing was cancelled'));
     if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true });
   });
   const work = (async () => {
@@ -50,16 +79,20 @@ async function finishPairing(signer: BunkerSigner, clientSecret: Uint8Array, sig
   })();
   work.catch(() => undefined); // if given up, how it ends no longer matters
   try {
-    const userPubkey = await Promise.race([given, work]);
-    return { signer: signer as Signer, saved: { clientSecret: bytesToHex(clientSecret), bunker: withoutSecret(signer.bp), userPubkey } };
+    const userPubkey: unknown = await Promise.race([given, work]);
+    // Checked before it is kept, saved, or asked about anywhere.
+    if (!isAccountKey(userPubkey)) throw new Error('The signer answered with something that is not an account key');
+    return { signer: signer as Signer, saved: { clientSecret: bytesToHex(clientSecret), bunker, userPubkey } };
   } catch (e) {
     try { await signer.close(); } catch { /* already closed */ }
     throw e;
+  } finally {
+    signal.removeEventListener('abort', stop);
   }
 }
 
-/** What this app asks the signer for: notes and statuses, nothing else. */
-export const PERMISSIONS = ['get_public_key', 'sign_event:1', 'sign_event:30315'];
+/** What this app asks the signer for: notes, and statuses only when "Now listening" is built in. */
+export const PERMISSIONS = ['get_public_key', 'sign_event:1', ...(AUTO_STATUS ? ['sign_event:30315'] : [])];
 
 export class SignerInputError extends Error {}
 
@@ -83,6 +116,29 @@ export interface PairingOptions {
   appUrl?: string;
   /** How long to wait for the phone, in ms. */
   timeoutMs?: number;
+  /** The pools (one for finding the phone's answer, one for the signer): fakes in tests. */
+  discoveryPool?: PoolMaker;
+  signerPool?: PoolMaker;
+}
+
+const NOSTR_CONNECT = 24133;
+
+/**
+ * Is this the phone's answer to our pairing code? A signed kind 24133 to our client key, whose
+ * content (NIP-44, from its author) carries exactly our secret. Checked here, whatever a relay did.
+ */
+export function pairingAnswer(event: Event, clientSecret: Uint8Array, secret: string): boolean {
+  try {
+    if (event.kind !== NOSTR_CONNECT || !isAccountKey(event.pubkey)) return false;
+    if (!event.tags.some((t) => t[0] === 'p' && t[1] === getPublicKey(clientSecret))) return false;
+    // Checked afresh (a copy: never a "verified" mark carried on the object).
+    const { id, pubkey, created_at, kind, tags, content, sig } = event;
+    if (!verifyEvent({ id, pubkey, created_at, kind, tags, content, sig })) return false;
+    const said = JSON.parse(decrypt(event.content, getConversationKey(clientSecret, event.pubkey))) as { result?: unknown };
+    return said.result === secret;
+  } catch {
+    return false;
+  }
 }
 
 export function pairingUri(clientSecret: Uint8Array, secret: string, options: PairingOptions): string {
@@ -96,16 +152,52 @@ export function pairingUri(clientSecret: Uint8Array, secret: string, options: Pa
   });
 }
 
+/**
+ * Show a pairing code and wait for the phone. One attempt, one pool of its own for finding the
+ * answer: the first valid answer is claimed at once (a later one, even with the secret, is
+ * ignored), then that pool is destroyed and a signer pinned to the answer's author is made, with
+ * its own pool. Cancel, or the time running out, settles it at once and closes every relay;
+ * after success, cancel does nothing (the signer is the caller's).
+ */
 export function startPairing(options: PairingOptions): Pairing {
   const clientSecret = generateSecretKey();
+  const clientPubkey = getPublicKey(clientSecret);
   const secret = bytesToHex(generateSecretKey()).slice(0, 16);
   const uri = pairingUri(clientSecret, secret, options);
+  const relays = [...options.relays];
   const abort = new AbortController();
+  const pool = (options.discoveryPool ?? newPool)();
+  let claimed = false, over = false, sub: { close(reason?: string): void } | null = null;
+  const closeDiscovery = () => {
+    try { sub?.close(); } catch { /* closed */ }
+    sub = null;
+    try { pool.destroy(); } catch { /* closed */ }
+  };
   const timer = setTimeout(() => abort.abort(), options.timeoutMs ?? 5 * 60_000);
-  const session = BunkerSigner.fromURI(clientSecret, uri, {}, abort.signal)
-    .then((signer) => finishPairing(signer, clientSecret, abort.signal))
-    .finally(() => clearTimeout(timer));
-  return { uri, session, cancel: () => { clearTimeout(timer); abort.abort(); } };
+  const session = new Promise<{ signer: Signer; saved: SavedSession }>((resolve, reject) => {
+    const giveUp = () => {
+      if (claimed) return; // the signer stage has its own ending (finishPairing)
+      claimed = true;
+      closeDiscovery();
+      reject(new PairingCancelled('Pairing was cancelled'));
+    };
+    if (abort.signal.aborted) { giveUp(); return; }
+    abort.signal.addEventListener('abort', giveUp, { once: true });
+    sub = pool.subscribe(relays, { kinds: [NOSTR_CONNECT], '#p': [clientPubkey], limit: 0 }, {
+      onevent: (event: Event) => {
+        if (claimed || !pairingAnswer(event, clientSecret, secret)) return;
+        claimed = true; // first, before anything else can happen
+        abort.signal.removeEventListener('abort', giveUp);
+        closeDiscovery();
+        const pointer: BunkerPointer = { pubkey: event.pubkey, relays, secret: null };
+        let signer: BunkerSigner;
+        try { signer = pinnedSigner(clientSecret, pointer, options.signerPool); } catch (e) { reject(e); return; }
+        finishPairing(signer, pointer, clientSecret, abort.signal).then(resolve, reject);
+      },
+    });
+  });
+  void session.then(() => { over = true; }, () => { over = true; }).finally(() => clearTimeout(timer));
+  return { uri, session, cancel: () => { if (over) return; clearTimeout(timer); abort.abort(); } };
 }
 
 export async function connectBunker(input: string, signal: AbortSignal = new AbortController().signal): Promise<{ signer: Signer; saved: SavedSession }> {
@@ -115,12 +207,12 @@ export async function connectBunker(input: string, signal: AbortSignal = new Abo
   if (!pointer) throw new SignerInputError('That bunker:// string could not be read');
   if (signal.aborted) throw new PairingCancelled('Pairing was cancelled');
   const clientSecret = generateSecretKey();
-  const signer = BunkerSigner.fromBunker(clientSecret, pointer);
-  return finishPairing(signer, clientSecret, signal, () => signer.connect());
+  const signer = pinnedSigner(clientSecret, pointer);
+  return finishPairing(signer, pointer, clientSecret, signal, () => signer.connect());
 }
 
 export function resumeSession(saved: SavedSession): Signer {
-  return BunkerSigner.fromBunker(hexToBytes(saved.clientSecret), saved.bunker) as Signer;
+  return pinnedSigner(hexToBytes(saved.clientSecret), saved.bunker) as Signer;
 }
 
 export function isSavedSession(value: unknown): value is SavedSession {

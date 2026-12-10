@@ -75,9 +75,17 @@ export class NostrClient {
     return this.paired && this.approved && this.settings.shareStatus;
   }
 
+  /**
+   * Take a new pairing. Whatever was paired before is closed (its signer, and its connections),
+   * and posting has to be allowed again: an approval is for the account it was given for.
+   */
   adopt(signer: Signer, saved: SavedSession): void {
+    if (!isSavedSession(saved)) throw new Error('That pairing can’t be used: its account key is not one');
+    const old = this.#signer;
+    if (old && old !== signer) void old.close?.().catch(() => undefined);
     this.#signer = signer;
     this.session = saved;
+    this.settings = { ...this.settings, approvedAt: null };
     this.#save();
   }
 
