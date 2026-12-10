@@ -65,5 +65,5 @@
   .fade.top { top: 0; height: 4.5rem; border-radius: var(--radius) var(--radius) 0 0; background: linear-gradient(var(--bg), transparent); }
   .fade.bottom { bottom: 0; height: 7rem; border-radius: 0 0 var(--radius) var(--radius); background: linear-gradient(transparent, var(--bg) 85%); }
   .hint { position: absolute; right: 1.6rem; bottom: 0.8rem; padding: 0.1rem 0.9rem; border-radius: 999px; background: var(--surface-2); color: var(--muted); pointer-events: none; }
-  .notes:focus ~ .hint { background: var(--accent); color: var(--accent-ink); font-weight: 700; }
+  .notes:focus ~ .hint { color: var(--fg); }
 </style>

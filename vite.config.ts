@@ -31,6 +31,8 @@ export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(version) },
   server: { host: '127.0.0.1', port: 5173, strictPort: false },
   build: { target: 'es2022', chunkSizeWarningLimit: 900 },
+  // Component tests mount in jsdom: use Svelte's browser build there.
+  ...(process.env.VITEST ? { resolve: { conditions: ['browser'] } } : {}),
   test: {
     environment: 'jsdom',
     include: ['tests/**/*.test.ts'],

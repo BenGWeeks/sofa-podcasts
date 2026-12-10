@@ -7,7 +7,10 @@
 export const CLIENT_HEADER = 'x-sofa-podcasts';
 
 export interface PodcastSummary {
+  /** The RSS feed; '' for a chart entry whose feed is not known yet (then `itunesId` finds it). */
   feedUrl: string;
+  /** Apple's id, for results that came from Apple. */
+  itunesId?: string;
   title: string;
   author: string;
   image: string;
@@ -17,7 +20,24 @@ export interface PodcastSummary {
   source: 'podcastindex' | 'itunes';
 }
 
+/** The charts on Home. `genre` is Apple's genre id, `category` the Podcast Index name for it. */
+export const CHARTS = [
+  { id: 'top', title: 'Trending', genre: 0, category: '' },
+  { id: 'news', title: 'News', genre: 1489, category: 'News' },
+  { id: 'comedy', title: 'Comedy', genre: 1303, category: 'Comedy' },
+  { id: 'crime', title: 'True crime', genre: 1488, category: 'True Crime' },
+  { id: 'history', title: 'History', genre: 1487, category: 'History' },
+  { id: 'science', title: 'Science', genre: 1533, category: 'Science' },
+] as const;
+export type ChartId = typeof CHARTS[number]['id'];
+
+export type DictationError = 'locked' | 'busy' | 'invalid' | 'rate_limited' | 'failed' | 'unavailable';
+/** POST /api/dictate: what the viewer said, or a short message to show. */
+export type DictationReply = { ok: true; text: string } | { ok: false; error: DictationError; message: string };
+
 export interface ServerConfig {
+  /** Sofa's control socket is there: voice search can be offered. */
+  dictation: boolean;
   discovery: 'podcastindex' | 'itunes';
   nostrRelays: string[];
   /** NWC_URL is set in .env: the page may ask for it (GET /api/wallet/env). */

@@ -4,7 +4,7 @@
  * data-focusable (buttons, almost always, so OK/Enter "clicks" them natively). An element can
  * take arrows for itself (a seek bar) by calling preventDefault in its own keydown handler.
  */
-import { DIRECTION_KEYS, pickNext } from './spatial.ts';
+import { DIRECTION_KEYS, pickNext, type Rect } from './spatial.ts';
 
 export function topScope(root: ParentNode = document): HTMLElement {
   const scopes = root.querySelectorAll<HTMLElement>('[data-focus-scope]');
@@ -36,7 +36,9 @@ function scroller(el: HTMLElement, axis: 'x' | 'y'): HTMLElement | null {
  * Bring a focused element into view, the TV way. Vertically it goes to the middle of the screen,
  * so what comes next (the next card, the next row) shows too; the first and last things in a
  * scrolling area take it to its very top or end instead, so a heading above or text below
- * (Settings' About) is never left out of sight. Sideways (a shelf), just enough to show it.
+ * (Settings' About) is never left out of sight. Anything that fits on the first screenful keeps
+ * the area at its top too, and so does the menu: a page heading is never left half scrolled away.
+ * Sideways (a shelf), just enough to show it.
  */
 function reveal(el: HTMLElement): void {
   const rect = el.getBoundingClientRect();
@@ -46,11 +48,13 @@ function reveal(el: HTMLElement): void {
     const others = Array.from(v.querySelectorAll<HTMLElement>('[data-focusable]')).filter((e) => e !== el && e.getClientRects().length > 0);
     const above = others.some((e) => e.getBoundingClientRect().bottom <= rect.top + 1);
     const below = others.some((e) => e.getBoundingClientRect().top >= rect.bottom - 1);
-    const top = !above ? 0
+    const fitsAtTop = rect.bottom - box.top + v.scrollTop <= v.clientHeight * 0.7;
+    const top = !above || fitsAtTop ? 0
       : !below ? v.scrollHeight
       : v.scrollTop + (rect.top + rect.bottom) / 2 - (box.top + v.clientHeight / 2);
     v.scrollTo({ top, behavior: 'smooth' });
   }
+  if (!v && el.closest('header')) el.closest('[data-focus-scope]')?.querySelector('main')?.scrollTo({ top: 0, behavior: 'smooth' });
   const h = scroller(el, 'x');
   if (h) {
     const box = h.getBoundingClientRect();
@@ -99,6 +103,34 @@ export function moveFocus(key: string): boolean {
     return true;
   }
   const others = list.filter((el) => el !== current);
-  const i = pickNext(current.getBoundingClientRect(), others.map((el) => el.getBoundingClientRect()), dir);
-  return i >= 0 && focusEl(others[i]);
+  if (dir === 'left' || dir === 'right') {
+    const i = pickNext(current.getBoundingClientRect(), others.map((el) => el.getBoundingClientRect()), dir);
+    return i >= 0 && focusEl(others[i]);
+  }
+  // Up and Down compare places in the page, not on the screen: the menu is above all of the page
+  // and the mini player below it, however far it is scrolled or still gliding (a held button).
+  const main = scope.querySelector('main');
+  const fromPlayer = !!current.closest('footer');
+  const place = (el: HTMLElement): Rect => {
+    const { left, right, top, bottom } = el.getBoundingClientRect();
+    const down = fromPlayer || !main ? 0 : main.contains(el) ? main.scrollTop : el.closest('footer') ? 1e5 : 0;
+    return { left, right, top: top + down, bottom: bottom + down };
+  };
+  const from = place(current);
+  // They go from row to row. A data-focus-row (a shelf, an episode's buttons) counts as one wide
+  // target, so a short row is never jumped over because nothing in it happens to line up.
+  const rowOf = (el: HTMLElement) => el.closest<HTMLElement>('[data-focus-row]');
+  const own = rowOf(current);
+  const targets = [...new Set(others.filter((el) => !own || rowOf(el) !== own).map((el) => rowOf(el) ?? el))];
+  const target = targets[pickNext(from, targets.map(place), dir)];
+  if (!target) {
+    // Up from the menu: round to the mini player, which a long page would otherwise keep far away.
+    const player = dir === 'up' && current.closest('header') ? others.find((el) => el.closest('footer')) : undefined;
+    return !!player && focusEl(player);
+  }
+  if (list.includes(target)) return focusEl(target);
+  // Into a row: the item nearest to straight up or down.
+  const x = (from.left + from.right) / 2;
+  const away = (el: HTMLElement) => { const r = el.getBoundingClientRect(); return Math.max(r.left - x, x - r.right, 0); };
+  return focusEl(others.filter((el) => rowOf(el) === target).reduce((a, b) => (away(b) < away(a) ? b : a)));
 }

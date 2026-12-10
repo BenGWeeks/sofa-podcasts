@@ -16,6 +16,8 @@ export type Dialog =
   | { kind: 'boost'; episode: Episode; show?: Show }
   | { kind: 'share'; episode: Episode; show?: Show }
   | { kind: 'pair' }
+  /** Sofa is listening for a search: Back (or Cancel) stops it. */
+  | { kind: 'listen'; onText: (text: string) => void }
   | { kind: 'episode'; episode: Episode; show?: Show };
 
 interface OpenDialog {
@@ -23,7 +25,7 @@ interface OpenDialog {
   returnFocus: HTMLElement | null;
 }
 
-export type Tab = 'home' | 'library' | 'discover' | 'search' | 'queue' | 'settings';
+export type Tab = 'home' | 'search' | 'library' | 'settings';
 
 export type Screen =
   | { name: Tab; query?: string }
@@ -50,9 +52,10 @@ export class Router {
   /**
    * True after opening a screen (or a deep link): focus should go to the new screen's first
    * meaningful item as soon as it has loaded, not stay on the tab bar. The App clears it once
-   * focus is placed, or as soon as the user moves focus themselves.
+   * focus is placed, or as soon as the user moves focus themselves. True from the start: the
+   * app opens on Home's first show, not on the menu.
    */
-  contentFocus = false;
+  contentFocus = true;
   #baseTitle = 'Sofa Podcasts';
   #titleTimer: ReturnType<typeof setTimeout> | null = null;
   #skipPops = 0;
@@ -112,6 +115,13 @@ export class Router {
     }
   }
 
+  /** Go to a tab from somewhere else than the menu: focus goes to what is on it. */
+  openTab(screen: Screen & { name: Tab }): void {
+    this.tabTo(screen);
+    this.restoreKey = null;
+    this.contentFocus = true;
+  }
+
   back(): void {
     history.back();
   }
@@ -123,7 +133,10 @@ export class Router {
       this.dialogs = [];
       this.contentFocus = false;
       if (this.stack.length > 1) this.#popTo(1);
-      else if (this.tab !== 'home') this.stack = [{ screen: { name: 'home' } }];
+      else if (this.tab !== 'home') {
+        this.stack = [{ screen: { name: 'home' } }];
+        this.restoreKey = 'tab-home';
+      }
       else this.askSofaForHome();
       return;
     }

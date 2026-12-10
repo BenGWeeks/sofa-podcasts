@@ -31,7 +31,7 @@ export const STREAM_BATCH_SECONDS = 300;
 const DEFAULT_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net'];
 
 class App {
-  config = $state<ServerConfig>({ discovery: 'itunes', nostrRelays: DEFAULT_RELAYS, envWallet: false, mockWallet: false, defaultDailyBudgetSats: 1000, version: VERSION });
+  config = $state<ServerConfig>({ discovery: 'itunes', nostrRelays: DEFAULT_RELAYS, envWallet: false, mockWallet: false, defaultDailyBudgetSats: 1000, dictation: false, version: VERSION });
   toasts = $state<Toast[]>([]);
   wallet = $state<WalletStatus>({ configured: false, source: null, walletLabel: null, enabled: false, mock: false, dailyBudgetSats: 1000, spentTodaySats: 0, satsPerMinute: 10, streamingShows: [] });
   nostrPaired = $state(false);
@@ -98,6 +98,11 @@ class App {
     if (Object.keys(this.library.shows).length) void this.library.refreshAll();
     setInterval(() => void this.library.refreshAll(), 30 * 60_000);
     addEventListener('pagehide', () => void this.status.stopped());
+  }
+
+  /** Is voice search there now? (Sofa may have started after this page asked.) */
+  async checkDictation(): Promise<void> {
+    try { this.config.dictation = (await api.config()).dictation; } catch { /* keep what we knew */ }
   }
 
   toast(text: string, tone: Toast['tone'] = 'info'): void {

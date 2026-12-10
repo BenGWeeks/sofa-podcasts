@@ -5,12 +5,15 @@
  * /api request must name this server in its Host header (no DNS rebinding), come from its
  * own origin when the browser says where it came from, and carry the x-sofa-podcasts header
  * (which a page on another site cannot add without a CORS preflight that is never answered).
- * Only GET is accepted: nothing here changes anything on the machine.
+ * Only GET is accepted, and nothing it does changes anything but this app's own saved charts.
+ * The one exception is POST /api/dictate, which asks Sofa to listen (server/dictate.ts).
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { CLIENT_HEADER, type ServerConfig } from '../shared/api.ts';
+import { CHARTS, CLIENT_HEADER, type ServerConfig } from '../shared/api.ts';
+import { FileChartStore } from './charts.ts';
+import { dictate, dictationAvailable, dictationFailure, DICTATE_TIMEOUT_MS } from './dictate.ts';
 import { Discovery } from './discovery.ts';
 import type { Env } from './env.ts';
 import { log } from './log.ts';
@@ -22,6 +25,7 @@ export interface ApiDeps {
   /** host:port values this server answers to. */
   allowedHosts: () => string[];
   fetchText?: typeof safeFetchText;
+  dictateTimeoutMs?: number;
 }
 
 function send(res: ServerResponse, status: number, body: unknown, contentType = 'application/json; charset=utf-8'): void {
@@ -45,19 +49,22 @@ const OPML_NAME = /^[A-Za-z0-9 _.-]{1,100}\.(opml|xml)$/;
 
 export function createApi(deps: ApiDeps) {
   const fetchText = deps.fetchText ?? safeFetchText;
-  const getJson = async (url: string, headers?: Record<string, string>) => {
-    const res = await fetch(url, { headers: headers ?? {}, signal: AbortSignal.timeout(15_000) });
+  const getJson = async (url: string, headers?: Record<string, string>, timeoutMs = 15_000) => {
+    const res = await fetch(url, { headers: headers ?? {}, signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) throw new Error(`Directory answered ${res.status}`);
     return res.json() as Promise<unknown>;
   };
-  const discovery = new Discovery({ key: deps.env.podcastIndexKey, secret: deps.env.podcastIndexSecret, country: deps.env.country }, getJson);
+  const discovery = new Discovery({ key: deps.env.podcastIndexKey, secret: deps.env.podcastIndexSecret, country: deps.env.country }, getJson, undefined,
+    new FileChartStore(join(deps.env.dataDir, 'charts.json'), (e) => log.warn('charts not saved:', e)));
+  let listening = false;
   const importDir = join(deps.env.dataDir, 'import');
 
   /** Handle /api/*. Returns false for any other path (the caller serves files). */
-  return async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const url = new URL(req.url ?? '/', 'http://local');
     if (!url.pathname.startsWith('/api/')) return false;
-    if (req.method !== 'GET') { send(res, 405, { error: 'GET only' }); return true; }
+    const dictating = url.pathname === '/api/dictate';
+    if (req.method !== (dictating ? 'POST' : 'GET')) { send(res, 405, { error: dictating ? 'POST only' : 'GET only' }); return true; }
     if (!isOwnRequest(req, deps.allowedHosts())) { send(res, 403, { error: 'Not allowed' }); return true; }
     try {
       switch (url.pathname) {
@@ -68,6 +75,7 @@ export function createApi(deps: ApiDeps) {
             envWallet: Boolean(deps.env.nwcUrl),
             mockWallet: deps.env.nwcMock,
             defaultDailyBudgetSats: deps.env.dailyBudgetSats,
+            dictation: dictationAvailable(deps.env.sofaSocket),
             version: deps.version,
           };
           send(res, 200, config);
@@ -76,9 +84,37 @@ export function createApi(deps: ApiDeps) {
         case '/api/search':
           send(res, 200, { results: await discovery.search(url.searchParams.get('q') ?? '') });
           return true;
-        case '/api/trending':
-          send(res, 200, { results: await discovery.trending() });
+        case '/api/trending': {
+          const wanted = url.searchParams.get('chart') ?? 'top';
+          const chart = CHARTS.find((c) => c.id === wanted);
+          if (!chart) { send(res, 400, { error: 'Unknown chart' }); return true; }
+          send(res, 200, { results: await discovery.chart(chart.id) });
           return true;
+        }
+        case '/api/feed-url': {
+          // A chart entry whose feed address wasn't known when the chart was sent.
+          const feedUrl = await discovery.feedFor(url.searchParams.get('id') ?? '');
+          if (feedUrl) send(res, 200, { feedUrl }); else send(res, 404, { error: 'That show has no public feed' });
+          return true;
+        }
+        case '/api/dictate': {
+          const socket = deps.env.sofaSocket;
+          if (!dictationAvailable(socket)) { send(res, 200, dictationFailure('unavailable')); return true; }
+          if (listening) { send(res, 200, dictationFailure('busy')); return true; }
+          listening = true;
+          // The page gave up (Back, or closed): hang up on Sofa, so it stops listening.
+          const gone = new AbortController();
+          const onClose = () => gone.abort();
+          res.once('close', onClose);
+          try {
+            const reply = await dictate(socket, gone.signal, deps.dictateTimeoutMs ?? DICTATE_TIMEOUT_MS);
+            if (!gone.signal.aborted) send(res, 200, reply);
+          } finally {
+            listening = false;
+            res.off('close', onClose);
+          }
+          return true;
+        }
         case '/api/fetch': {
           const target = url.searchParams.get('url') ?? '';
           const got = await fetchText(target);
@@ -114,5 +150,6 @@ export function createApi(deps: ApiDeps) {
       send(res, refused ? 400 : 502, { error: refused ? (e as Error).message : 'Could not fetch that' });
       return true;
     }
-  };
+  }
+  return Object.assign(handle, { warm: () => discovery.warm() });
 }

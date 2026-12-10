@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { sofaSocketPath } from './dictate.ts';
 import { registerSecret } from './log.ts';
 
 /** Parse a .env file: KEY=value lines, # comments, optional quotes. No interpolation. */
@@ -30,8 +31,10 @@ export interface Env {
   nwcMock: boolean;
   dailyBudgetSats: number;
   nostrRelays: string[];
-  /** Where settings, the spending ledger and OPML imports live. */
+  /** Where the saved charts and OPML imports live. */
   dataDir: string;
+  /** Where Sofa's control socket would be (voice search), or null. */
+  sofaSocket: string | null;
 }
 
 function relays(value: string | undefined): string[] {
@@ -57,6 +60,7 @@ export function loadEnv(projectDir: string, base: Record<string, string | undefi
     dailyBudgetSats: Math.max(0, Math.min(1_000_000, Math.floor(Number(get('DAILY_BUDGET_SATS') ?? 1000) || 0))),
     nostrRelays: relays(get('NOSTR_RELAYS')),
     dataDir: get('SOFA_PODCASTS_DATA') ?? join(base.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'sofa-podcasts'),
+    sofaSocket: sofaSocketPath(base),
   };
   registerSecret(env.podcastIndexSecret);
   registerSecret(env.podcastIndexKey);

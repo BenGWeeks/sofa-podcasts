@@ -30,9 +30,9 @@
 <style>
   .list { display: grid; gap: 0.8rem; max-width: 90rem; }
   .ch { display: grid; grid-template-columns: 8rem 5rem 1fr auto; gap: 2rem; align-items: center; padding: 1rem 1.6rem; border-radius: var(--radius); background: var(--surface); }
-  .ch:focus { background: var(--surface-2); transform: scale(1.02); }
-  .current .title { color: var(--accent); }
+  .ch:focus { background: var(--surface-2); }
+  .current { background: var(--surface-2); }
   .time { font-variant-numeric: tabular-nums; color: var(--muted); }
   .title { font-size: 1.9rem; font-weight: 600; }
-  .now { background: var(--accent); color: var(--accent-ink); }
+  .now { background: var(--surface-3); }
 </style>

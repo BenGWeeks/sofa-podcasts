@@ -61,4 +61,5 @@ const server = createServer(async (req, res) => {
 
 server.listen(env.port, HOST, () => {
   log.info(`Sofa Podcasts ${version} on http://${HOST}:${env.port} (discovery: ${env.podcastIndexKey ? 'Podcast Index' : 'iTunes'})`);
+  void api.warm();
 });

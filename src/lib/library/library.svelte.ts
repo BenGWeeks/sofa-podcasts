@@ -103,7 +103,8 @@ export class Library {
     if (this.isSubscribed(parsed.show.key)) {
       this.shows = { ...this.shows, [parsed.show.key]: parsed.show };
       await this.#kv.set('shows', $state.snapshot(this.shows));
-      await this.#kv.set(`episodes:${parsed.show.key}`, parsed.episodes);
+      // A show page hands over reactive state, which IndexedDB cannot store: save plain data.
+      await this.#kv.set(`episodes:${parsed.show.key}`, $state.snapshot(parsed.episodes));
     }
   }
 

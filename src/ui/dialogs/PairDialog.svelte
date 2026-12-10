@@ -38,7 +38,7 @@
           app.nostr.adopt(signer, saved);
           app.nostrChanged();
           app.toast('Signer paired', 'ok');
-          app.router.tabTo({ name: 'settings' });
+          app.router.openTab({ name: 'settings' });
         } catch (e) {
           app.toast((e as Error).message, 'error');
         }

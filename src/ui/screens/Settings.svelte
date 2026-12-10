@@ -159,7 +159,7 @@
   </div>
 
   <div class="group">
-    <h2>Value for value <span class="pill v4v">Lightning</span></h2>
+    <h2>Value for value <span class="pill">Lightning</span></h2>
     <div class="item">
       <div><h3>Wallet</h3>
         <p class="muted small">
@@ -242,7 +242,7 @@
   .group h2 { display: flex; gap: 1.2rem; align-items: center; margin-bottom: 0.4rem; }
   .item { display: flex; justify-content: space-between; align-items: center; gap: 3rem; padding: 1.4rem 2rem; border-radius: var(--radius); background: var(--surface); }
   .item:focus-within { background: var(--surface-2); }
-  .item:focus-within .btn:not(.primary):not(:focus) { background: var(--surface-3); }
+  .item:focus-within .btn:not(:focus) { background: var(--surface-3); }
   .item h3 { font-size: 1.9rem; margin-bottom: 0.3rem; }
   .item > div:first-child { min-width: 0; flex: 1; }
   .item > .row { flex: none; justify-content: flex-end; max-width: 60%; }

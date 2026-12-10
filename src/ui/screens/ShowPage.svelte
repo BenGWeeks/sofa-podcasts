@@ -82,13 +82,13 @@
       <h1>{show?.title || title || 'Loading…'}</h1>
       {#if show?.description}<p class="desc clamp3 muted">{show.description}</p>{/if}
       {#if show?.value}
-        <p class="v4v"><span class="pill v4v">⚡ Value for value</span> {show.value.recipients.length} recipient{show.value.recipients.length === 1 ? '' : 's'}{#if suggested} · suggests {sats(suggested)}/min{/if}</p>
+        <p class="v4v"><span class="pill">⚡ Value for value</span> {show.value.recipients.length} recipient{show.value.recipients.length === 1 ? '' : 's'}{#if suggested} · suggests {sats(suggested)}/min{/if}</p>
       {/if}
       {#if error}
         <p class="err">{error}</p>
         <button class="btn" data-focusable data-autofocus onclick={load}>Try again</button>
       {:else if show}
-        <div class="row actions">
+        <div class="row actions" data-focus-row>
           <button class="btn" class:primary={!subscribed} data-focusable data-autofocus={subscribed && episodes[0] ? undefined : ''} data-key="show-sub" onclick={toggleSubscribe} disabled={busy}>
             <Icon name={subscribed ? 'check' : 'plus'} />{subscribed ? 'Subscribed' : 'Subscribe'}
           </button>

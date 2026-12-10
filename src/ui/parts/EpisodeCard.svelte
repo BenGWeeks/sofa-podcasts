@@ -12,7 +12,7 @@
 </script>
 
 <button class="card" data-focusable data-key="card-{episode.id}" onclick={() => playEpisode(episode, show)}>
-  <Artwork src={episode.image} title={episode.title} />
+  <Artwork src={episode.image} title={episode.title} rounded={false} />
   <span class="title clamp2">{episode.title}</span>
   <span class="sub small">{show?.title ?? ''}</span>
   {#if progress && duration}
@@ -22,8 +22,9 @@
 </button>
 
 <style>
-  .card { width: 17rem; flex: none; display: grid; gap: 0.6rem; padding: 0.8rem; border-radius: calc(var(--radius) + 0.5rem); align-content: start; }
-  .card:focus { background: var(--surface); transform: scale(1.05); }
+  .card { display: flex; flex-direction: column; gap: 0.5rem; padding-bottom: 1rem; border-radius: var(--radius); background: var(--surface); overflow: hidden; }
+  .card > :global(:not(.art)) { margin: 0 1rem; }
+  .card:focus { transform: scale(var(--focus-scale)); }
   .title { font-weight: 650; line-height: 1.2; }
   .sub { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>

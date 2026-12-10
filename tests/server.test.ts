@@ -20,7 +20,7 @@ function fakeRes() {
   return { res, out };
 }
 
-const env: Env = { port: 5177, country: 'gb', nwcMock: false, dailyBudgetSats: 1000, nostrRelays: ['wss://relay.example.com'], dataDir: '/nonexistent', nwcUrl: 'nostr+walletconnect://abc?secret=def' };
+const env: Env = { port: 5177, country: 'gb', nwcMock: false, dailyBudgetSats: 1000, nostrRelays: ['wss://relay.example.com'], dataDir: '/nonexistent', sofaSocket: null, nwcUrl: 'nostr+walletconnect://abc?secret=def' };
 
 describe('who may call the API', () => {
   it('needs our host, our origin and our header', () => {
@@ -110,14 +110,6 @@ describe('discovery', () => {
     const results = await d.search('bitcoin');
     expect(results).toEqual([{ feedUrl: 'https://example.com/feed', title: 'Show', author: 'Host', image: 'https://example.com/a.jpg', source: 'itunes' }]);
     expect(getJson.mock.calls[0]![0]).toContain('itunes.apple.com/search');
-  });
-
-  it('builds trending from the chart plus one lookup', async () => {
-    const getJson = vi.fn()
-      .mockResolvedValueOnce({ feed: { results: [{ id: '123' }, { id: 'bad id' }, { id: '456' }] } })
-      .mockResolvedValueOnce({ results: [] });
-    await new Discovery({ country: 'gb' }, getJson).trending();
-    expect(getJson.mock.calls[1]![0]).toContain('lookup?id=123,456');
   });
 
   it('uses Podcast Index with a key', async () => {
