@@ -1,0 +1,122 @@
+// @vitest-environment node
+// The fetch proxy must never reach this machine or the home network, whatever a feed says.
+import { createServer, type RequestListener, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { Readable } from 'node:stream';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { addressBytes, isPublicAddress } from '../server/address.ts';
+import { checkUrl, requestPinned, safeFetchText, type PinnedRequest } from '../server/safe-fetch.ts';
+
+const PUBLIC = '93.184.216.34';
+const toPublic = async () => [PUBLIC];
+const answer = (status: number, headers: Record<string, string>, body = '') => async () => ({ status, headers, body: Readable.from(body ? [Buffer.from(body)] : []) });
+
+describe('which addresses are public', () => {
+  it.each([
+    // IPv4: this machine, private, carrier NAT, link-local, documentation, benchmarks, multicast, reserved
+    '0.0.0.0', '0.1.2.3', '10.1.2.3', '100.64.0.1', '100.127.255.255', '127.0.0.1', '127.9.9.9', '169.254.169.254', '172.16.0.1', '172.31.255.255',
+    '192.0.0.8', '192.0.2.1', '192.88.99.1', '192.168.1.10', '198.18.0.1', '198.19.255.255', '198.51.100.7', '203.0.113.7', '224.0.0.1', '240.0.0.1', '255.255.255.255',
+    // IPv6: unspecified, loopback, unique local, link-local (with a zone too), site-local, multicast, discard, documentation
+    '::', '::1', '0:0:0:0:0:0:0:1', 'fc00::1', 'fd00::1', 'fe80::1', 'fe80::1%eth0', 'febf::1', 'fec0::1', 'feff::1', 'ff02::1', '100::1', '2001:db8::1', '3fff::1',
+    // IPv4 inside IPv6: mapped (dotted, hex, long), compatible, NAT64, 6to4, Teredo
+    '::ffff:127.0.0.1', '::ffff:7f00:1', '::FFFF:7F00:1', '0:0:0:0:0:ffff:7f00:1', '::ffff:192.168.1.1', '::ffff:c0a8:101', '::ffff:a00:1',
+    '::127.0.0.1', '::7f00:1', '64:ff9b::a00:1', '64:ff9b::10.0.0.1', '64:ff9b::808:808', '64:ff9b:1::a00:1', '2002:7f00:1::', '2002:c0a8:101::1', '2001::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2',
+    // not addresses
+    '', 'example.com', '1.2.3', '::g',
+  ])('refuses %s', (ip) => expect(isPublicAddress(ip)).toBe(false));
+
+  it.each(['1.1.1.1', PUBLIC, '100.63.0.1', '100.128.0.1', '172.15.0.1', '172.32.0.1', '192.0.78.12', '198.17.0.1', '223.255.255.1', '2606:4700::1111', '2a00:1450:4009::200e', '2001:200::1', '2001:4860:4860::8888', '::ffff:1.1.1.1', '::ffff:101:101'])('allows %s', (ip) => expect(isPublicAddress(ip)).toBe(true));
+
+  it('reads every spelling as the same bytes', () => {
+    expect(addressBytes('::ffff:127.0.0.1')).toEqual(addressBytes('0:0:0:0:0:ffff:7f00:1'));
+    expect(addressBytes('1:2::3')).toEqual([0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3]);
+    expect(addressBytes('nonsense')).toBeNull();
+  });
+});
+
+describe('checking a URL', () => {
+  it.each([
+    'http://localhost/x', 'http://localhost./x', 'http://a.localhost/x', 'http://printer.local/x', 'http://printer.local./x', 'http://nas.lan/', 'http://x.internal/', 'http://x.home.arpa/',
+    'file:///etc/passwd', 'ftp://example.com/', 'https://user:pw@example.com/', 'not a url',
+    'http://10.0.0.1/', 'http://127.1/', 'http://2130706433/', 'http://0x7f.0.0.1/', 'http://0177.0.0.1/', 'http://0/',
+    'http://[::1]/', 'http://[::ffff:127.0.0.1]:5198/local.txt', 'http://[::ffff:7f00:1]:5198/local.txt', 'http://[::ffff:a00:1]/', 'http://[::127.0.0.1]/',
+    'http://[64:ff9b::a00:1]/', 'http://[2002:7f00:1::]/', 'http://[2001::1]/', 'http://[fec0::1]/', 'http://[fd00::1]/', 'http://[fe80::1]/', 'http://[ff02::1]/',
+  ])('refuses %s', async (url) => { await expect(checkUrl(url, toPublic)).rejects.toThrow(); });
+
+  it('refuses a name if any of its addresses is private, or it has none', async () => {
+    await expect(checkUrl('https://a.example/', async () => [PUBLIC, '192.168.1.1'])).rejects.toThrow(/Local/);
+    await expect(checkUrl('https://a.example/', async () => ['::ffff:7f00:1'])).rejects.toThrow(/Local/);
+    await expect(checkUrl('https://a.example/', async () => [])).rejects.toThrow();
+    await expect(checkUrl('https://a.example/', toPublic)).resolves.toMatchObject({ addresses: [PUBLIC] });
+  });
+});
+
+describe('fetching', () => {
+  it('connects to the addresses it checked: a name that answers differently next time changes nothing', async () => {
+    const resolve = vi.fn().mockResolvedValueOnce([PUBLIC]).mockResolvedValue(['127.0.0.1']);
+    const request = vi.fn<PinnedRequest>(answer(200, { 'content-type': 'text/xml' }, '<rss/>'));
+    expect(await safeFetchText('https://rebind.example/feed', { resolve, request })).toMatchObject({ status: 200, body: '<rss/>' });
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]![0].addresses).toEqual([PUBLIC]);
+  });
+
+  it.each(['http://127.0.0.1/admin', 'http://[::ffff:7f00:1]/admin', 'http://inside.example/'])('checks every redirect: %s', async (location) => {
+    const resolve = async (host: string) => (host === 'inside.example' ? ['10.0.0.1'] : [PUBLIC]);
+    const request = vi.fn<PinnedRequest>().mockImplementationOnce(answer(302, { location: 'https://second.example/' })).mockImplementation(answer(302, { location }));
+    await expect(safeFetchText('https://example.com/feed', { resolve, request })).rejects.toThrow(/Local/);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('pins each hop of a redirect to that hop’s own addresses', async () => {
+    const resolve = async (host: string) => (host === 'two.example' ? ['1.1.1.1'] : [PUBLIC]);
+    const request = vi.fn<PinnedRequest>().mockImplementationOnce(answer(301, { location: 'https://two.example/feed' })).mockImplementation(answer(200, {}, 'ok'));
+    expect((await safeFetchText('https://one.example/', { resolve, request })).finalUrl).toBe('https://two.example/feed');
+    expect(request.mock.calls.map(([t]) => t.addresses)).toEqual([[PUBLIC], ['1.1.1.1']]);
+  });
+
+  it('gives up after too many redirects, and when the lookup hangs', async () => {
+    await expect(safeFetchText('https://example.com/', { resolve: toPublic, request: answer(302, { location: '/again' }) })).rejects.toThrow(/redirects/);
+    await expect(safeFetchText('https://example.com/', { resolve: () => new Promise(() => undefined), timeoutMs: 20 })).rejects.toThrow();
+  });
+});
+
+describe('the pinned connection', () => {
+  let server: Server | undefined;
+  afterEach(() => { server?.closeAllConnections(); server?.close(); server = undefined; });
+  /** A real server on this machine, reached by pinning a made-up name to it (the check itself is above). */
+  async function serve(handler: RequestListener): Promise<PinnedRequest> {
+    server = createServer(handler);
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const { port } = server.address() as AddressInfo;
+    return ({ url }, options) => requestPinned({ url: new URL(`${url.protocol}//${url.hostname}:${port}${url.pathname}`), addresses: ['127.0.0.1'] }, options);
+  }
+
+  it('goes to the given address without looking the name up, and still asks for the name', async () => {
+    let host = '';
+    const request = await serve((req, res) => { host = req.headers.host!; res.end('hello'); });
+    expect((await safeFetchText('http://no-such-name.invalid/feed', { resolve: toPublic, request })).body).toBe('hello');
+    expect(host).toMatch(/^no-such-name\.invalid:\d+$/);
+  });
+
+  it.each([['gzip', gzipSync], ['br', brotliCompressSync]] as const)('unpacks %s, and counts the size after unpacking', async (encoding, pack) => {
+    const request = await serve((_req, res) => { res.setHeader('content-encoding', encoding); res.end(pack(Buffer.from('é'.repeat(50_000)))); });
+    const options = { resolve: toPublic, request };
+    expect((await safeFetchText('http://a.example/', options)).body).toBe('é'.repeat(50_000));
+    await expect(safeFetchText('http://a.example/', { ...options, maxBytes: 50_000 })).rejects.toThrow(/too large/);
+  });
+
+  it('stops at the size limit, the time limit, a broken body and a dead host', async () => {
+    const request = await serve((req, res) => {
+      if (req.url === '/big') res.end('x'.repeat(5000));
+      else if (req.url === '/broken') { res.setHeader('content-encoding', 'gzip'); res.end('not gzip'); }
+      else res.write('slow');
+    });
+    const options = { resolve: toPublic, request };
+    await expect(safeFetchText('http://a.example/big', { ...options, maxBytes: 1000 })).rejects.toThrow(/too large/);
+    await expect(safeFetchText('http://a.example/broken', options)).rejects.toThrow();
+    await expect(safeFetchText('http://a.example/slow', { ...options, timeoutMs: 100 })).rejects.toThrow();
+    server!.closeAllConnections(); server!.close();
+    await expect(safeFetchText('http://a.example/', options)).rejects.toThrow();
+  });
+});

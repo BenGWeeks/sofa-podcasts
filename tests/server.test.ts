@@ -5,7 +5,6 @@ import { createApi, isOwnRequest } from '../server/api.ts';
 import { Discovery, fromItunes, fromPodcastIndex, podcastIndexHeaders } from '../server/discovery.ts';
 import { loadEnv, parseDotEnv, type Env } from '../server/env.ts';
 import { redact, registerSecret } from '../server/log.ts';
-import { checkUrl, isPublicAddress, safeFetchText } from '../server/safe-fetch.ts';
 
 const HOSTS = ['127.0.0.1:5177', 'localhost:5177'];
 const req = (headers: Record<string, string>, method = 'GET', url = '/api/config') => ({ headers, method, url }) as unknown as IncomingMessage;
@@ -62,36 +61,6 @@ describe('who may call the API', () => {
   it('leaves other paths to the file server', async () => {
     const api = createApi({ env, version: '1', allowedHosts: () => HOSTS });
     expect(await api(req({ host: '127.0.0.1:5177' }, 'GET', '/index.html'), fakeRes().res)).toBe(false);
-  });
-});
-
-describe('fetching for the page cannot reach the local network', () => {
-  it('knows public from private addresses', () => {
-    for (const ip of ['127.0.0.1', '10.1.2.3', '192.168.1.10', '172.16.0.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '::1', 'fd00::1', 'fe80::1', '::ffff:192.168.1.1']) expect(isPublicAddress(ip), ip).toBe(false);
-    for (const ip of ['1.1.1.1', '93.184.216.34', '2606:4700::1111']) expect(isPublicAddress(ip), ip).toBe(true);
-  });
-
-  it('refuses local hosts, odd schemes, logins, and names that resolve privately', async () => {
-    const resolve = async (host: string) => (host === 'sneaky.example.com' ? ['192.168.1.1'] : ['93.184.216.34']);
-    await expect(checkUrl('http://localhost/x', resolve)).rejects.toThrow();
-    await expect(checkUrl('http://printer.local/x', resolve)).rejects.toThrow();
-    await expect(checkUrl('file:///etc/passwd', resolve)).rejects.toThrow();
-    await expect(checkUrl('https://user:pw@example.com/', resolve)).rejects.toThrow();
-    await expect(checkUrl('https://sneaky.example.com/feed', resolve)).rejects.toThrow();
-    await expect(checkUrl('http://10.0.0.1/', resolve)).rejects.toThrow();
-    await expect(checkUrl('https://example.com/feed', resolve)).resolves.toBeInstanceOf(URL);
-  });
-
-  it('re-checks every redirect', async () => {
-    const resolve = async () => ['93.184.216.34'];
-    const fetchImpl = vi.fn().mockResolvedValue(new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/admin' } }));
-    await expect(safeFetchText('https://example.com/feed', { resolve, fetchImpl })).rejects.toThrow(/Local/);
-  });
-
-  it('stops at the size limit', async () => {
-    const resolve = async () => ['93.184.216.34'];
-    const fetchImpl = vi.fn().mockResolvedValue(new Response('x'.repeat(5000)));
-    await expect(safeFetchText('https://example.com/feed', { resolve, fetchImpl, maxBytes: 1000 })).rejects.toThrow(/too large/);
   });
 });
 
