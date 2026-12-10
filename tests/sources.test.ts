@@ -399,6 +399,7 @@ describe('the screens', () => {
     await settle();
     expect(byKey('src-retry')).toBeNull();
     expect(byKey('src-apple')!.hasAttribute('disabled')).toBe(false);
+    expect(document.activeElement).toBe(byKey('src-apple')); // focus stays in Discovery
     expect(byKey('src-lightning')!.textContent).toBe('Off'); // the key is known now too
   });
 

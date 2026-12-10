@@ -188,8 +188,15 @@ export class Discovery {
   #filling = new Map<string, Promise<PodcastSummary[]>>();
   /** Apple feed lookups under way, by show id: opening a card shares the chart's lookup. */
   #looking = new Map<string, Promise<Map<string, string>>>();
-  /** Feed addresses lookups found, kept as soon as each lookup answers (the newest few thousand). */
+  /**
+   * Feed addresses lookups found while chart fills are under way, kept as soon as each lookup
+   * answers: a card opened meanwhile finds its address before the fill that asked has settled.
+   * Only a bridge: dropped when the last fill under way settles, so a show that comes back later
+   * is looked up afresh.
+   */
   #found = new Map<string, string>();
+  /** Chart fills under way. */
+  #fills = 0;
   #gate: SourceGate;
 
   constructor(config: DiscoveryConfig, getJson: GetJson, now: () => number = () => Math.floor(Date.now() / 1000), charts: ChartStore = new MemoryChartStore(), gate: SourceGate = OPEN_GATE) {
@@ -327,8 +334,10 @@ export class Discovery {
         const found = fromItunes(await this.#apple(`https://itunes.apple.com/lookup?id=${fresh.join(',')}&entity=podcast`, CHART_TIMEOUT_MS));
         const feeds = new Map(found.flatMap((r) => (r.itunesId && r.feedUrl ? [[r.itunesId, r.feedUrl] as const] : [])));
         // Kept at once: a card opened while another chart's lookup is still under way finds it.
-        for (const [show, url] of feeds) { this.#found.delete(show); this.#found.set(show, url); }
-        for (const old of this.#found.keys()) { if (this.#found.size <= FOUND_KEPT) break; this.#found.delete(old); }
+        if (this.#fills) {
+          for (const [show, url] of feeds) { this.#found.delete(show); this.#found.set(show, url); }
+          for (const old of this.#found.keys()) { if (this.#found.size <= FOUND_KEPT) break; this.#found.delete(old); }
+        }
         return feeds;
       })();
       for (const id of fresh) this.#looking.set(id, job);
@@ -351,6 +360,15 @@ export class Discovery {
 
   /** Look up the chart's missing feed addresses and save it with them; the list it ends with. */
   async #fillFeeds(id: ChartId, results: PodcastSummary[]): Promise<PodcastSummary[]> {
+    this.#fills++;
+    try {
+      return await this.#fill(id, results);
+    } finally {
+      if (--this.#fills === 0) this.#found.clear();
+    }
+  }
+
+  async #fill(id: ChartId, results: PodcastSummary[]): Promise<PodcastSummary[]> {
     try {
       const missing = results.flatMap((r) => (!r.feedUrl && r.itunesId ? [r.itunesId] : []));
       const { feeds, failed } = await this.#lookup(missing);

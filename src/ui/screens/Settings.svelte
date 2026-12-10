@@ -1,5 +1,7 @@
 <script lang="ts">
   import { nip19 } from 'nostr-tools';
+  import { tick } from 'svelte';
+  import { focusEl } from '../../lib/nav/focus.ts';
   import { AUTO_STATUS, PAYMENTS } from '../../../shared/features.ts';
   import { api } from '../../lib/api.ts';
   import { app, VERSION } from '../../lib/app.svelte.ts';
@@ -26,6 +28,8 @@
   async function retryConfig() {
     retrying = true;
     try { await app.loadConfig(); } finally { retrying = false; }
+    // In: the button goes, so focus goes to the first switch (staying in Discovery).
+    if (app.sources.known) { await tick(); focusEl(document.querySelector<HTMLElement>('[data-key="src-apple"]')); }
   }
 
   async function importText(text: string, label: string) {

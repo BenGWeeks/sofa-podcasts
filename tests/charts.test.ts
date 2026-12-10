@@ -222,6 +222,31 @@ describe('charts', () => {
     await expect(d.feedFor('1')).rejects.toThrow('Apple unavailable');
   });
 
+  it('what lookups found is only a bridge while a chart fill is under way: once it settles, a show not on any chart is looked up afresh', async () => {
+    const pending: ((v: unknown) => void)[] = [];
+    const lookups: string[] = [];
+    let url3 = 'https://old.example.com/3';
+    const get = vi.fn((url: string) => {
+      if (url.includes('/rss/toppodcasts')) return Promise.resolve({ feed: { entry: [entry('1', 'One')] } });
+      if (url.includes('/lookup')) {
+        const id = new URL(url).searchParams.get('id');
+        lookups.push(id!);
+        if (id === '3') return Promise.resolve({ results: [{ collectionId: 3, feedUrl: url3, collectionName: 'Three' }] });
+        return new Promise((ok) => { pending.push(ok); });
+      }
+      return Promise.reject(new Error('no'));
+    });
+    const d = new Discovery({ country: 'gb' }, get);
+    await d.chart('top');
+    await settle(); // Trending's fill is under way (its lookup for show 1 not answered)
+    expect(await d.feedFor('3')).toBe('https://old.example.com/3');
+    pending[0]!({ results: [{ collectionId: 1, feedUrl: 'https://example.com/1', collectionName: 'One' }] });
+    await settle(); // the fill settles
+    url3 = 'https://new.example.com/3'; // show 3 moved its feed meanwhile
+    expect(await d.feedFor('3')).toBe('https://new.example.com/3');
+    expect(lookups).toEqual(['1', '3', '3']);
+  });
+
   it('two charts with the same show share one lookup for it; a feed address found is never replaced by an empty answer', async () => {
     const answers: ((v: unknown) => void)[] = [];
     const lookups: string[] = [];
