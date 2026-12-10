@@ -96,6 +96,8 @@ export interface SafeFetchOptions {
   accept?: string;
   /** Every request https, redirects included (payment-related fetches): an http hop is refused before it is made. */
   httpsOnly?: boolean;
+  /** Answered by that address itself: a redirect is refused, not followed (a NIP-05 key must come from its own host). */
+  noRedirects?: boolean;
   /** UTF-8 only, decoded strictly (charset.ts strictUtf8): anything else is refused. */
   utf8Only?: boolean;
 }
@@ -137,6 +139,7 @@ export async function safeFetchText(raw: string, options: SafeFetchOptions = {})
     const res = await orAborted(request(target, { headers: { 'user-agent': USER_AGENT, accept: options.accept ?? '*/*' }, signal }), signal);
     try {
       if (res.status >= 300 && res.status < 400) {
+        if (options.noRedirects) throw new FetchRefused('A redirect, which this request does not follow');
         const next = res.headers.location;
         if (!next) throw new FetchRefused('A redirect with nowhere to go');
         try { current = new URL(next, target.url).href; } catch { throw new FetchRefused('A redirect to a bad address'); }

@@ -8,7 +8,8 @@
 // - The app is what index.html loads (comments taken out): its module script, then every script
 //   and stylesheet reachable from it. That app must hold the QR paths. No file anywhere in the
 //   build may hold the wallet's: no NWC connection string, no wallet or boost route, no add-wallet
-//   screen or steps. Nor the zaps': no zap target route, no zap notice.
+//   screen or steps. Nor the zaps': no zap target route, no signer permission for zap requests,
+//   no zap notice.
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +20,7 @@ export const DIST = join(fileURLToPath(new URL('..', import.meta.url)), 'dist');
 /** Strings only the wallet's code holds. */
 export const WALLET_ONLY = ['nostr+walletconnect', '/api/wallet', '/api/boost', 'Add a wallet', 'Decide later', 'It went through', 'Sending through your wallet'];
 /** Strings only the zaps' code holds. */
-export const ZAP_ONLY = ['/api/qr/zap-target', 'This zap is public', 'Approve the zap'];
+export const ZAP_ONLY = ['/api/qr/zap-target', 'sign_event:9734', 'Public on Nostr', 'Approve the zap', 'As a zap it is public'];
 /** Strings only the QR boost's code holds. */
 export const QR_MARKERS = ['/api/qr/invoice', '/api/qr/paid', '/api/payment-details', 'Show QR code for'];
 

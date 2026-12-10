@@ -2,47 +2,68 @@
  * The zap request (NIP-57, kind 9734) a QR boost sends when it can be a zap (ZAPS). It is signed
  * by the paired signer on the phone, never posted by this app: the recipient's Lightning address
  * gets it with the invoice request, and its server posts the zap receipt (kind 9735) to the relays
- * named here. The episode is named the NIP-73 way (`podcast:item:guid:`), as comments are.
+ * named here. Everything in it becomes public with the receipt, so it names only what may be:
+ * relays without logins or tokens, and the episode the NIP-73 way only through the same public-id
+ * checks comments use (publicShowGuid, then publicGuid).
  *
  * Anything missing or failing means no zap request, and the boost is a plain one: nothing here
  * throws, and nothing is signed unless a signer is paired and posting is approved.
  */
 import type { EventTemplate, VerifiedEvent } from 'nostr-tools/pure';
-import { cleanBoostMessage, type ZapTarget } from '../../../shared/payments.ts';
+import { cleanBoostMessage, isZapPodcastId, publicZapRelay, type ZapTarget } from '../../../shared/payments.ts';
+import { publicGuid, publicShowGuid } from '../public-links.ts';
+import type { Episode, Show } from '../types.ts';
+import { NIP46_TIMEOUT_MS } from './signer.ts';
 
 export const ZAP_REQUEST_KIND = 9734;
 /** As server/payments/zap.ts allows. */
 export const MAX_ZAP_RELAYS = 8;
-/** How long the phone's signer has to sign before the boost goes as a plain one. */
-export const ZAP_SIGN_TIMEOUT_MS = 45_000;
+/** How long the phone's signer has to sign before the boost goes as a plain one: the signer's own request timeout. */
+export const ZAP_SIGN_TIMEOUT_MS = NIP46_TIMEOUT_MS;
 
-export interface ZapRequestInput {
+export interface ZapIds {
+  /** The episode's guid, as it may be said in public. */
+  episodeGuid?: string;
+  /** The show's podcast:guid (a UUID, lower case). */
+  showGuid?: string;
+}
+
+/**
+ * The episode's and the show's ids for a zap, as comments name them: only with the show's public
+ * podcast:guid (episode guids are reused), and only ids that may be said in public. A feed whose
+ * ids could be the listener's own (a private feed's link as its guid) gives none.
+ */
+export function publicZapIds(episode: Episode, show?: Show): ZapIds {
+  const showGuid = publicShowGuid(episode, show)?.toLowerCase();
+  const episodeGuid = showGuid ? publicGuid(episode, show) : undefined;
+  return { ...(showGuid ? { showGuid } : {}), ...(episodeGuid ? { episodeGuid } : {}) };
+}
+
+export interface ZapRequestInput extends ZapIds {
   /** Who is zapped: the recipient's Nostr key (hex), from the server's zap target. */
   pubkey: string;
   sats: number;
   /** The boost message, the zap's content (cleaned as the server cleans it). */
   message: string;
-  /** Where the receipt is posted: this app's relays (wss only). */
+  /** Where the receipt is posted: this app's relays, named only as publicZapRelay allows. */
   relays: string[];
-  episodeGuid?: string;
-  showGuid?: string;
   /** Seconds. */
   createdAt: number;
 }
 
-const wss = (url: string): boolean => { try { return new URL(url).protocol === 'wss:'; } catch { return false; } };
-
 /** null: no relay to name, or no valid key or amount (then there is no zap). */
 export function zapRequest(input: ZapRequestInput): EventTemplate | null {
-  const relays = [...new Set(input.relays.filter(wss))].slice(0, MAX_ZAP_RELAYS);
+  const relays = [...new Set(input.relays.map(publicZapRelay).filter((r): r is string => !!r))].slice(0, MAX_ZAP_RELAYS);
   if (!relays.length || !/^[0-9a-f]{64}$/.test(input.pubkey) || !Number.isInteger(input.sats) || input.sats < 1) return null;
   const tags: string[][] = [['relays', ...relays], ['amount', String(input.sats * 1000)], ['p', input.pubkey]];
-  if (input.episodeGuid) tags.push(['i', `podcast:item:guid:${input.episodeGuid}`], ['k', 'podcast:item:guid']);
-  if (input.showGuid) tags.push(['i', `podcast:guid:${input.showGuid}`], ['k', 'podcast:guid']);
+  const item = input.episodeGuid ? `podcast:item:guid:${input.episodeGuid}` : '';
+  const podcast = input.showGuid ? `podcast:guid:${input.showGuid}` : '';
+  if (isZapPodcastId('podcast:item:guid', item)) tags.push(['i', item], ['k', 'podcast:item:guid']);
+  if (isZapPodcastId('podcast:guid', podcast)) tags.push(['i', podcast], ['k', 'podcast:guid']);
   return { kind: ZAP_REQUEST_KIND, created_at: input.createdAt, tags, content: cleanBoostMessage(input.message) };
 }
 
-export interface ZapPlan {
+export interface ZapPlan extends ZapIds {
   /** The ZAPS feature. */
   enabled: boolean;
   /** Who the server says a boost to this recipient would zap (null: not a zap). */
@@ -55,8 +76,6 @@ export interface ZapPlan {
   relays: string[];
   sats: number;
   message: string;
-  episodeGuid?: string;
-  showGuid?: string;
   /** Milliseconds. */
   now: number;
 }
@@ -66,6 +85,14 @@ export function planZap(plan: ZapPlan): EventTemplate | null {
   if (!plan.enabled || !plan.paired || !plan.approved || !plan.target || !plan.address) return null;
   if (plan.target.address !== plan.address) return null;
   return zapRequest({ pubkey: plan.target.pubkey, sats: plan.sats, message: plan.message, relays: plan.relays, episodeGuid: plan.episodeGuid, showGuid: plan.showGuid, createdAt: Math.floor(plan.now / 1000) });
+}
+
+/** Said before the first zap: exactly what this zap makes public. */
+export function zapDisclosure(template: EventTemplate): string {
+  const parts = ['your account', 'the amount'];
+  if (template.content) parts.push('your message');
+  if (template.tags.some((t) => t[0] === 'i')) parts.push('this episode');
+  return `Public on Nostr: ${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}.`;
 }
 
 export type ZapSigner = (template: EventTemplate, options: { signal: AbortSignal }) => Promise<VerifiedEvent>;
@@ -89,7 +116,10 @@ export async function signZap(template: EventTemplate | null, sign: ZapSigner, {
     // Exactly what was asked for, and nothing else.
     const same = signed.kind === template.kind && signed.created_at === template.created_at && signed.content === template.content
       && JSON.stringify(signed.tags) === JSON.stringify(template.tags);
-    return same ? JSON.stringify(signed) : null;
+    if (!same) return null;
+    // The event's own fields only, in NIP-01's order: the server takes exactly this form.
+    const { id, pubkey, created_at, kind, tags, content, sig } = signed;
+    return JSON.stringify({ id, pubkey, created_at, kind, tags, content, sig });
   } catch {
     return null;
   } finally {

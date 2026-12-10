@@ -104,10 +104,10 @@ export function createApi(deps: ApiDeps) {
   let listening = false;
   const importDir = join(deps.env.dataDir, 'import');
   /** A Lightning address's JSON: https only, every request of the way (each redirect is checked before it is followed), never a private address. */
-  const lnurlJson: JsonFetch = async (target) => {
+  const lnurlJson: JsonFetch = async (target, options) => {
     if (!target.startsWith('https://')) throw new LnurlError('The Lightning address is not https');
     let got;
-    try { got = await fetchText(target, { maxBytes: 256 * 1024, timeoutMs: 15_000, accept: 'application/json', httpsOnly: true }); } catch (e) {
+    try { got = await fetchText(target, { maxBytes: 256 * 1024, timeoutMs: 15_000, accept: 'application/json', httpsOnly: true, ...(options?.noRedirects ? { noRedirects: true } : {}) }); } catch (e) {
       if (e instanceof FetchRefused && /https/.test(e.message)) throw new LnurlError('The Lightning address is not https');
       throw e;
     }

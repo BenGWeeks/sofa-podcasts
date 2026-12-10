@@ -17,7 +17,8 @@ import { decodeInvoice, InvoiceError, type DecodedInvoice } from './bolt11.ts';
 import { isLightningAddress } from '../../src/lib/value.ts';
 import { zapReceiptKey } from './zap.ts';
 
-export type JsonFetch = (url: string) => Promise<unknown>;
+/** `noRedirects`: the answer must come from that address itself (a redirect is refused). */
+export type JsonFetch = (url: string, options?: { noRedirects?: boolean }) => Promise<unknown>;
 
 export class LnurlError extends Error {}
 

@@ -14,7 +14,7 @@
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost, ZapTarget } from '../../../shared/payments.ts';
-  import { planZap, signZap } from '../../lib/nostr/zap.ts';
+  import { planZap, publicZapIds, signZap, zapDisclosure } from '../../lib/nostr/zap.ts';
   import { episodeDetails, readPaymentFeed, sameFeed, type FeedRead } from '../../lib/feed/payment-details.ts';
   import { TipFeedChanged, type TipFeed } from '../../lib/feed/tip-feeds.ts';
   import { qrRecipient, UNUSABLE_MESSAGE, type ValueBlock } from '../../lib/value.ts';
@@ -60,7 +60,13 @@
    * can be one; the code itself says which it is (`invoice.zap`).
    */
   let zapTarget = $state.raw<ZapTarget | null>(null);
-  const canZap = $derived(ZAPS && !!recipient && zapTarget?.address === recipient.address && app.nostrPaired && app.nostrApproved);
+  /** The episode's and show's ids, only as they may be said in public (as comments name them). */
+  const zapIds = ZAPS ? publicZapIds(episode, show) : {};
+  /** The zap request this boost would sign now (relays and all), or null: then it is a plain boost. */
+  const zapPlan = (now: number) => (ZAPS ? planZap({ enabled: ZAPS, target: zapTarget, address: recipient?.address, paired: app.nostrPaired, approved: app.nostrApproved, relays: app.config.nostrRelays, sats: amount, message, ...zapIds, now }) : null);
+  /** What the screen says: "Zap" only when a zap request can really be made. */
+  const zapShown = $derived(ZAPS ? zapPlan(0) : null);
+  const canZap = $derived(ZAPS && !!zapShown);
   /** The first zap is public: said until a zap's code has been shown once. */
   const ZAP_NOTICE_SEEN = 'sofa-podcasts:zap-public-seen';
   let zapNoticeSeen = $state(ZAPS ? (() => { try { return localStorage.getItem(ZAP_NOTICE_SEEN) === '1'; } catch { return false; } })() : true);
@@ -170,7 +176,8 @@
 
   function editMessage() {
     app.router.openDialog({
-      kind: 'keyboard', title: 'Boost message', value: message, submitLabel: 'Done', hint: 'Optional. The podcaster sees it with your boost, if their wallet takes messages.',
+      kind: 'keyboard', title: 'Boost message', value: message, submitLabel: 'Done',
+      hint: ZAPS && canZap ? 'Optional. As a zap it is public on Nostr, with your account, as well as going to the podcaster.' : 'Optional. The podcaster sees it with your boost, if their wallet takes messages.',
       onSubmit: (v) => { message = v.slice(0, 500); app.router.closeDialog(); },
     });
   }
@@ -178,19 +185,20 @@
   /** The invoice for the phone to pay. The amount and message can't change while it is fetched. */
   async function showCode() {
     if (busy) return;
+    // Zap or Boost is what the screen said when OK was pressed: a zap target that arrives after
+    // that never turns a "Boost" into a signature.
+    const asZap = ZAPS && canZap;
     error = '';
     busy = true;
     if (check !== 'done' || !value || value.unusable || !(await stillConfirmed())) { busy = false; return; }
     const asked = { amount, message, address: recipient?.address };
-    // Timed from when it was asked for, not when the answer came: time on the way only shortens it.
-    const askedAt = performance.now(), askedAtWall = Date.now();
     try {
       const using = read;
-      // A zap if it can be one: the phone's signer signs the request first. Anything short of
-      // that, and it goes as a plain boost.
+      // A zap if it was one on screen: the phone's signer signs the request first. Anything short
+      // of that, and it goes as a plain boost.
       let zap: string | null = null;
-      if (ZAPS && canZap) {
-        const template = planZap({ enabled: ZAPS, target: zapTarget, address: recipient?.address, paired: app.nostrPaired, approved: app.nostrApproved, relays: app.config.nostrRelays, sats: amount, message, episodeGuid: episode.guid, showGuid: show?.podcastGuid, now: Date.now() });
+      if (asZap) {
+        const template = zapPlan(Date.now());
         if (template) {
           signing = true;
           signAbort = new AbortController();
@@ -200,6 +208,9 @@
           if (gone) return;
         }
       }
+      // Timed from when it was asked for (after any signing), not when the answer came: time on
+      // the way only shortens it.
+      const askedAt = performance.now(), askedAtWall = Date.now();
       const got = await qrApi.qrInvoice({ sats: amount, message, value, ...(zap ? { zap } : {}) });
       // The feed confirmed for tips changed while it was asked for: this code isn't shown.
       const tipFeed = gone ? 'same' : read !== using ? 'changed' : await confirmedIs(using);
@@ -581,7 +592,7 @@
       {/if}
     </div>
     {#if WALLET && wallet}{#each recent as r, i (i)}<p class="warn">{recentText(r)}</p>{/each}{/if}
-    {#if ZAPS && canZap && !zapNoticeSeen}<p class="warn" data-key="zap-public">This zap is public on Nostr, from your account.</p>{/if}
+    {#if ZAPS && zapShown && !zapNoticeSeen}<p class="warn" data-key="zap-public">{zapDisclosure(zapShown)}</p>{/if}
     {#if ZAPS && signing}<p class="muted" data-key="zap-signing">Approve the zap on your phone’s Nostr signer…</p>{/if}
     {#if error}<p class="err">{noRetry(error)}</p>{/if}
     <div class="row">

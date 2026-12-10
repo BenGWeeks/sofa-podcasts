@@ -25,16 +25,20 @@ const invoiceAsks: Record<string, unknown>[] = [];
 let feed = '';
 /** What the server says the recipient's zap target is. */
 let target: unknown = { pubkey: RECIPIENT, address: ADDRESS };
+/** Holds the zap target's answer back until called (null: answers at once). */
+let targetGate: Promise<void> | null = null;
+/** How long the server says the code may be shown. */
+let showForMs = 600_000;
 vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
   const key = `${init?.method ?? 'GET'} ${path.split('?')[0]}`;
   asked.push(key);
   if (key === 'GET /api/payment-details') return new Response(feed, { headers: { 'x-final-url': 'https://example.com/feed' } });
-  if (key === 'POST /api/qr/zap-target') return new Response(JSON.stringify({ target }));
+  if (key === 'POST /api/qr/zap-target') { if (targetGate) await targetGate; return new Response(JSON.stringify({ target })); }
   if (key === 'POST /api/qr/invoice') {
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     invoiceAsks.push(body);
     // An honest server: a zap only when a zap request came (it checks it; here, that it is there).
-    return new Response(JSON.stringify({ id: 'q1', invoice: 'lnbc10u1pfake', recipient: 'Alice', address: ADDRESS, sats: body.sats, expiresAt: Date.now() + 600_000, expiresInMs: 600_000, showForMs: 600_000, verifiable: false, zap: typeof body.zap === 'string' }));
+    return new Response(JSON.stringify({ id: 'q1', invoice: 'lnbc10u1pfake', recipient: 'Alice', address: ADDRESS, sats: body.sats, expiresAt: Date.now() + 600_000, expiresInMs: 600_000, showForMs, verifiable: false, zap: typeof body.zap === 'string' }));
   }
   return new Response('{"error":"Unknown"}', { status: 404 });
 });
@@ -49,7 +53,8 @@ const episode = { id: EPISODE_ID, showKey: 'https://example.com/feed', guid: 'e'
 const text = () => document.body.textContent ?? '';
 const byKey = (key: string) => document.querySelector<HTMLElement>(`[data-key="${key}"]`);
 const settle = async (ms = 20) => { await new Promise((r) => setTimeout(r, ms)); flushSync(); };
-const NOTICE = 'This zap is public on Nostr, from your account.';
+const SHOW_GUID = '7d9f5b8e-3c1a-4b2e-9f60-1a2b3c4d5e6f';
+const NOTICE = 'Public on Nostr: your account, the amount and this episode.';
 let component: Record<string, unknown> | null = null;
 let sign: ReturnType<typeof vi.fn>;
 
@@ -60,6 +65,8 @@ beforeEach(() => {
   localStorage.clear();
   flags.ZAPS = true;
   target = { pubkey: RECIPIENT, address: ADDRESS };
+  targetGate = null;
+  showForMs = 600_000;
   app.nostrPaired = true;
   app.nostrApproved = true;
   app.config = { ...app.config, nostrRelays: ['wss://relay.example.com'] };
@@ -72,7 +79,7 @@ async function open() {
   feed = feedXml(VALUE);
   app.tipFeeds = new TipFeeds(memoryKV());
   await app.tipFeeds.confirm('https://example.com/feed', { finalUrl: 'https://example.com/feed' }, await app.tipFeeds.get('https://example.com/feed'));
-  component = mount(BoostDialog, { target: document.body, props: { dialog: { kind: 'boost', episode, show: { key: 'https://example.com/feed', feedUrl: 'https://example.com/feed', title: 'Show', podcastGuid: 'show-guid' } } as never } });
+  component = mount(BoostDialog, { target: document.body, props: { dialog: { kind: 'boost', episode, show: { key: 'https://example.com/feed', feedUrl: 'https://example.com/feed', title: 'Show', podcastGuid: SHOW_GUID } } as never } });
   flushSync();
   await vi.waitFor(() => { flushSync(); if (text().includes('Checking payment details')) throw new Error('still checking'); });
   await settle();
@@ -84,11 +91,11 @@ async function showCode() {
 const plain = () => {
   expect(text()).toContain('Boost to Alice');
   expect(text()).not.toMatch(/\bZap\b/);
-  expect(text()).not.toContain(NOTICE);
+  expect(text()).not.toContain('Public on Nostr');
 };
 
 describe('a zap, when everything is there', () => {
-  it('says "Zap" and, the first time, that it is public; the phone signs it; the code says "Zap"', async () => {
+  it('says "Zap" and, the first time, exactly what becomes public; the phone signs it; the code says "Zap"', async () => {
     await open();
     expect(text()).toContain('Zap Alice (alice@pay.example.com)');
     expect(byKey('zap-public')!.textContent).toBe(NOTICE);
@@ -97,7 +104,7 @@ describe('a zap, when everything is there', () => {
     expect(sign).toHaveBeenCalledTimes(1);
     const template = sign.mock.calls[0]![0] as EventTemplate;
     expect(template.kind).toBe(9734);
-    expect(template.tags).toEqual([['relays', 'wss://relay.example.com'], ['amount', '1000000'], ['p', RECIPIENT], ['i', 'podcast:item:guid:e'], ['k', 'podcast:item:guid'], ['i', 'podcast:guid:show-guid'], ['k', 'podcast:guid']]);
+    expect(template.tags).toEqual([['relays', 'wss://relay.example.com'], ['amount', '1000000'], ['p', RECIPIENT], ['i', 'podcast:item:guid:e'], ['k', 'podcast:item:guid'], ['i', `podcast:guid:${SHOW_GUID}`], ['k', 'podcast:guid']]);
     const zap = JSON.parse(invoiceAsks[0]!.zap as string);
     expect(zap).toMatchObject({ kind: 9734, tags: template.tags });
     expect(byKey('qr-kind')!.textContent).toMatch(/^Zap Alice/);
@@ -123,6 +130,52 @@ describe('a zap, when everything is there', () => {
       await settle(150);
       expect(invoiceAsks).toEqual([]); // neither a zap nor a plain code
     } finally { app.router.dialogs = []; }
+  });
+});
+
+describe('what the screen said is what happens', () => {
+  it('OK pressed while it said "Boost to": never signed, even if the zap target arrives on the way', async () => {
+    let release!: () => void;
+    targetGate = new Promise((r) => { release = r; });
+    await open();
+    plain(); // the target hasn't come yet
+    // The feed check on the way is slow; the target comes during it.
+    const get = app.tipFeeds.get.bind(app.tipFeeds);
+    app.tipFeeds.get = (async (key: string) => { release(); await new Promise((r) => setTimeout(r, 40)); return get(key); }) as typeof app.tipFeeds.get;
+    byKey('boost-qr')!.click();
+    await settle(120);
+    expect(sign).not.toHaveBeenCalled();
+    expect(invoiceAsks[0]).not.toHaveProperty('zap');
+    expect(byKey('qr-kind')!.textContent).toMatch(/^Boost to Alice/);
+    // The target did come on the way: back on the choice, it now says "Zap".
+    byKey('boost-qr-done')!.click();
+    await settle();
+    expect(text()).toContain('Zap Alice');
+  });
+
+  it('a message: the editor says it is public as a zap (and only then)', async () => {
+    const opened = vi.spyOn(app.router, 'openDialog').mockReturnValue();
+    try {
+      await open();
+      [...document.querySelectorAll<HTMLElement>('button')].find((b) => b.textContent?.includes('Add a message'))!.click();
+      expect((opened.mock.calls[0]![0] as { hint: string }).hint).toBe('Optional. As a zap it is public on Nostr, with your account, as well as going to the podcaster.');
+      await unmount(component!); component = null;
+      app.nostrApproved = false;
+      await open();
+      [...document.querySelectorAll<HTMLElement>('button')].find((b) => b.textContent?.includes('Add a message'))!.click();
+      expect((opened.mock.calls[1]![0] as { hint: string }).hint).toBe('Optional. The podcaster sees it with your boost, if their wallet takes messages.');
+    } finally { opened.mockRestore(); }
+  });
+
+  it('the code’s time starts when the invoice is asked for, not while the phone signs', async () => {
+    // 1.2 s to sign, and a code that may be shown for 2 s: 2 s from the invoice, not 0.8 s.
+    sign.mockImplementation((t: EventTemplate) => new Promise((ok) => setTimeout(() => ok(finalizeEvent(t, listener) as VerifiedEvent), 1200)));
+    showForMs = 2000;
+    await open();
+    byKey('boost-qr')!.click();
+    await settle(1300);
+    expect(text()).not.toContain('too little time left');
+    expect(byKey('qr-kind')!.textContent).toMatch(/^Zap Alice/);
   });
 });
 
@@ -163,9 +216,11 @@ describe('a plain boost ("Boost to") whenever anything is missing', () => {
     expect(invoiceAsks[0]).not.toHaveProperty('zap');
   });
 
-  it('no wss relay to name: nothing signed', async () => {
+  it('no wss relay to name: it never says "Zap", and nothing is signed', async () => {
     app.config = { ...app.config, nostrRelays: ['ws://relay.example.com'] };
     await open();
+    await settle(40);
+    plain();
     await showCode();
     expect(sign).not.toHaveBeenCalled();
     expect(invoiceAsks[0]).not.toHaveProperty('zap');

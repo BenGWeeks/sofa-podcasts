@@ -426,7 +426,8 @@ wallet file, keyring, wallet pairing or NWC client ever made (a build with both 
 payment route at all). `tests/payments-qr-only.test.ts` checks the page in this state. After
 the build, `npm run check` scans `dist/` (`scripts/check-build.ts`): the QR paths must be
 there, and no wallet string (`nostr+walletconnect`, `/api/wallet`, `/api/boost`, the add-wallet
-screen, the wallet's steps) or zap string (`/api/qr/zap-target`, the zap notices) may be.
+screen, the wallet's steps) or zap string (`/api/qr/zap-target`, `sign_event:9734`, the zap
+notices) may be.
 
 They stay off until Ben has approved a first real payment. For trying the screens there is a
 test build, `npm run build:unlocked` (into `dist-unlocked/`, with `shared/features.unlocked.ts`,
@@ -440,22 +441,44 @@ one of these must hold, or it is a plain QR boost, said as "Boost to", with no e
 
 - The recipient's Lightning address takes zaps: its LNURL-pay answer has `allowsNostr: true`
   and a valid `nostrPubkey`. Its NIP-05 (`/.well-known/nostr.json?name=` on the same name and
-  domain) names a valid key for the recipient, which is who is zapped.
+  domain, answered by that host itself: a redirect is refused) names a valid key for the
+  recipient, which is who is zapped.
 - A Nostr signer is paired, and posting from your account is approved.
-- Your phone's signer signs the zap request within 45 seconds. Back stops the wait, and then
-  no code is made at all.
+- At least one relay can be named in public (below).
+- The screen said "Zap" when OK was pressed. The choice is fixed then: a zap target that turns
+  up afterwards never turns a "Boost" into a signature.
+- Your phone's signer signs the zap request. Every request to the signer waits 45 seconds,
+  set explicitly rather than the library's 30. Back stops the wait, and then no code is made.
 
-The zap request (kind 9734) names the app's wss relays, the amount in msats and the recipient's
-`p`. It also names the episode and show the NIP-73 way (`i` and `k` tags for
-`podcast:item:guid:` and `podcast:guid:`), with the boost message as its content. The server
-checks it (kind, signature, exactly one `p` for this recipient, this amount, the message, a
-recent time, no `e` or `a` tag) before putting it in the LNURL callback's `nostr` parameter,
-with no comment. The invoice is then checked as for any QR boost, except that its description
-hash must be the SHA-256 of that exact zap request, not of the metadata. The screen says "Zap"
-only when the code is one. Before the first zap it says "This zap is public on Nostr, from your
-account." The signer is asked for `sign_event:9734` only when `ZAPS` is on. Zap receipts
-(kind 9735) are not watched yet, so the screen never says "Zapped". With `ZAPS` off there is no
-`/api/qr/zap-target` route, and no zap request is made or passed on.
+Everything in the zap request becomes public with the receipt, so it names only what may be:
+
+- The relays, wss only, with any login, query or fragment taken off.
+- The amount in msats, and the recipient's `p`.
+- The boost message, as its content.
+- The episode and show, as NIP-73 `i` and `k` tags, only through the public-id checks comments
+  use: the show's podcast:guid (a UUID), and then the episode's guid if it may be said in
+  public. A private feed's ids are left out.
+
+Before the first zap the screen says exactly that, for example "Public on Nostr: your account,
+the amount, your message and this episode." The message editor says a zap's message is public.
+
+The server accepts the request only in exactly the form the page makes:
+
+- NIP-01's seven fields, in order, with no other bytes.
+- One `p` and one `amount` (two elements each), and one `relays` list (1 to 8, each in its
+  public form).
+- `i`/`k` pairs naming public podcast ids.
+- A valid signature, this amount, the message and a recent time.
+
+Only then are those exact bytes put in the LNURL callback's `nostr` parameter, with no comment.
+The invoice is then checked as for any QR boost, except that its description hash must be the
+SHA-256 of those bytes, not of the metadata. The code's display time starts when the invoice is
+asked for, after signing. The QR screen says "Zap" only when the invoice is one. The signer is
+asked for `sign_event:9734` only when `ZAPS` is on. Zap receipts (kind 9735) are not watched
+yet, so the screen never says "Zapped".
+
+With `ZAPS` off there is no `/api/qr/zap-target` route, and no zap request is made or passed
+on. The release scan requires `ZAPS = false` and that the build holds none of the zap code.
 `tests/zaps.test.ts` and `tests/zaps-dialog.test.ts` cover it.
 
 ## Payment safety

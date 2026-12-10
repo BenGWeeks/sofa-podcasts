@@ -44,9 +44,12 @@ describe('scanBuild', () => {
     expect(problems).toContain('assets/old.js holds "/api/wallet" (WALLET is off)');
   });
 
-  it('a zap string anywhere in the build', () => {
+  it('a zap string anywhere in the build: the route, or only the signer permission', () => {
     const { problems } = scanBuild(build(page(ENTRY), { 'index-a.js': QR_APP + ';fetch("/api/qr/zap-target")' }), RELEASE);
     expect(problems).toEqual(['assets/index-a.js holds "/api/qr/zap-target" (ZAPS is off)']);
+    rmSync(dir, { recursive: true, force: true });
+    const perms = scanBuild(build(page(ENTRY), { 'index-a.js': QR_APP + ';const p=["get_public_key","sign_event:1","sign_event:9734"]' }), RELEASE);
+    expect(perms.problems).toEqual(['assets/index-a.js holds "sign_event:9734" (ZAPS is off)']);
   });
 
   it('flags other than this release’s: QR boosts off, or the wallet on', () => {

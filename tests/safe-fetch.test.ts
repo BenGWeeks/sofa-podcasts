@@ -177,6 +177,14 @@ describe('the payment-details fetch: https before any lookup, UTF-8 only', () =>
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  it('noRedirects (a NIP-05 lookup): a redirect, even to https, is refused and never followed', async () => {
+    const resolve = vi.fn(async (_host: string) => [PUBLIC]);
+    const request = vi.fn<PinnedRequest>().mockImplementation(answer(302, { location: 'https://other.example/.well-known/nostr.json?name=alice' }));
+    await expect(safeFetchText('https://pay.example.com/.well-known/nostr.json?name=alice', { resolve, request, httpsOnly: true, noRedirects: true })).rejects.toThrow(/redirect, which this request does not follow/);
+    expect(resolve.mock.calls.map((c) => c[0])).toEqual(['pay.example.com']);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   const bytes = (...parts: Array<string | number[] | Buffer>) => Buffer.concat(parts.map((p) => (typeof p === 'string' ? Buffer.from(p, 'utf8') : Buffer.from(p))));
   const fetchAs = (body: Buffer, contentType?: string) => safeFetchText('https://example.com/feed', {
     resolve: toPublic, httpsOnly: true, utf8Only: true,

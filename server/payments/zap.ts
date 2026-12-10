@@ -9,11 +9,13 @@
  * - The page sends a zap request (kind 9734) its paired signer signed, which says exactly this:
  *   that `p`, this amount in msats, relays for the receipt, and the message as its content.
  *
- * The server checks the zap request itself (signature, kind, tags, time) before passing it to the
- * address; the invoice's description hash must then be the SHA-256 of that exact request JSON.
+ * The server checks the zap request itself before passing it to the address, and passes it only
+ * in exactly the form the page makes (checkZapRequest): those bytes are what the invoice's
+ * description hash must be the SHA-256 of.
  */
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { verifyEvent, type Event } from 'nostr-tools/pure';
+import { isZapPodcastId, publicZapRelay, ZAP_ID_KINDS } from '../../shared/payments.ts';
 import { isLightningAddress } from '../../src/lib/value.ts';
 import type { JsonFetch } from './lnurl.ts';
 
@@ -39,17 +41,13 @@ export async function recipientKey(address: string, getJson: JsonFetch): Promise
   if (!isLightningAddress(address)) return null;
   const [user, domain] = address.split('@') as [string, string];
   try {
-    const answer = await getJson(`https://${domain}/.well-known/nostr.json?name=${encodeURIComponent(user)}`) as { names?: Record<string, unknown> };
+    // From the address's own host only: a redirect could hand the answer to another.
+    const answer = await getJson(`https://${domain}/.well-known/nostr.json?name=${encodeURIComponent(user)}`, { noRedirects: true }) as { names?: Record<string, unknown> };
     const names = answer && typeof answer === 'object' && answer.names && typeof answer.names === 'object' ? answer.names : {};
     const key = Object.hasOwn(names, user) ? names[user] : Object.hasOwn(names, user.toLowerCase()) ? names[user.toLowerCase()] : undefined;
     return isNostrPubkey(key) ? key : null;
   } catch { return null; }
 }
-
-const wss = (url: unknown): boolean => {
-  if (typeof url !== 'string') return false;
-  try { return new URL(url).protocol === 'wss:'; } catch { return false; }
-};
 
 export interface ZapRequestCheck {
   /** Who is zapped (the recipient's Nostr key). */
@@ -60,25 +58,42 @@ export interface ZapRequestCheck {
   now: number;
 }
 
+const FIELDS = ['id', 'pubkey', 'created_at', 'kind', 'tags', 'content', 'sig'] as const;
+
 /**
- * Is `json` a zap request for exactly this zap, signed by whoever it names? Returns the event, or
- * null (then the boost is a plain one).
+ * Is `json` a zap request for exactly this zap, signed by whoever it names, in exactly the form
+ * the page makes? Returns the event, or null (then the boost is a plain one). Nothing else is
+ * passed on: no field but NIP-01's seven, in their order, with no spaces or repeated keys (the
+ * bytes must be what JSON.stringify makes of the event); no tag but one `p`, one `amount` (two
+ * elements each), one `relays` (1 to 8, each as publicZapRelay names it), and `i`/`k` pairs naming
+ * the episode or the show as public podcast ids.
  */
 export function checkZapRequest(json: unknown, want: ZapRequestCheck): Event | null {
   if (typeof json !== 'string' || json.length > 8192) return null;
   let event: Event;
   try { event = JSON.parse(json) as Event; } catch { return null; }
-  if (!event || typeof event !== 'object' || event.kind !== ZAP_REQUEST_KIND || !Array.isArray(event.tags)) return null;
-  if (!event.tags.every((t) => Array.isArray(t) && t.every((v) => typeof v === 'string'))) return null;
+  if (!event || typeof event !== 'object' || Array.isArray(event)) return null;
+  // Exactly these bytes: nothing outside the signature can ride along to the address.
+  if (Object.keys(event).join() !== FIELDS.join() || JSON.stringify(event, [...FIELDS]) !== json) return null;
+  if (event.kind !== ZAP_REQUEST_KIND || !Array.isArray(event.tags) || typeof event.content !== 'string') return null;
+  if (!event.tags.every((t) => Array.isArray(t) && t.length >= 2 && t.every((v) => typeof v === 'string'))) return null;
   if (typeof event.created_at !== 'number' || Math.abs(event.created_at - want.now / 1000) > MAX_ZAP_REQUEST_AGE_S) return null;
   if (event.content !== want.message) return null;
   const named = (name: string) => event.tags.filter((t) => t[0] === name);
+  if (!event.tags.every((t) => ['p', 'amount', 'relays', 'i', 'k'].includes(t[0]!))) return null;
   const p = named('p'), amount = named('amount'), relays = named('relays');
   if (p.length !== 1 || p[0]!.length !== 2 || p[0]![1] !== want.p) return null;
-  if (amount.length !== 1 || amount[0]![1] !== String(want.amountMsats)) return null;
-  if (relays.length !== 1 || relays[0]!.length < 2 || relays[0]!.length > MAX_ZAP_RELAYS + 1 || !relays[0]!.slice(1).every(wss)) return null;
-  // Zapping an event or an addressable event is not what a boost is.
-  if (named('e').length || named('a').length) return null;
+  if (amount.length !== 1 || amount[0]!.length !== 2 || amount[0]![1] !== String(want.amountMsats)) return null;
+  if (relays.length !== 1 || relays[0]!.length > MAX_ZAP_RELAYS + 1) return null;
+  const urls = relays[0]!.slice(1);
+  if (!urls.every((r) => publicZapRelay(r) === r) || new Set(urls).size !== urls.length) return null;
+  // Podcast ids: each `i` a public id of a known kind, at most one of each, each with its `k`.
+  const ids = named('i'), kinds = named('k');
+  if (ids.some((t) => t.length !== 2) || kinds.some((t) => t.length !== 2)) return null;
+  const kindOf = (id: string) => ZAP_ID_KINDS.find((k) => isZapPodcastId(k, id));
+  const idKinds = ids.map((t) => kindOf(t[1]!));
+  if (idKinds.some((k) => !k) || new Set(idKinds).size !== idKinds.length) return null;
+  if (kinds.map((t) => t[1]).sort().join() !== [...idKinds].sort().join()) return null;
   if (!isNostrPubkey(event.pubkey)) return null;
   try { return verifyEvent(event) ? event : null; } catch { return null; }
 }

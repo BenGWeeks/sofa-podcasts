@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { createApi, isOwnRequest } from '../server/api.ts';
 import { Discovery, fromItunes, fromPodcastIndex, podcastIndexHeaders } from '../server/discovery.ts';
 import { loadEnv, parseDotEnv, type Env } from '../server/env.ts';
@@ -86,6 +87,24 @@ describe('who may call the API', () => {
     expect(await ask({ qrBoosts: true, wallet: false, zaps: false })).toBe(404);
     expect(await ask({ qrBoosts: true, wallet: false })).toBe(404);
     expect(await ask({ qrBoosts: false, wallet: false, zaps: true })).toBe(404); // no QR boosts, no zaps
+  });
+
+  it('the zap target’s NIP-05 lookup is asked with no redirects; the LNURL one may follow them (checked)', async () => {
+    const [recipient, receipts] = [getPublicKey(generateSecretKey()), getPublicKey(generateSecretKey())];
+    const fetchText = vi.fn(async (url: string, _options?: Record<string, unknown>) => {
+      const body = url.includes('/.well-known/lnurlp/')
+        ? { tag: 'payRequest', callback: 'https://pay.example.com/cb', minSendable: 1000, maxSendable: 1e9, metadata: '[]', allowsNostr: true, nostrPubkey: receipts }
+        : { names: { alice: recipient } };
+      return { status: 200, contentType: 'application/json', body: JSON.stringify(body), finalUrl: url };
+    });
+    const value = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Alice', type: 'lnaddress', address: 'alice@pay.example.com', split: 100, fee: false }] };
+    const body = Buffer.from(JSON.stringify({ value }));
+    const request = Object.assign(Readable.from([body]), { headers: { host: '127.0.0.1:5177', origin: 'http://127.0.0.1:5177', 'x-sofa-podcasts': '1', 'content-type': 'application/json', 'content-length': String(body.length) }, method: 'POST', url: '/api/qr/zap-target' }) as unknown as IncomingMessage;
+    const reply = fakeRes();
+    await createApi({ env, version: 't', allowedHosts: () => HOSTS, features: { qrBoosts: true, wallet: false, zaps: true }, fetchText: fetchText as never })(request, reply.res);
+    expect(JSON.parse(reply.out.body)).toEqual({ target: { pubkey: recipient, address: 'alice@pay.example.com' } });
+    const calls = Object.fromEntries(fetchText.mock.calls.map(([url, options]) => [new URL(url).pathname, options?.noRedirects ?? false]));
+    expect(calls).toEqual({ '/.well-known/lnurlp/alice': false, '/.well-known/nostr.json': true });
   });
 
   it('answers 400 for a chart it does not have', async () => {

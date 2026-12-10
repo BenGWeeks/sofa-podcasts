@@ -145,3 +145,34 @@ export interface PaymentResult {
 
 /** A boost message as it is sent: control characters as spaces, trimmed, at most 500 characters. */
 export const cleanBoostMessage = (message: unknown): string => (typeof message === 'string' ? message.replace(/\p{Cc}/gu, ' ').trim().slice(0, 500) : '');
+
+/**
+ * A zap receipt's relay, as it may be named in public: wss only, without any login, query or
+ * fragment (a relay address can carry an access token), normalised (lower-case host, no default
+ * port, no lone "/"). null: not one.
+ */
+export function publicZapRelay(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 512) return null;
+  let url: URL;
+  try { url = new URL(raw.trim()); } catch { return null; }
+  if (url.protocol !== 'wss:' || !url.hostname) return null;
+  return `wss://${url.host}${url.pathname === '/' ? '' : url.pathname}`;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The podcast ids a zap request may name (NIP-73), by their `k`. */
+export const ZAP_ID_KINDS = ['podcast:item:guid', 'podcast:guid'] as const;
+/**
+ * Is `value` a podcast id a zap request may carry in an `i` tag, for this `k`? The show's is its
+ * podcast:guid, a lower-case UUID; the episode's a guid of at most 200 characters, with no
+ * control characters (already passed by publicGuid on the page).
+ */
+export function isZapPodcastId(kind: string, value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  if (kind === 'podcast:guid') return value.startsWith('podcast:guid:') && UUID.test(value.slice('podcast:guid:'.length));
+  if (kind === 'podcast:item:guid') {
+    const id = value.slice('podcast:item:guid:'.length);
+    return value.startsWith('podcast:item:guid:') && id.length > 0 && id.length <= 200 && !/\p{Cc}/u.test(id);
+  }
+  return false;
+}

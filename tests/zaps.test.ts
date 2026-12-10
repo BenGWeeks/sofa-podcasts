@@ -4,9 +4,17 @@
 // every way it falls back to a plain boost. Everything is made up: no relay, wallet or address.
 import { finalizeEvent, generateSecretKey, getPublicKey, type EventTemplate, type VerifiedEvent } from 'nostr-tools/pure';
 import { describe, expect, it, vi } from 'vitest';
+
+// The NIP-46 signer, made up: nothing here may reach a relay. Only what it is made with is seen.
+const nip46 = vi.hoisted(() => ({
+  fromBunker: vi.fn(() => ({ getPublicKey: async () => '', signEvent: async () => { throw new Error('made up'); } })),
+  fromURI: vi.fn(() => new Promise(() => undefined)),
+}));
+vi.mock('nostr-tools/nip46', async (original) => ({ ...await original<Record<string, unknown>>(), BunkerSigner: nip46 }));
 import { NostrCancelled, NostrClient, NostrNotReady, DEFAULT_NOSTR_SETTINGS, type NostrStorage } from '../src/lib/nostr/client.ts';
 import type { SavedSession, Signer } from '../src/lib/nostr/signer.ts';
-import { planZap, signZap, zapRequest, type ZapPlan } from '../src/lib/nostr/zap.ts';
+import { planZap, publicZapIds, signZap, ZAP_SIGN_TIMEOUT_MS, zapDisclosure, zapRequest, type ZapPlan } from '../src/lib/nostr/zap.ts';
+import type { Episode, Show } from '../src/lib/types.ts';
 import { QrBoosts } from '../server/payments/qr.ts';
 import { requestInvoice } from '../server/payments/lnurl.ts';
 import { checkZapRequest, isNostrPubkey, recipientKey, zapReceiptKey } from '../server/payments/zap.ts';
@@ -23,16 +31,19 @@ const RELAYS = ['wss://relay.example.com', 'wss://relay2.example.com'];
 const ADDRESS = 'alice@pay.example.com';
 const VALUE = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Alice', type: 'lnaddress', address: ADDRESS, split: 100, fee: false }] };
 
+const SHOW_GUID = '7d9f5b8e-3c1a-4b2e-9f60-1a2b3c4d5e6f';
 const plan = (over: Partial<ZapPlan> = {}): ZapPlan => ({
   enabled: true, target: { pubkey: RECIPIENT, address: ADDRESS }, address: ADDRESS, paired: true, approved: true,
-  relays: RELAYS, sats: 1000, message: 'Great show', episodeGuid: 'ep-1', showGuid: 'show-1', now: NOW, ...over,
+  relays: RELAYS, sats: 1000, message: 'Great show', episodeGuid: 'ep-1', showGuid: SHOW_GUID, now: NOW, ...over,
 });
 const sign = (t: EventTemplate, key = listener) => finalizeEvent(t, key) as VerifiedEvent;
-const signedZap = (over: Partial<EventTemplate> = {}, key = listener) => JSON.stringify(sign({ ...planZap(plan())!, ...over }, key));
+/** As the page sends it: NIP-01's seven fields, in order. */
+const canonical = ({ id, pubkey, created_at, kind, tags, content, sig }: VerifiedEvent) => JSON.stringify({ id, pubkey, created_at, kind, tags, content, sig });
+const signedZap = (over: Partial<EventTemplate> = {}, key = listener) => canonical(sign({ ...planZap(plan())!, ...over }, key));
 
 describe('the zap request (kind 9734)', () => {
   it('names the relays, the amount in msats, who is zapped, and the episode and show (NIP-73)', () => {
-    expect(zapRequest({ pubkey: RECIPIENT, sats: 1000, message: '  Great\nshow ', relays: RELAYS, episodeGuid: 'ep-1', showGuid: 'show-1', createdAt: 1_800_000_000 })).toEqual({
+    expect(zapRequest({ pubkey: RECIPIENT, sats: 1000, message: '  Great\nshow ', relays: RELAYS, episodeGuid: 'ep-1', showGuid: SHOW_GUID, createdAt: 1_800_000_000 })).toEqual({
       kind: 9734,
       created_at: 1_800_000_000,
       content: 'Great show', // cleaned exactly as the server cleans the message
@@ -41,7 +52,7 @@ describe('the zap request (kind 9734)', () => {
         ['amount', '1000000'],
         ['p', RECIPIENT],
         ['i', 'podcast:item:guid:ep-1'], ['k', 'podcast:item:guid'],
-        ['i', 'podcast:guid:show-1'], ['k', 'podcast:guid'],
+        ['i', `podcast:guid:${SHOW_GUID}`], ['k', 'podcast:guid'],
       ],
     });
   });
@@ -50,6 +61,17 @@ describe('the zap request (kind 9734)', () => {
     const many = ['ws://plain.example.com', 'https://x.example.com', ...RELAYS, RELAYS[0]!, ...Array.from({ length: 10 }, (_, i) => `wss://r${i}.example.com`)];
     const t = zapRequest({ pubkey: RECIPIENT, sats: 21, message: '', relays: many, createdAt: 1 })!;
     expect(t.tags[0]).toEqual(['relays', ...RELAYS, ...Array.from({ length: 6 }, (_, i) => `wss://r${i}.example.com`)]);
+    expect(t.tags.map((x) => x[0])).toEqual(['relays', 'amount', 'p']);
+  });
+
+  it('relays as they may be named in public: no login, query or fragment; normalised', () => {
+    const t = zapRequest({ pubkey: RECIPIENT, sats: 21, message: '', relays: ['wss://me:secret@Relay.Example.com:443/?token=abc#x', 'wss://relay.example.com/', 'wss://r.example.com:7447/nostr?key=1', ' ws://plain.example.com '], createdAt: 1 })!;
+    expect(t.tags[0]).toEqual(['relays', 'wss://relay.example.com', 'wss://r.example.com:7447/nostr']);
+    expect(JSON.stringify(t)).not.toMatch(/secret|token|key=|me:/);
+  });
+
+  it('ids only as public podcast ids: a show guid that isn’t a UUID, or an episode guid with control characters, is left out', () => {
+    const t = zapRequest({ pubkey: RECIPIENT, sats: 21, message: '', relays: RELAYS, episodeGuid: 'a\u0007b', showGuid: 'not-a-uuid', createdAt: 1 })!;
     expect(t.tags.map((x) => x[0])).toEqual(['relays', 'amount', 'p']);
   });
 
@@ -80,11 +102,50 @@ describe('when the page makes one (planZap): every condition, else a plain boost
   });
 });
 
+describe('which ids a zap may name (publicZapIds), as comments do', () => {
+  const episode = (guid: string, showKey = 'https://feeds.example.com/show.xml') => ({ id: 'x', showKey, guid, title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://cdn.example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false }) as Episode;
+  const show = (podcastGuid?: string, feedUrl = 'https://feeds.example.com/show.xml') => ({ key: feedUrl, feedUrl, title: 'Show', author: '', image: '', description: '', link: '', ...(podcastGuid ? { podcastGuid } : {}) }) as Show;
+
+  it('a public show guid (lower case) and the episode’s guid', () => {
+    expect(publicZapIds(episode('ep-1'), show(SHOW_GUID.toUpperCase()))).toEqual({ showGuid: SHOW_GUID, episodeGuid: 'ep-1' });
+  });
+  it('no show guid: no ids at all (episode guids are reused)', () => {
+    expect(publicZapIds(episode('ep-1'), show())).toEqual({});
+  });
+  it('a private feed’s ids: none that carry its address or token', () => {
+    const PRIVATE = 'https://feeds.example.com/private/3f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c/show.xml';
+    expect(publicZapIds(episode(`${PRIVATE}#1`, PRIVATE), show(SHOW_GUID, PRIVATE)).episodeGuid).toBeUndefined();
+    expect(publicZapIds(episode('https://feeds.example.com/ep?token=abc'), show(SHOW_GUID)).episodeGuid).toBeUndefined();
+  });
+});
+
+describe('what the first zap says is public (zapDisclosure)', () => {
+  it('exactly what the request carries', () => {
+    expect(zapDisclosure(planZap(plan())!)).toBe('Public on Nostr: your account, the amount, your message and this episode.');
+    expect(zapDisclosure(planZap(plan({ message: '' }))!)).toBe('Public on Nostr: your account, the amount and this episode.');
+    expect(zapDisclosure(planZap(plan({ message: '', showGuid: undefined, episodeGuid: undefined }))!)).toBe('Public on Nostr: your account and the amount.');
+  });
+});
+
+describe('the signer’s requests wait 45 s (NIP-46), not the library’s 30', () => {
+  it('every signer made here is given the timeout', async () => {
+    const { resumeSession, startPairing, NIP46_TIMEOUT_MS } = await import('../src/lib/nostr/signer.ts');
+    expect(NIP46_TIMEOUT_MS).toBe(45_000);
+    expect(ZAP_SIGN_TIMEOUT_MS).toBe(NIP46_TIMEOUT_MS);
+    resumeSession({ clientSecret: '01'.repeat(32), bunker: { pubkey: RECEIPTS, relays: RELAYS, secret: null }, userPubkey: LISTENER });
+    expect(nip46.fromBunker).toHaveBeenCalledWith(expect.anything(), expect.anything(), { timeout: 45_000 });
+    const pairing = startPairing({ relays: RELAYS, appName: 'Test' });
+    pairing.cancel(); // the made-up signer never answers: nothing more to wait for
+    expect(nip46.fromURI).toHaveBeenCalledWith(expect.anything(), expect.anything(), { timeout: 45_000 }, expect.anything());
+  });
+});
+
 describe('signing it (signZap): only exactly what was asked, else a plain boost', () => {
   const template = planZap(plan())!;
-  it('signed: the event as JSON (what goes in `nostr`)', async () => {
-    const got = await signZap(template, async (t) => sign(t));
-    expect(JSON.parse(got!)).toMatchObject({ kind: 9734, pubkey: LISTENER, tags: template.tags, content: template.content });
+  it('signed: the event as JSON (what goes in `nostr`), its seven fields in order and nothing else', async () => {
+    const event = sign(template);
+    const got = await signZap(template, async () => ({ ...event, extra: 'x' }) as VerifiedEvent);
+    expect(got).toBe(canonical(event));
   });
   it('refused, too slow, Back, or something else signed: null', async () => {
     expect(await signZap(template, async () => { throw new Error('rejected'); })).toBeNull();
@@ -168,7 +229,21 @@ describe('the server’s check of a zap request', () => {
     ['another message', () => signedZap({ content: 'Something else' })],
     ['too old', () => signedZap({ created_at: NOW / 1000 - 3600 })],
     ['zapping an event (e tag)', () => signedZap({ tags: [...tags, ['e', 'a'.repeat(64)]] })],
-    ['a bad signature', () => JSON.stringify({ ...JSON.parse(signedZap()), created_at: NOW / 1000 + 1 })],
+    ['a bad signature', () => signedZap().replace(`"created_at":${NOW / 1000}`, `"created_at":${NOW / 1000 + 1}`)],
+    // Only the exact form the page makes: nothing can ride along outside the signature.
+    ['an extra top-level field', () => signedZap().replace(/}$/, ',"note":"hi"}')],
+    ['the fields in another order', () => { const { sig, ...rest } = JSON.parse(signedZap()) as VerifiedEvent; return JSON.stringify({ sig, ...rest }); }],
+    ['spaces in the JSON', () => JSON.stringify(JSON.parse(signedZap()), null, 1)],
+    ['a repeated key', () => signedZap().replace('"kind":9734', '"kind":9734,"kind":9734')],
+    ['another tag', () => signedZap({ tags: [...tags, ['t', 'podcast']] })],
+    ['an amount tag with more in it', () => signedZap({ tags: [...without('amount'), ['amount', '1000000', 'lnurl1xyz']] })],
+    ['a relay with a token', () => signedZap({ tags: [['relays', 'wss://relay.example.com/?token=abc'], ...without('relays')] })],
+    ['a relay twice', () => signedZap({ tags: [['relays', RELAYS[0]!, RELAYS[0]!], ...without('relays')] })],
+    ['an i that isn’t a podcast id', () => signedZap({ tags: [...without('i').filter((t) => t[0] !== 'k'), ['i', 'https://example.com/private?token=x'], ['k', 'podcast:item:guid']] })],
+    ['a show id that isn’t a UUID', () => signedZap({ tags: [...without('i').filter((t) => t[0] !== 'k'), ['i', 'podcast:guid:show-1'], ['k', 'podcast:guid']] })],
+    ['an i without its k', () => signedZap({ tags: without('k') })],
+    ['a k without its i', () => signedZap({ tags: without('i') })],
+    ['two episode ids', () => signedZap({ tags: [...tags, ['i', 'podcast:item:guid:other']] })],
   ])('%s: not used', (_why, json) => {
     expect(checkZapRequest(json(), want)).toBeNull();
   });
@@ -183,11 +258,11 @@ describe('an address that takes zaps', () => {
     expect(zapReceiptKey({ allowsNostr: true, nostrPubkey: RECEIPTS.toUpperCase() })).toBeNull();
     expect(isNostrPubkey(RECIPIENT)).toBe(true);
   });
-  it('the recipient’s key: NIP-05 on the address’s own name and domain', async () => {
-    const asked: string[] = [];
-    const getJson = async (url: string) => { asked.push(url); return { names: { alice: RECIPIENT, bob: LISTENER } }; };
+  it('the recipient’s key: NIP-05 on the address’s own name and domain, never through a redirect', async () => {
+    const asked: [string, unknown][] = [];
+    const getJson = async (url: string, options?: unknown) => { asked.push([url, options]); return { names: { alice: RECIPIENT, bob: LISTENER } }; };
     expect(await recipientKey(ADDRESS, getJson)).toBe(RECIPIENT);
-    expect(asked).toEqual(['https://pay.example.com/.well-known/nostr.json?name=alice']);
+    expect(asked).toEqual([['https://pay.example.com/.well-known/nostr.json?name=alice', { noRedirects: true }]]);
     expect(await recipientKey(ADDRESS, async () => ({ names: { bob: LISTENER } }))).toBeNull();
     expect(await recipientKey(ADDRESS, async () => ({ names: { alice: 'npub1' } }))).toBeNull();
     expect(await recipientKey(ADDRESS, async () => { throw new Error('down'); })).toBeNull();
@@ -284,7 +359,7 @@ describe('QR boosts with zaps (QrBoosts): a zap only when everything is there', 
     ['for someone else', () => signedZap({ tags: [['relays', ...RELAYS], ['amount', '1000000'], ['p', LISTENER]] })],
     ['for another amount', () => signedZap(), { sats: 500 }],
     ['with another message', () => signedZap(), { message: 'Changed' }],
-    ['not signed right', () => JSON.stringify({ ...JSON.parse(signedZap()), sig: '0'.repeat(128) })],
+    ['not signed right', () => signedZap().replace(/"sig":"[0-9a-f]+"/, `"sig":"${'0'.repeat(128)}"`)],
   ])('a zap request %s: a plain boost, the request not passed on', async (_why, zap, over) => {
     const a = zapAddress();
     const got = await ask(boosts(a), zap(), over);
