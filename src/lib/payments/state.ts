@@ -39,10 +39,10 @@ export function sanitise(raw: unknown): PaymentState {
   s.paymentsEnabled = r.paymentsEnabled === true;
   if (typeof r.dailyBudgetSats === 'number' && Number.isInteger(r.dailyBudgetSats) && r.dailyBudgetSats >= 0 && r.dailyBudgetSats <= MAX_DAILY_BUDGET) s.dailyBudgetSats = r.dailyBudgetSats;
   if (typeof r.satsPerMinute === 'number' && Number.isInteger(r.satsPerMinute) && r.satsPerMinute >= 1 && r.satsPerMinute <= 1000) s.satsPerMinute = r.satsPerMinute;
-  if (Array.isArray(r.streamingShows)) s.streamingShows = r.streamingShows.filter((k): k is string => typeof k === 'string' && k.length <= 2048).slice(0, 500);
+  if (Array.isArray(r.streamingShows)) s.streamingShows = r.streamingShows.filter((k): k is string => typeof k === 'string' && k.length <= 2048 && /^https?:\/\//i.test(k) && !/walletconnect/i.test(k)).slice(0, 500);
   if (typeof r.nwcUrl === 'string' && r.nwcUrl.length <= 2048) s.nwcUrl = r.nwcUrl;
   const l = r.ledger as Record<string, unknown> | undefined;
-  if (l && typeof l.day === 'string' && typeof l.spentSats === 'number' && Number.isFinite(l.spentSats) && l.spentSats >= 0) s.ledger = { day: l.day, spentSats: Math.floor(l.spentSats) };
+  if (l && typeof l.day === 'string' && /^(\d{4}-\d{2}-\d{2})?$/.test(l.day) && typeof l.spentSats === 'number' && Number.isFinite(l.spentSats) && l.spentSats >= 0) s.ledger = { day: l.day, spentSats: Math.floor(l.spentSats) };
   return s;
 }
 
@@ -71,15 +71,15 @@ export function storageStateStore(storage: StorageLike, key = STORAGE_KEY): Stat
   };
 }
 
-/** Delete a wallet connection saved by an earlier version. The other settings stay. */
+/** Delete a wallet connection saved by an earlier version, wherever in the settings it is: only known, valid ones stay. */
 export function forgetSavedWallet(storage: StorageLike & Pick<Storage, 'removeItem'>, key = STORAGE_KEY): void {
   const raw = storage.getItem(key);
-  // Not "is it a valid one": anything under that name could be a secret.
-  if (!raw?.includes('nwcUrl') && !raw?.includes('walletconnect')) return;
+  if (raw === null) return;
   let rest: PaymentState;
   try { rest = sanitise(JSON.parse(raw)); } catch { storage.removeItem(key); return; }
   delete rest.nwcUrl;
-  storage.setItem(key, JSON.stringify(rest));
+  const clean = JSON.stringify(rest);
+  if (clean !== raw) storage.setItem(key, clean);
 }
 
 export function memoryStateStore(initial: Partial<PaymentState> = {}): StateStore {

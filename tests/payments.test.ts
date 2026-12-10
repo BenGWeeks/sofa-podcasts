@@ -48,6 +48,8 @@ function setup(state: Partial<PaymentState> = { paymentsEnabled: true }, opts: {
   return { service, wallet: wallet!, store, getJson, advance: (ms: number) => { now += ms; } };
 }
 
+const SHOW = 'https://example.com/feed';
+
 describe('payments are off by default', () => {
   it('a fresh state has payments switched off', () => {
     expect(memoryStateStore().get().paymentsEnabled).toBe(false);
@@ -184,9 +186,9 @@ describe('daily budget', () => {
 describe('streaming sats', () => {
   it('needs the per-show opt-in', async () => {
     const { service, wallet } = setup();
-    await expect(service.stream({ showKey: 'show', minutes: 5, value, meta })).rejects.toThrow(/not switched on/);
-    service.setStreaming('show', true);
-    const result = await service.stream({ showKey: 'show', minutes: 5, value, meta });
+    await expect(service.stream({ showKey: SHOW, minutes: 5, value, meta })).rejects.toThrow(/not switched on/);
+    service.setStreaming(SHOW, true);
+    const result = await service.stream({ showKey: SHOW, minutes: 5, value, meta });
     expect(result.paidSats).toBe(50);
     expect(wallet.calls).toHaveLength(2);
     const record = JSON.parse(Buffer.from(wallet.calls[0]!.tlvRecords![0]!.value, 'hex').toString('utf8'));
@@ -194,32 +196,32 @@ describe('streaming sats', () => {
   });
 
   it('never pays for more minutes than have passed', async () => {
-    const { service, wallet, advance } = setup({ paymentsEnabled: true, streamingShows: ['show'] });
-    await service.stream({ showKey: 'show', minutes: 5, value, meta });
+    const { service, wallet, advance } = setup({ paymentsEnabled: true, streamingShows: [SHOW] });
+    await service.stream({ showKey: SHOW, minutes: 5, value, meta });
     advance(60_000);
-    const second = await service.stream({ showKey: 'show', minutes: 10, value, meta });
+    const second = await service.stream({ showKey: SHOW, minutes: 10, value, meta });
     // 1 minute (+15 s slack) at 10 sats/min = 12 sats, split 90/10 and rounded down: 10 + 1.
     expect(second.paidSats).toBe(11);
     expect(wallet.calls.length).toBe(4);
   });
 
   it('caps one payment at ten minutes', async () => {
-    const { service } = setup({ paymentsEnabled: true, streamingShows: ['show'] });
-    const result = await service.stream({ showKey: 'show', minutes: 600, value, meta });
+    const { service } = setup({ paymentsEnabled: true, streamingShows: [SHOW] });
+    const result = await service.stream({ showKey: SHOW, minutes: 600, value, meta });
     expect(result.paidSats).toBe(100);
   });
 
   it('skips when the budget is used up', async () => {
-    const { service, wallet } = setup({ paymentsEnabled: true, streamingShows: ['show'] }, { budget: 20 });
-    const result = await service.stream({ showKey: 'show', minutes: 5, value, meta });
+    const { service, wallet } = setup({ paymentsEnabled: true, streamingShows: [SHOW] }, { budget: 20 });
+    const result = await service.stream({ showKey: SHOW, minutes: 5, value, meta });
     expect(result.skipped).toMatch(/budget/);
     expect(wallet.calls).toHaveLength(0);
   });
 
   it('opting out stops it', async () => {
-    const { service } = setup({ paymentsEnabled: true, streamingShows: ['show'] });
-    service.setStreaming('show', false);
-    await expect(service.stream({ showKey: 'show', minutes: 1, value, meta })).rejects.toThrow(PaymentRefused);
+    const { service } = setup({ paymentsEnabled: true, streamingShows: [SHOW] });
+    service.setStreaming(SHOW, false);
+    await expect(service.stream({ showKey: SHOW, minutes: 1, value, meta })).rejects.toThrow(PaymentRefused);
   });
 });
 

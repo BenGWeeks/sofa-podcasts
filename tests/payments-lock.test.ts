@@ -45,11 +45,16 @@ describe('payments are locked off in this version', () => {
     forgetSavedWallet(localStorage);
     expect(localStorage.getItem(STORAGE_KEY)).not.toMatch(/walletconnect|nwcUrl|bbbb/);
     expect(storageStateStore(localStorage).get()).toMatchObject({ dailyBudgetSats: 100_000, satsPerMinute: 100 });
-    for (const odd of [JSON.stringify({ nwcUrl: 'b'.repeat(5000) }), JSON.stringify({ nwcUrl: { secret: 'bbbb' } }), `{"nwcUrl":"${NWC}`]) {
+    for (const odd of [JSON.stringify({ nwcUrl: 'b'.repeat(5000) }), JSON.stringify({ nwcUrl: { secret: 'bbbb' } }), JSON.stringify({ streamingShows: [NWC, `https://x.example/?w=${encodeURIComponent(NWC)}`, 'bbbb'], ledger: { day: NWC, spentSats: 1 }, other: NWC }), `{"nwcUrl":"${NWC}`]) {
       localStorage.setItem(STORAGE_KEY, odd);
       forgetSavedWallet(localStorage);
       expect(localStorage.getItem(STORAGE_KEY) ?? '').not.toContain('bbbb');
     }
+    // What is known and valid stays.
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...OLD, streamingShows: [...OLD.streamingShows, NWC], ledger: { day: '2026-12-09', spentSats: 7 } }));
+    forgetSavedWallet(localStorage);
+    expect(storageStateStore(localStorage).get()).toMatchObject({ streamingShows: OLD.streamingShows, ledger: { day: '2026-12-09', spentSats: 7 } });
+    expect(localStorage.getItem(STORAGE_KEY)).not.toContain('bbbb');
     // Nothing saved: nothing is written.
     localStorage.removeItem(STORAGE_KEY);
     forgetSavedWallet(localStorage);
