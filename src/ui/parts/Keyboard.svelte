@@ -74,7 +74,7 @@
 
 <style>
   .kb { display: grid; gap: 0.8rem; }
-  .field { min-height: 5rem; padding: 1rem 1.6rem; border-radius: var(--radius); background: #0b080e; border: 0.15rem solid var(--line); font-size: 2.2rem; overflow-wrap: anywhere; user-select: text; }
+  .field { min-height: 5rem; padding: 1rem 1.6rem; border-radius: var(--radius); background: var(--charcoal); border: 0.15rem solid var(--line); font-size: 2.2rem; overflow-wrap: anywhere; user-select: text; }
   .caret { display: inline-block; width: 0.2rem; height: 2.4rem; margin-left: 0.2rem; vertical-align: -0.3rem; background: var(--accent); animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   .keys { display: flex; gap: 0.6rem; }
@@ -85,6 +85,6 @@
   .bottom .key { font-size: 1.5rem; }
   .wide { flex: 1.4; }
   .space { flex: 3; }
-  .go { flex: 2; background: var(--fg); color: var(--bg); }
+  .go { flex: 2; background: var(--accent); color: var(--accent-ink); font-weight: 800; }
   .hint { margin-top: 0.4rem; }
 </style>

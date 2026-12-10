@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** Podcast artwork, or a warm placeholder with the title's initials if there is none. */
+  /** Podcast artwork, or a placeholder with the title's initials if there is none. */
   let { src = '', title = '', rounded = true }: { src?: string; title?: string; rounded?: boolean } = $props();
   let failed = $state(false);
   $effect(() => { void src; failed = false; });
@@ -20,5 +20,5 @@
   .rounded { border-radius: var(--radius); }
   img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .ph { width: 100%; height: 100%; display: grid; place-items: center; background: linear-gradient(140deg, hsl(var(--h) 45% 30%), hsl(calc(var(--h) + 40) 40% 16%)); }
-  .ph span { font-family: var(--serif); font-size: 3rem; color: rgba(255, 255, 255, 0.8); }
+  .ph span { font-family: var(--display); font-size: 3rem; color: rgba(255, 255, 255, 0.8); }
 </style>

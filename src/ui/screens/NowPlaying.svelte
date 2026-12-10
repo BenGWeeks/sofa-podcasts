@@ -88,10 +88,10 @@
   .nothing { display: grid; gap: 2rem; justify-items: start; padding: 6rem; }
   .np { position: fixed; inset: 0; display: grid; grid-template-columns: 40rem 1fr; gap: 5rem; align-items: center; padding: 5rem 6rem; z-index: 5; transition: opacity 250ms ease; }
   .backdrop { position: absolute; inset: -6rem; background-size: cover; background-position: center; filter: blur(5rem) saturate(1.3) brightness(0.35); z-index: -1; }
-  .np::before { content: ''; position: absolute; inset: 0; z-index: -1; background: radial-gradient(80% 80% at 30% 40%, transparent, rgba(16, 12, 20, 0.8)); }
+  .np::before { content: ''; position: absolute; inset: 0; z-index: -1; background: radial-gradient(80% 80% at 30% 40%, transparent, rgba(15, 18, 22, 0.82)); }
   .cover { display: grid; gap: 1.4rem; }
   .cover :global(.art) { box-shadow: 0 3rem 8rem rgba(0, 0, 0, 0.6); border-radius: 1.6rem; }
-  .chapter-tag { font-family: var(--serif); font-size: 2rem; color: var(--accent); }
+  .chapter-tag { font-family: var(--display); font-size: 2rem; color: var(--accent); }
   .panel { display: grid; gap: 1.8rem; align-content: center; min-width: 0; }
   .show { font-size: 2rem; }
   h1 { font-size: 4rem; }

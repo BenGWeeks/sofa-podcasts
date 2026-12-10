@@ -26,7 +26,7 @@
 {/if}
 
 <style>
-  .mini { position: fixed; left: 0; right: 0; bottom: 0; height: 8.5rem; padding: 1.2rem 4rem; display: flex; gap: 2rem; align-items: center; background: linear-gradient(transparent, rgba(16, 12, 20, 0.94) 22%); backdrop-filter: blur(1rem); border-top: 0.1rem solid var(--line); z-index: 10; }
+  .mini { position: fixed; left: 0; right: 0; bottom: 0; height: 8.5rem; padding: 1.2rem 4rem; display: flex; gap: 2rem; align-items: center; background: linear-gradient(transparent, rgba(15, 18, 22, 0.95) 22%); backdrop-filter: blur(1rem); border-top: 0.1rem solid var(--line); z-index: 10; }
   .art { width: 6rem; flex: none; }
   .info { flex: 1; min-width: 0; display: grid; gap: 0.3rem; }
   .title { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

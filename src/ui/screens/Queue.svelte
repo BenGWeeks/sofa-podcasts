@@ -42,7 +42,7 @@
   .list { display: grid; gap: 1rem; }
   .item { display: grid; grid-template-columns: 3rem 7rem 1fr auto; gap: 1.8rem; align-items: center; padding: 1.2rem 1.6rem; border-radius: var(--radius); background: var(--surface); }
   .item:focus-within { background: var(--surface-2); }
-  .n { font-family: var(--serif); font-size: 2.2rem; color: var(--muted); text-align: center; }
+  .n { font-family: var(--display); font-size: 2.2rem; color: var(--muted); text-align: center; }
   .title { font-weight: 650; font-size: 1.8rem; }
   .text { min-width: 0; }
 </style>

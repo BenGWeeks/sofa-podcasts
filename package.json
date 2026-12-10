@@ -18,6 +18,7 @@
     "check": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
+    "@fontsource-variable/mulish": "^5.3.1",
     "nostr-tools": "^2.26.1",
     "qrcode-generator": "^2.0.4"
   },

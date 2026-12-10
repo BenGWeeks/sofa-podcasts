@@ -144,15 +144,18 @@
   .page { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; }
   header { display: flex; align-items: center; gap: 3rem; padding: 1.8rem 4rem 1rem; }
   nav { display: flex; gap: 0.6rem; flex: 1; justify-content: center; }
-  .tab { display: inline-flex; align-items: center; gap: 0.6rem; padding: 0.7rem 1.6rem; border-radius: 999px; font-size: 1.6rem; font-weight: 600; color: var(--muted); position: relative; }
+  .tab { display: inline-flex; align-items: center; gap: 0.6rem; padding: 0.7rem 1.6rem; border-radius: 999px; font-size: 1.6rem; font-weight: 700; color: var(--muted); position: relative; }
   .tab :global(.icon) { width: 1.8rem; height: 1.8rem; }
-  .tab.active { color: var(--fg); }
-  .tab.active::after { content: ''; position: absolute; left: 1.6rem; right: 1.6rem; bottom: 0.1rem; height: 0.3rem; border-radius: 1rem; background: var(--accent); }
-  .tab:focus { background: var(--accent); color: var(--accent-ink); }
-  .tab:focus::after { display: none; }
-  .count { font-size: var(--text-min); padding: 0 0.6rem; border-radius: 999px; background: var(--surface-2); color: var(--fg); }
+  /* The tab you are on: a raised panel with a lime bar. The tab you are about to choose: lit lime. */
+  .tab.active { color: var(--fg); background: var(--surface-2); box-shadow: inset 0 0 0 0.12rem var(--line); }
+  .tab.active::after { content: ''; position: absolute; left: 50%; bottom: 0.35rem; width: 2.4rem; height: 0.3rem; margin-left: -1.2rem; border-radius: 1rem; background: var(--accent); }
+  .tab:focus { background: var(--accent); color: var(--accent-ink); transform: scale(1.06); }
+  .tab.active:focus { box-shadow: var(--glow); }
+  .tab.active:focus::after { background: var(--accent-ink); }
+  .count { font-size: var(--text-min); padding: 0 0.6rem; border-radius: 999px; background: var(--surface-3); color: var(--fg); }
+  .tab:focus .count { background: var(--accent-ink); color: var(--accent); }
   .clock { font-variant-numeric: tabular-nums; font-size: 1.8rem; color: var(--muted); display: inline-flex; align-items: center; gap: 0.8rem; }
-  .onair { width: 1rem; height: 1rem; border-radius: 50%; background: var(--coral); box-shadow: 0 0 1rem var(--coral); }
+  .onair { width: 1rem; height: 1rem; border-radius: 50%; background: var(--accent); box-shadow: 0 0 1rem var(--accent); }
   main { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 1.5rem 4rem 4rem; scrollbar-width: none; }
   main.with-mini { padding-bottom: 11rem; }
   main.fullscreen { padding: 0; }

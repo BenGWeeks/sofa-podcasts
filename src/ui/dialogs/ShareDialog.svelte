@@ -53,5 +53,5 @@
 
 <style>
   .note { white-space: pre-wrap; font-family: var(--sans); font-size: 1.6rem; padding: 1.4rem 1.8rem; margin: 0; border-radius: var(--radius); background: var(--bg); border-left: 0.4rem solid var(--accent); }
-  .warn { color: var(--coral); }
+  .warn { color: var(--danger); }
 </style>
