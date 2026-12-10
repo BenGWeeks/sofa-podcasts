@@ -403,6 +403,36 @@ describe('the screens', () => {
     expect(byKey('src-lightning')!.textContent).toBe('Off'); // the key is known now too
   });
 
+  it('a slow retry keeps the focus on Try again (still focusable, presses ignored) while the OPML list arrives; then focus goes to Apple', async () => {
+    app.config = config(false);
+    app.sources.known = false;
+    let files!: () => void;
+    vi.spyOn(api, 'opmlFiles').mockImplementation(() => new Promise((ok) => { files = () => ok({ folder: '/x', files: ['a.opml'] }); }));
+    let answer!: () => void;
+    const fetched = vi.spyOn(api, 'config')
+      .mockRejectedValueOnce(new Error('down'))
+      .mockImplementation(() => new Promise((ok) => { answer = () => ok({ ...config(true), sources: { apple: true, lightning: false } }); }));
+    component = mount(Settings, { target: document.body });
+    await settle();
+    const retry = byKey('src-retry')!;
+    retry.focus();
+    retry.click();
+    await settle();
+    expect(retry.hasAttribute('disabled')).toBe(false);
+    expect(retry.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(retry);
+    retry.click(); // pressed again while asking: ignored
+    await settle();
+    expect(fetched).toHaveBeenCalledTimes(2);
+    files(); // the OPML list arrives meanwhile
+    await settle();
+    expect(byKey('opml-a.opml')).not.toBeNull();
+    expect(document.activeElement).toBe(retry);
+    answer();
+    await settle();
+    expect(document.activeElement).toBe(byKey('src-apple'));
+  });
+
   it('a slow retry never pulls focus out of a dialog opened meanwhile, nor from elsewhere on the page', async () => {
     app.config = config(false);
     app.sources.known = false;

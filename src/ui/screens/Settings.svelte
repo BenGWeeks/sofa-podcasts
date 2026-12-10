@@ -26,6 +26,9 @@
   let retrying = $state(false);
   /** Ask the server for its config again, here and now (it may have started since). */
   async function retryConfig(e: MouseEvent) {
+    // While asking it stays focusable (never `disabled`: focus would leave it, and the app's focus
+    // recovery could put it on an OPML file); a press meanwhile does nothing.
+    if (retrying) return;
     const button = e.currentTarget as HTMLElement;
     retrying = true;
     try { await app.loadConfig(); } finally { retrying = false; }
@@ -204,7 +207,7 @@
     {#if !app.sources.known}
       <div class="item">
         <p class="muted small" data-key="src-unknown">The app’s server hasn’t answered yet, so no source is contacted. These switch once it does.</p>
-        <button class="btn" data-focusable data-key="src-retry" disabled={retrying} onclick={retryConfig}>{retrying ? 'Asking…' : 'Try again'}</button>
+        <button class="btn" data-focusable data-key="src-retry" aria-disabled={retrying} onclick={retryConfig}>{retrying ? 'Asking…' : 'Try again'}</button>
       </div>
     {/if}
     {#if app.sources.unreadable}<p class="muted small note" data-key="src-unreadable">Couldn’t read saved sources; both are off until you change them.</p>{/if}
