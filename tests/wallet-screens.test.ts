@@ -453,12 +453,79 @@ describe('boost by QR code', () => {
     }
   });
 
-  it('a show an older version saved without its address: no way to pay, and it says how to fix that', async () => {
-    app.library.pins = { [FEED_URL]: { firstSeen: 1 } };
-    await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
-    expect(text()).toContain('This episode can’t be tipped from here.');
-    expect(text()).toContain('Unsubscribe and subscribe to it again to tip it.');
-    expect(byKey('boost-qr')).toBeNull();
+  describe('a show with no feed address pinned: the owner confirms the feed, explicitly', () => {
+    for (const [label, pins] of [['saved by an older version', { [FEED_URL]: { firstSeen: 1 } }], ['never read by the library', {}]] as const) {
+      it(`${label}: confirm this dialog’s read, then the usual choices (nothing paid in that step)`, async () => {
+        app.library.pins = { ...pins };
+        await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
+        expect(text()).toContain('Tips need this show’s feed confirmed.');
+        expect(byKey('boost-feed')!.textContent).toBe('Feed: example.com, “Show”');
+        expect(byKey('boost-qr')).toBeNull();
+        expect(byKey('boost-wallet')).toBeNull();
+        expect(app.library.pin(FEED_URL)?.finalUrl).toBeUndefined();
+        const before = asked.length;
+        byKey('boost-confirm-feed')!.click();
+        flushSync();
+        expect(app.library.pin(FEED_URL)).toMatchObject({ finalUrl: FEED_URL });
+        // The usual choice, naming the recipient; nothing asked of the server in that step.
+        expect(byKey('boost-qr')!.textContent).toContain('Show QR code');
+        expect(text()).toContain('alice@pay.example.com');
+        expect(asked.slice(before)).toEqual([]);
+      });
+    }
+
+    it('the strict guid of that read is pinned with it', async () => {
+      app.library.pins = { [FEED_URL]: { firstSeen: 1 } };
+      await openSaved(episode(lnaddress), undefined, feedXml(lnaddress).replace('<title>Show</title>', '<title>Show</title><podcast:guid>show-guid</podcast:guid>'));
+      byKey('boost-confirm-feed')!.click();
+      flushSync();
+      expect(app.library.pin(FEED_URL)).toMatchObject({ finalUrl: FEED_URL, feedGuid: 'show-guid' });
+    });
+
+    it('Cancel pins nothing', async () => {
+      app.library.pins = { [FEED_URL]: { firstSeen: 1 } };
+      await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
+      const closed = vi.spyOn(app.router, 'closeDialog');
+      byKey('boost-confirm-cancel')!.click();
+      flushSync();
+      expect(closed).toHaveBeenCalled();
+      expect(app.library.pin(FEED_URL)).toEqual({ firstSeen: 1 });
+    });
+
+    it('never offered for a moved show: it stays refused', async () => {
+      for (const pin of [{ firstSeen: 1, moved: true as const }, { finalUrl: FEED_URL, firstSeen: 1, moved: true as const }]) {
+        app.library.pins = { [FEED_URL]: pin };
+        await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
+        expect(text()).toContain('This show’s feed has moved, so tips are off for it.');
+        expect(byKey('boost-confirm-feed')).toBeNull();
+        expect(app.library.pin(FEED_URL)).toEqual(pin);
+        await unmount(component!);
+        component = null;
+        app.router.dialogs.length = 0;
+      }
+    });
+
+    it('a read that fails, needs repair, or is over the size limit offers nothing and pins nothing', async () => {
+      const cases: [string, () => void][] = [
+        ['fails', () => { statuses['GET /api/payment-details'] = 502; }],
+        ['needs repair (an undeclared prefix)', () => undefined],
+        ['too big', () => undefined],
+      ];
+      for (const [label, setup] of cases) {
+        app.library.pins = { [FEED_URL]: { firstSeen: 1 } };
+        setup();
+        const xml = label.startsWith('needs') ? feedXml(lnaddress).replace(' xmlns:podcast="https://podcastindex.org/namespace/1.0"', '')
+          : label === 'too big' ? feedXml(lnaddress).replace('</channel>', `<!--${'x'.repeat(5_000_001)}--></channel>`) : feedXml(lnaddress);
+        await openSaved(episode(lnaddress), undefined, xml);
+        expect([label, byKey('boost-confirm-feed')]).toEqual([label, null]);
+        expect(byKey('boost-qr')).toBeNull();
+        expect(app.library.pin(FEED_URL)).toEqual({ firstSeen: 1 });
+        await unmount(component!);
+        component = null;
+        app.router.dialogs.length = 0;
+        statuses = {};
+      }
+    });
   });
 
   for (const mode of ['qr', 'wallet'] as const) {

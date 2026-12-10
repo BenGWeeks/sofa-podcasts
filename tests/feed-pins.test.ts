@@ -181,7 +181,7 @@ describe('the upgrade: pins from what was saved, never from a fresh read', () =>
     expect(lib.pin(SUB)).toMatchObject({ finalUrl: A, feedGuid: 'guid-a', moved: true });
   });
 
-  it('nothing saved about where it came from (this version’s main): no pin from a read, so no tips, until the owner subscribes again', async () => {
+  it('nothing saved about where it came from (this version’s main): no pin from a read, so no tips until the owner confirms one (or starts afresh)', async () => {
     const kv = memoryKV();
     await saved(kv, OLD_SHOW({}));
     serve(SHOW_B, B); // wherever it leads now is not taken as the owner's choice
@@ -190,13 +190,17 @@ describe('the upgrade: pins from what was saved, never from a fresh read', () =>
     await lib.refreshAll();
     expect(lib.pin(SUB)!.finalUrl).toBeUndefined();
     expect(pay(boostDetails({ xml: SHOW_B, finalUrl: B }, lib.pin(SUB), lib.episodes[SUB]![0]!))).toBe('not-pinned');
-    // Unsubscribe and subscribe again: the owner's choice, now.
+    // The owner's choice: confirming a read (Boost does this, with its own read)...
+    expect(lib.confirmPin(SUB, { finalUrl: B, feedGuid: 'guid-b' })).toBe(true);
+    expect(lib.pin(SUB)).toMatchObject({ finalUrl: B, feedGuid: 'guid-b' });
+    expect(lib.confirmPin(SUB, { finalUrl: A })).toBe(false); // never over a pin that knows its address
+    // ...or starting afresh: unsubscribed with nothing saved of it, then subscribed again.
     await lib.unsubscribe(SUB);
     await lib.subscribe(await lib.openShow(SUB));
     expect(lib.pin(SUB)).toMatchObject({ finalUrl: B, feedGuid: 'guid-b' });
   });
 
-  it('subscribing again while a saved episode keeps the old record: that subscription pins it', async () => {
+  it('subscribing again while a saved episode keeps the old record pins nothing: only confirming does; never for a moved show', async () => {
     const kv = memoryKV();
     await saved(kv, OLD_SHOW({}), parseFeed(SHOW_A, SUB).episodes[0]!);
     serve(SHOW_A, A);
@@ -207,7 +211,10 @@ describe('the upgrade: pins from what was saved, never from a fresh read', () =>
     const read = await lib.openShow(SUB);
     expect(lib.pin(SUB)!.finalUrl).toBeUndefined(); // a read alone doesn't
     await lib.subscribe(read);
-    expect(lib.pin(SUB)).toMatchObject({ finalUrl: A, feedGuid: 'guid-a' });
+    expect(lib.pin(SUB)!.finalUrl).toBeUndefined();
+    lib.pins = { [SUB]: { firstSeen: 1, moved: true } };
+    expect(lib.confirmPin(SUB, { finalUrl: A })).toBe(false);
+    expect(lib.pin(SUB)).toEqual({ firstSeen: 1, moved: true });
   });
 });
 

@@ -15,7 +15,8 @@
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost } from '../../../shared/payments.ts';
   import { boostDetails } from '../../lib/feed/payment-details.ts';
-  import { channelGuidOf, rssChannel } from '../../lib/feed/strict.ts';
+  import { channelGuidOf, named, rssChannel } from '../../lib/feed/strict.ts';
+  import { MAX_FEED_CHARS } from '../../lib/feed/parse.ts';
   import { qrRecipient, UNUSABLE_MESSAGE, type ValueBlock } from '../../lib/value.ts';
   import type { EventTemplate } from 'nostr-tools/pure';
   import { sats } from '../actions.ts';
@@ -39,7 +40,14 @@
    * opens: never from saved data (the library, the queue, history), whichever version saved it.
    * Until that is done there is nothing to choose; if it can't be done, nothing can be paid.
    */
-  let check = $state<'checking' | 'failed' | 'untippable' | 'done'>('checking');
+  let check = $state<'checking' | 'failed' | 'untippable' | 'confirm' | 'done'>('checking');
+  /**
+   * A show whose feed address isn't known (an older version saved it without): this dialog's own
+   * read of the feed, offered to the owner to confirm as the show's feed. Only a fresh read made
+   * here, within the library's size limit and well-formed as written.
+   */
+  interface FeedOffer { fetched: { xml: string; finalUrl: string }; finalUrl: string; feedGuid?: string; host: string; title: string }
+  let offer = $state.raw<FeedOffer | null>(null);
   /** Why it is untippable, when the reason is the feed's identity. */
   let why = $state<'other-feed' | 'moved' | 'not-pinned' | ''>('');
   let value = $state<ValueBlock | undefined>(undefined);
@@ -168,19 +176,51 @@
       // What this read says of the feed goes into the pin first: another address or guid marks the
       // show moved (for good), wherever it is seen.
       app.library.observe(episode.showKey, { finalUrl: fetched.finalUrl, feedGuid: strictGuid(fetched.xml) });
-      // The pinned feed, and in it the episode as it was opened: its saved guid, unique, with its
-      // saved audio address.
-      const found = boostDetails(fetched, untrack(() => pin), episode);
-      if (!found.found) {
-        why = found.reason === 'other-feed' || found.reason === 'moved' || found.reason === 'not-pinned' ? found.reason : '';
-        check = found.reason === 'not-xml' || found.reason === 'not-a-feed' ? 'failed' : 'untippable';
-        return;
+      // No address pinned (and not moved): the owner may confirm this read as the show's feed.
+      const now = untrack(() => pin);
+      if (!now?.moved && !now?.finalUrl) {
+        const read = offerOf(fetched);
+        if (read) { offer = read; check = 'confirm'; return; }
       }
-      value = found.value;
-      check = 'done';
+      settleCheck(fetched);
     } catch {
       if (!gone && mine === checks) check = 'failed';
     }
+  }
+
+  /** The pinned feed, and in it the episode as it was opened: its saved guid, unique, with its saved audio address. */
+  function settleCheck(fetched: { xml: string; finalUrl: string }) {
+    const found = boostDetails(fetched, untrack(() => pin), episode);
+    if (!found.found) {
+      why = found.reason === 'other-feed' || found.reason === 'moved' || found.reason === 'not-pinned' ? found.reason : '';
+      check = found.reason === 'not-xml' || found.reason === 'not-a-feed' ? 'failed' : 'untippable';
+      return;
+    }
+    value = found.value;
+    check = 'done';
+  }
+
+  /** This read, as an offer to confirm: https, within the size limit, well-formed RSS as written. */
+  function offerOf(fetched: { xml: string; finalUrl: string }): FeedOffer | null {
+    if (!fetched.finalUrl.startsWith('https://') || fetched.xml.length > MAX_FEED_CHARS) return null;
+    try {
+      const doc = new DOMParser().parseFromString(fetched.xml, 'application/xml');
+      if (doc.getElementsByTagName('parsererror').length) return null;
+      const channel = rssChannel(doc);
+      if (!channel) return null;
+      const title = (named(channel, null, 'title')[0]?.textContent ?? '').trim().slice(0, 200);
+      const feedGuid = channelGuidOf(channel);
+      return { fetched, finalUrl: fetched.finalUrl, ...(feedGuid ? { feedGuid } : {}), host: new URL(fetched.finalUrl).host, title };
+    } catch { return null; }
+  }
+
+  /** "Use this feed for tips": pinned from this dialog's read. Nothing is paid: the usual choices follow. */
+  function confirmFeed() {
+    const read = offer;
+    offer = null;
+    if (!read || gone || untrack(() => pin)?.moved) return;
+    if (!app.library.confirmPin(episode.showKey, { finalUrl: read.finalUrl, feedGuid: read.feedGuid })) { check = 'untippable'; why = 'not-pinned'; return; }
+    settleCheck(read.fetched);
   }
 
   /** The feed's strict podcast:guid (only of XML as written: the payment check parses it so too). */
@@ -207,6 +247,7 @@
       prepared = null;
       note = null;
       value = undefined;
+      offer = null;
       why = 'moved';
       check = 'untippable';
       step = 'choose';
@@ -346,13 +387,21 @@
   {:else if check === 'checking'}
     <p class="muted" aria-busy="true">Checking payment details…</p>
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
+  {:else if check === 'confirm' && offer}
+    <p>Tips need this show’s feed confirmed.</p>
+    <p class="muted" data-key="boost-feed">Feed: <b>{offer.host}</b>{#if offer.title}, “{offer.title}”{/if}</p>
+    <p class="muted small">An earlier version didn’t keep where this show’s feed comes from. If this is the show you subscribed to, its feed decides who is paid from now on, and tips stop if it ever moves.</p>
+    <div class="row">
+      <button class="btn primary" data-focusable data-autofocus data-key="boost-confirm-feed" onclick={confirmFeed}>Use this feed for tips</button>
+      <button class="btn" data-focusable data-key="boost-confirm-cancel" onclick={close}>Cancel</button>
+    </div>
   {:else if check === 'untippable'}
     {#if why === 'moved'}
       <p>This show’s feed has moved, so tips are off for it.</p>
       <p class="muted small">Its address now leads to a different feed from the one this show was first read from.</p>
     {:else}
       <p>This episode can’t be tipped from here.</p>
-      <p class="muted small">{why === 'not-pinned' ? 'Sofa doesn’t know which feed this show was first read from (an earlier version didn’t keep it). Unsubscribe and subscribe to it again to tip it.' : why === 'other-feed' ? 'Its feed was read from somewhere other than where this show was first read from.' : 'Its feed has no single item with both its id and its audio address, or that item’s payment details are given more than once.'}</p>
+      <p class="muted small">{why === 'not-pinned' ? 'Sofa doesn’t know which feed this show was first read from, and its feed couldn’t be read well enough to confirm it here.' : why === 'other-feed' ? 'Its feed was read from somewhere other than where this show was first read from.' : 'Its feed has no single item with both its id and its audio address, or that item’s payment details are given more than once.'}</p>
     {/if}
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if check === 'failed'}

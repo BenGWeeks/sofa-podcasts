@@ -111,8 +111,13 @@ there is no budget for this: every payment is approved on the phone.
   - A read of a moved feed rewrites no saved episode (Up next, Continue listening).
   - **Upgrading** pins from what was saved, never from a fresh read: the address a show or a
     saved episode was finally read from (an earlier copy's guid isn't trusted: the guid is then
-    not known yet). A show saved with no such address (any show saved by an earlier release) has
-    tips off until you unsubscribe and subscribe to it again: subscribing is your choice of feed.
+    not known yet). A show saved with no such address (any show saved by an earlier release), and
+    any show never read by the library, has no pin: Boost then reads the feed and asks "Tips need
+    this show's feed confirmed. Feed: <host>, <title>", with **Use this feed for tips** and
+    Cancel. Only that dialog's own fresh read can be confirmed (https, within the library's size
+    limit, well-formed XML as written); confirming pins its address and strict guid and pays
+    nothing: the usual choices follow, naming the recipient. Cancel pins nothing. A moved show is
+    never offered this: it stays refused.
 
   Boost reads the feed again and pays only if it was finally read from exactly the pinned address
   (and, where both have one, with the same `podcast:guid`).
