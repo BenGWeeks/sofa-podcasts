@@ -4,8 +4,6 @@
     play: 'M8 5.5v13l11-6.5z',
     pause: 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z',
     back: 'M11 7 6 12l5 5M6 12h12',
-    back15: 'M12 5a7 7 0 1 1-6.6 4.7M5 4v5h5',
-    fwd30: 'M12 5a7 7 0 1 0 6.6 4.7M19 4v5h-5',
     next: 'M6 6l9 6-9 6zM17 6v12',
     prev: 'M18 6l-9 6 9 6zM7 6v12',
     chapters: 'M5 6h14M5 12h14M5 18h9',

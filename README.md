@@ -61,7 +61,7 @@ It is its own app with its own design, and is not affiliated with any other podc
 - **Library.** Subscribe and unsubscribe; OPML import; new episodes across your shows; per-show
   episode lists; played/unplayed; resume where you left off; an Up next queue that plays on by
   itself. All kept on the TV, in the app's own browser profile (IndexedDB).
-- **Playback.** Audio and video podcasts, speed (0.8× to 2×), back 15 s and forward 30 s,
+- **Playback.** Audio and video podcasts, speed (0.8× to 2×), back 30 s and forward 10 s,
   Podcasting 2.0 chapters (with chapter art, and next/previous jump by chapter), and
   transcripts shown as a big "lyrics" view of the line being spoken. Full-screen Now playing
   with artwork.
@@ -219,10 +219,10 @@ How it fits with Sofa, using standard web APIs only:
 | Arrows | Move the focus |
 | OK | Choose. On the progress bar or the transcript: play/pause |
 | Back | Close the dialog or screen on top; from Home, back to Sofa |
-| Left / Right on the progress bar or the transcript | Back 15 s / forward 30 s |
+| Left / Right on the progress bar or the transcript | Back 30 s / forward 10 s |
 | Play/pause, Stop | As labelled |
 | Next / Previous | Next/previous chapter; with no chapters, Next plays the next in Up next |
-| Fast-forward / Rewind | Forward 30 s / back 15 s |
+| Fast-forward / Rewind | Forward 10 s / back 30 s |
 
 ## Look and brand
 

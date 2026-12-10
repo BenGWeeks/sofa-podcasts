@@ -12,8 +12,8 @@ import type { Library } from '../library/library.svelte.ts';
 import type { Chapter, Cue, Episode, Show } from '../types.ts';
 
 export const SPEEDS = [0.8, 1, 1.2, 1.5, 1.75, 2];
-export const SKIP_BACK = 15;
-export const SKIP_FORWARD = 30;
+export const SKIP_BACK = 30;
+export const SKIP_FORWARD = 10;
 
 export const SPEED_KEY = 'sofa-podcasts:speed';
 
