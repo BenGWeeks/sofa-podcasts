@@ -258,6 +258,15 @@ describe('boost by QR code', () => {
     });
   });
 
+  it('no code hidden yet: a recipient mismatch keeps its retry advice', async () => {
+    replies['POST /api/qr/invoice'] = () => ({ id: 'q1', invoice: 'lnbc1u1pfake', recipient: 'Mallory', address: 'mallory@pay.example.com', sats: 1000, expiresAt: Date.now() + 300_000, expiresInMs: 300_000, showForMs: 300_000, verifiable: false });
+    await open('boost');
+    byKey('boost-qr')!.click();
+    await settle();
+    expect(qr()).toBeNull();
+    expect(text()).toContain('That code was for someone other than the one shown. Try again.');
+  });
+
   it('the server refuses an invoice with 20 s left (its minimum): "too little time left", never "expired"', async () => {
     replies['POST /api/qr/invoice'] = () => ({ error: 'That code had too little time left. Make a new one.' });
     statuses['POST /api/qr/invoice'] = 400;
@@ -799,6 +808,25 @@ describe('boost by QR code', () => {
         expect(byKey('boost-phone')!.textContent).toBe(PHONE);
         expect(byKey('boost-code-notice')!.textContent).toBe('The feed confirmed for this show’s tips changed.');
       });
+
+      const failures: [string, (later: (f: () => unknown) => void) => void, string][] = [
+        ['too little time left', (later) => later(() => ({ ...INVOICE, id: 'q2', showForMs: 500, expiresInMs: 500 })), 'That code had too little time left.'],
+        ['a server refusal', (later) => { later(() => ({ error: 'That code had too little time left. Make a new one.' })); statuses['POST /api/qr/invoice'] = 400; }, 'That code had too little time left.'],
+        ['a recipient mismatch', (later) => later(() => ({ ...INVOICE, id: 'q2', address: 'mallory@pay.example.com' })), 'That code was for someone other than the one shown.'],
+      ];
+      for (const [label, setup, reason] of failures) {
+        it(`with the warning up, ${label} keeps its reason but gives no retry advice`, async () => {
+          const { get, later } = await hiddenByStorage();
+          get.mockRestore();
+          setup(later);
+          byKey('boost-qr')!.click();
+          await settle();
+          expect(qr()).toBeNull();
+          expect(document.querySelector('.err')!.textContent).toBe(reason);
+          expect(text()).not.toMatch(/try again|make a new/i);
+          expect(byKey('boost-phone')!.textContent).toBe(PHONE);
+        });
+      }
 
       it('storage back briefly: a second code is asked for, withheld when storage fails as it arrives; the warning stays, no “try again”', async () => {
         const { get, later } = await hiddenByStorage();

@@ -92,6 +92,14 @@
    * replaces or clears it, and no retry advice is given beside it.
    */
   let phoneWarning = $state('');
+  /**
+   * While the phone warning shows, every failure keeps its reason but gives no retry advice ("Try
+   * again.", "Make a new one."): the phone may still have a code that can be paid.
+   */
+  function noRetry(message: string): string {
+    if (!phoneWarning) return message;
+    return message.replace(/,\s*try again\s*\.?\s*$/i, '.').replace(/\s*(?:try again|make a new (?:one|code))\b[^.]*\.?\s*$/i, '').trim();
+  }
   /** A code that was on screen has gone: warn about the phone (the first such warning stays). */
   function codeHidden(warning: string) { if (!phoneWarning) phoneWarning = warning; }
   /** The saved tip feed couldn't be read: "try again" only while no code has been hidden. */
@@ -440,7 +448,7 @@
 <Frame title="Boost “{episode.title}”" wide>
   {#if walletNotice}<p class="warn" data-key="boost-notice" role="status">{walletNotice}</p>{/if}
   {#if phoneWarning}<p class="warn" data-key="boost-phone" role="status">{phoneWarning}</p>{/if}
-  {#if codeNotice}<p class="warn" data-key="boost-code-notice" role="status">{codeNotice}</p>{/if}
+  {#if codeNotice}<p class="warn" data-key="boost-code-notice" role="status">{noRetry(codeNotice)}</p>{/if}
   {#if step === 'unresolved' && unresolved.length}
     <p>Not sure {unresolved.length === 1 ? 'this payment' : 'these payments'} from your wallet went through. {unresolved.length === 1 ? 'It counts' : 'They count'} against the daily budget until you check your wallet.</p>
     <ul class="splits unresolved">
@@ -456,7 +464,7 @@
         </li>
       {/each}
     </ul>
-    {#if error}<p class="err">{error}</p>{/if}
+    {#if error}<p class="err">{noRetry(error)}</p>{/if}
     <button class="btn primary" data-focusable data-autofocus data-key="ur-later" onclick={() => (step = 'choose')}>Decide later</button>
   {:else if check === 'checking'}
     <p class="muted" aria-busy="true">Checking payment details…</p>
@@ -470,7 +478,7 @@
       <p class="muted" data-key="boost-feed">Feed: <b>{offer.host}</b>{#if offer.title}, “{offer.title}”{/if}</p>
       <p class="muted small">If this is the show you mean, its feed decides who is paid. Sofa asks again whenever the feed changes.</p>
     {/if}
-    {#if error}<p class="err">{error}</p>{/if}
+    {#if error}<p class="err">{noRetry(error)}</p>{/if}
     <div class="row">
       <button class="btn primary" data-focusable data-autofocus data-key="boost-confirm-feed" disabled={busy} onclick={confirmFeed}>{changed ? 'Use the new feed for tips' : 'Use this feed for tips'}</button>
       <button class="btn" data-focusable data-key="boost-confirm-cancel" onclick={close}>Cancel</button>
@@ -484,11 +492,11 @@
   {:else if check === 'untippable'}
     <p>This episode can’t be tipped from here.</p>
     <p class="muted small">{why === 'too-big' ? 'Its feed is too large to check here.' : why === 'not-https' ? 'Its feed isn’t read over https all the way.' : 'Its feed has no single item with both its id and its audio address, or that item’s payment details are given more than once.'}</p>
-    {#if error}<p class="err">{error}</p>{/if}
+    {#if error}<p class="err">{noRetry(error)}</p>{/if}
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if check === 'failed'}
     <p>Couldn’t check this episode’s payment details. Try again.</p>
-    {#if error}<p class="err">{error}</p>{/if}
+    {#if error}<p class="err">{noRetry(error)}</p>{/if}
     <div class="row">
       <button class="btn primary" data-focusable data-autofocus data-key="boost-recheck" onclick={checkDetails}>Try again</button>
       <button class="btn" data-focusable onclick={close}>Close</button>
@@ -530,7 +538,7 @@
       {/if}
     </div>
     {#if wallet}{#each recent as r, i (i)}<p class="warn">{recentText(r)}</p>{/each}{/if}
-    {#if error}<p class="err">{error}</p>{/if}
+    {#if error}<p class="err">{noRetry(error)}</p>{/if}
     <div class="row">
       <button class="btn" data-focusable onclick={close}>Cancel</button>
       {#if recipient}<button class="btn primary" data-focusable data-key="boost-qr" disabled={busy} onclick={showCode}><Icon name="bolt" />Show QR code for {sats(amount)}</button>{/if}
