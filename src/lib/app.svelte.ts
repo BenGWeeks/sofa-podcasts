@@ -4,15 +4,13 @@
  */
 import type { ServerConfig } from '../../shared/api.ts';
 import { AUTO_STATUS, PAYMENTS } from '../../shared/features.ts';
-import { api } from './api.ts';
+import { api, payApi } from './api.ts';
 import { idbKV } from './kv.ts';
 import { Library } from './library/library.svelte.ts';
 import { Router } from './nav/router.svelte.ts';
 import { NostrClient, RelayPublisher, StatusController, localNostrStorage, shareNote, boostNote, type SharedItem } from './nostr/index.ts';
-import { PaymentService } from './payments/service.ts';
-import { forgetSavedWallet, storageStateStore } from './payments/state.ts';
-import type { BoostRequest, PaymentMeta, PaymentResult, PreparedPayment, WalletStatus } from './payments/types.ts';
-import { WalletSource } from './payments/wallet-source.ts';
+import { forgetBrowserPayments } from './payments/legacy.ts';
+import type { BoostRequest, PaymentMeta, PaymentResult, PreparedPayment, WalletStatus } from '../../shared/payments.ts';
 import { Player } from './player/player.svelte.ts';
 import { publicGuid, publicLink, publicShowGuid } from './public-links.ts';
 import type { Episode, Show } from './types.ts';
@@ -36,9 +34,10 @@ const FEED_RETRIES = 5;
 const DEFAULT_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net'];
 
 class App {
-  config = $state<ServerConfig>({ discovery: 'itunes', nostrRelays: DEFAULT_RELAYS, envWallet: false, mockWallet: false, defaultDailyBudgetSats: 1000, dictation: false, version: VERSION });
+  config = $state<ServerConfig>({ discovery: 'itunes', nostrRelays: DEFAULT_RELAYS, dictation: false, version: VERSION });
   toasts = $state<Toast[]>([]);
-  wallet = $state<WalletStatus>({ configured: false, source: null, walletLabel: null, enabled: false, mock: false, dailyBudgetSats: 1000, spentTodaySats: 0, satsPerMinute: 10, streamingShows: [] });
+  /** As the server last said (payments are made there). */
+  wallet = $state<WalletStatus>({ configured: false, walletLabel: null, keptIn: null, enabled: false, dailyBudgetSats: 1000, spentSats: 0, maxPaymentSats: 500, satsPerMinute: 10, streamingShows: [] });
   nostrPaired = $state(false);
   nostrApproved = $state(false);
   nostrShareStatus = $state(false);
@@ -48,8 +47,6 @@ class App {
 
   router = new Router();
   library = new Library(idbKV());
-  walletSource = new WalletSource(storageStateStore(localStorage));
-  payments: PaymentService;
   nostr: NostrClient;
   status: StatusController;
   player: Player;
@@ -61,15 +58,8 @@ class App {
   #lastTickAt = 0;
 
   constructor() {
-    // This version cannot pay, so it keeps no wallet connection that an earlier one saved.
-    if (!PAYMENTS) forgetSavedWallet(localStorage);
-    this.payments = new PaymentService({
-      state: storageStateStore(localStorage),
-      wallet: this.walletSource.current,
-      defaultDailyBudget: 1000,
-      getJson: (url) => api.fetchJson(url),
-      appVersion: VERSION,
-    });
+    // The browser keeps nothing about payments: an earlier version's settings (and any wallet) go.
+    forgetBrowserPayments(localStorage);
     this.nostr = new NostrClient(localNostrStorage(localStorage), new RelayPublisher(), () => this.config.nostrRelays);
     this.status = new StatusController({
       enabled: () => AUTO_STATUS && this.nostr.statusAllowed,
@@ -89,20 +79,10 @@ class App {
     this.router.start();
     try {
       this.config = await api.config();
-      // Rebuild with the .env budget default now that we know it.
-      this.payments = new PaymentService({
-        state: storageStateStore(localStorage),
-        wallet: this.walletSource.current,
-        defaultDailyBudget: this.config.defaultDailyBudgetSats,
-        getJson: (url) => api.fetchJson(url),
-        appVersion: VERSION,
-      });
-      if (PAYMENTS) this.walletSource.useMock(this.config.mockWallet);
-      if (PAYMENTS && this.config.envWallet) this.walletSource.setEnvConnection(await api.envWallet());
     } catch {
       this.serverOk = false;
     }
-    this.refreshWallet();
+    await this.refreshWallet();
     await this.library.load();
     if (Object.keys(this.library.shows).length) void this.refreshLibrary();
     setInterval(() => void this.refreshLibrary(), 30 * 60_000);
@@ -147,8 +127,15 @@ class App {
     setTimeout(() => { this.toasts = this.toasts.filter((t) => t.id !== id); }, tone === 'error' ? 7000 : 4500);
   }
 
-  refreshWallet(): void {
-    this.wallet = this.payments.status();
+  /** Locked off in the build: the server is never asked. */
+  async refreshWallet(): Promise<void> {
+    if (!PAYMENTS) return;
+    try { this.wallet = await payApi.wallet(); } catch { /* keep what we had */ }
+  }
+
+  /** Apply what a payment call returned, or say why it failed. */
+  async walletCall(call: () => Promise<WalletStatus>): Promise<boolean> {
+    try { this.wallet = await call(); return true; } catch (e) { this.toast((e as Error).message, 'error'); return false; }
   }
 
   // --- value for value ---
@@ -164,12 +151,14 @@ class App {
     return meta;
   }
 
-  prepareBoost(req: BoostRequest): PreparedPayment {
-    return this.payments.prepareBoost(req);
+  async prepareBoost(req: BoostRequest): Promise<PreparedPayment> {
+    if (!PAYMENTS) throw new Error('This version of Sofa Podcasts cannot make payments');
+    return payApi.prepareBoost(req);
   }
 
   async confirmBoost(confirmId: string): Promise<PaymentResult> {
-    try { return await this.payments.confirm(confirmId); } finally { this.refreshWallet(); }
+    if (!PAYMENTS) throw new Error('This version of Sofa Podcasts cannot make payments');
+    try { return await payApi.confirmBoost(confirmId); } finally { void this.refreshWallet(); }
   }
 
   #onTick(p: Player): void {
@@ -202,10 +191,10 @@ class App {
     if (seconds < 60) return;
     this.#streamSeconds.set(episode.showKey, 0);
     const value = effectiveValue(show?.value, episode.value)!;
-    this.payments.stream({ showKey: episode.showKey, minutes: seconds / 60, value, meta: this.meta(episode, show) })
+    payApi.stream({ showKey: episode.showKey, minutes: seconds / 60, value, meta: this.meta(episode, show) })
       .then((r) => { if (r.paidSats) this.toast(`Streamed ${r.paidSats} sats to ${show?.title ?? 'this show'}`, 'ok'); })
       .catch((e) => this.toast((e as Error).message, 'error'))
-      .finally(() => this.refreshWallet());
+      .finally(() => void this.refreshWallet());
   }
 
   // --- Nostr ---

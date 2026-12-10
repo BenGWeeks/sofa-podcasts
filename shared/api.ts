@@ -41,11 +41,5 @@ export interface ServerConfig {
   dictation: boolean;
   discovery: 'podcastindex' | 'itunes';
   nostrRelays: string[];
-  /** NWC_URL is set in .env: the page may ask for it (GET /api/wallet/env). */
-  envWallet: boolean;
-  /** NWC_MOCK=true: use the fake wallet. */
-  mockWallet: boolean;
-  /** DAILY_BUDGET_SATS from .env: the budget until Settings changes it. */
-  defaultDailyBudgetSats: number;
   version: string;
 }

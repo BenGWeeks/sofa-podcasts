@@ -2,6 +2,7 @@
 import { defineConfig, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createApi } from './server/api.ts';
 import { loadEnv } from './server/env.ts';
 
@@ -26,11 +27,26 @@ function localApi(): Plugin {
   };
 }
 
-export default defineConfig({
-  plugins: [svelte(), localApi()],
+/** `vite build --mode unlocked`: the test build, with payments on (shared/features.unlocked.ts). */
+function unlockedFeatures(): Plugin {
+  const locked = fileURLToPath(new URL('./shared/features.ts', import.meta.url));
+  const unlocked = fileURLToPath(new URL('./shared/features.unlocked.ts', import.meta.url));
+  return {
+    name: 'sofa-podcasts-unlocked',
+    enforce: 'pre',
+    async resolveId(source, importer) {
+      if (!source.endsWith('features.ts')) return null;
+      const resolved = await this.resolve(source, importer, { skipSelf: true });
+      return resolved?.id === locked ? unlocked : null;
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => ({
+  plugins: [svelte(), ...(mode === 'unlocked' ? [unlockedFeatures()] : [localApi()])],
   define: { __APP_VERSION__: JSON.stringify(version) },
   server: { host: '127.0.0.1', port: 5173, strictPort: false },
-  build: { target: 'es2022', chunkSizeWarningLimit: 900 },
+  build: { target: 'es2022', chunkSizeWarningLimit: 900, ...(mode === 'unlocked' ? { outDir: 'dist-unlocked' } : {}) },
   // Component tests mount in jsdom: use Svelte's browser build there.
   ...(process.env.VITEST ? { resolve: { conditions: ['browser'] } } : {}),
   test: {
@@ -38,4 +54,4 @@ export default defineConfig({
     testTimeout: 20_000, // whole-app tests, on a busy machine
     include: ['tests/**/*.test.ts'],
   },
-});
+}));

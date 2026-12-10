@@ -59,6 +59,8 @@ const server = createServer(async (req, res) => {
   }
 });
 
+for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => { api.close(); server.close(); process.exit(0); });
+
 server.listen(env.port, HOST, () => {
   log.info(`Sofa Podcasts ${version} on http://${HOST}:${env.port} (discovery: ${env.podcastIndexKey ? 'Podcast Index' : 'iTunes'})`);
   void api.warm();

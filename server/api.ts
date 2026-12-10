@@ -6,7 +6,9 @@
  * own origin when the browser says where it came from, and carry the x-sofa-podcasts header
  * (which a page on another site cannot add without a CORS preflight that is never answered).
  * Only GET is accepted, and nothing it does changes anything but this app's own saved charts.
- * The one exception is POST /api/dictate, which asks Sofa to listen (server/dictate.ts).
+ * The exceptions: POST /api/dictate, which asks Sofa to listen (server/dictate.ts), and, only
+ * when payments are unlocked in the build, the payment paths (server/payments/routes.ts).
+ * Anything but a GET must also name this app's own origin.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
@@ -19,6 +21,8 @@ import type { Env } from './env.ts';
 import { log } from './log.ts';
 import { listOpmlFiles, OpmlFileError, readOpmlFile } from './opml-files.ts';
 import { FetchRefused, safeFetchText } from './safe-fetch.ts';
+import { LnurlError, type JsonFetch } from './payments/lnurl.ts';
+import { paymentMethod, paymentRoutes, type PaymentRoutesOptions } from './payments/routes.ts';
 
 export interface ApiDeps {
   env: Env;
@@ -28,6 +32,8 @@ export interface ApiDeps {
   fetchText?: typeof safeFetchText;
   /** Tests only: shared/features.ts decides. */
   payments?: boolean;
+  /** Tests only: fakes for the keyring, wallet, clock and LAN address. */
+  paymentFakes?: Pick<PaymentRoutesOptions, 'keyring' | 'newWallet' | 'clock' | 'lanAddress' | 'pairingPort'>;
   dictateTimeoutMs?: number;
 }
 
@@ -60,24 +66,31 @@ export function createApi(deps: ApiDeps) {
     new FileChartStore(join(deps.env.dataDir, 'charts.json'), (e) => log.warn('charts not saved:', e)));
   let listening = false;
   const importDir = join(deps.env.dataDir, 'import');
+  /** A Lightning address's JSON: https only, the whole way (redirects too), never a private address. */
+  const lnurlJson: JsonFetch = async (target) => {
+    if (!target.startsWith('https://')) throw new LnurlError('The Lightning address is not https');
+    const got = await fetchText(target, { maxBytes: 256 * 1024, timeoutMs: 15_000, accept: 'application/json' });
+    if (!got.finalUrl.startsWith('https://')) throw new LnurlError('The Lightning address is not https');
+    try { return JSON.parse(got.body) as unknown; } catch { throw new LnurlError('The Lightning address did not answer'); }
+  };
+  // Not even made while payments are locked off: no wallet file is read, no keyring asked.
+  const pay = payments ? paymentRoutes({ env: deps.env, version: deps.version, getJson: lnurlJson, ...deps.paymentFakes }) : null;
 
   /** Handle /api/*. Returns false for any other path (the caller serves files). */
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const url = new URL(req.url ?? '/', 'http://local');
     if (!url.pathname.startsWith('/api/')) return false;
-    const method = url.pathname === '/api/dictate' ? 'POST' : 'GET';
-    if (req.method !== method) { send(res, 405, { error: `${method} only` }); return true; }
-    // A browser always names the page's origin on a POST, so for the one that makes Sofa listen it must be there.
-    if (!isOwnRequest(req, deps.allowedHosts()) || (method === 'POST' && !req.headers.origin)) { send(res, 403, { error: 'Not allowed' }); return true; }
+    const methods = (pay && paymentMethod(url.pathname)) || [url.pathname === '/api/dictate' ? 'POST' : 'GET'];
+    if (!methods.includes(req.method ?? '')) { send(res, 405, { error: `${methods.join(' or ')} only` }); return true; }
+    // A browser always names the page's origin on a POST, so for those (Sofa listening, payments) it must be there.
+    if (!isOwnRequest(req, deps.allowedHosts()) || (req.method !== 'GET' && !req.headers.origin)) { send(res, 403, { error: 'Not allowed' }); return true; }
+    if (pay && await pay.route(req, res, url, send)) return true;
     try {
       switch (url.pathname) {
         case '/api/config': {
           const config: ServerConfig = {
             discovery: discovery.mode,
             nostrRelays: deps.env.nostrRelays,
-            envWallet: payments && Boolean(deps.env.nwcUrl),
-            mockWallet: payments && deps.env.nwcMock,
-            defaultDailyBudgetSats: deps.env.dailyBudgetSats,
             dictation: dictationAvailable(deps.env.sofaSocket),
             version: deps.version,
           };
@@ -135,11 +148,6 @@ export function createApi(deps: ApiDeps) {
           return true;
         }
         default:
-          if (payments && url.pathname === '/api/wallet/env') {
-            // The .env wallet connection, for this app's own page only (checked above). Never logged.
-            send(res, 200, { url: deps.env.nwcUrl ?? null });
-            return true;
-          }
           send(res, 404, { error: 'Unknown' });
           return true;
       }
@@ -151,5 +159,5 @@ export function createApi(deps: ApiDeps) {
       return true;
     }
   }
-  return Object.assign(handle, { warm: () => discovery.warm() });
+  return Object.assign(handle, { warm: () => discovery.warm(), close: () => pay?.close() });
 }

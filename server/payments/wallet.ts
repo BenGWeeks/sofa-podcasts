@@ -33,7 +33,7 @@ export class PaymentError extends Error {
     super(message);
     this.stage = stage;
   }
-  /** Certain that nothing was paid: today's budget gets the amount back. */
+  /** Certain that nothing was paid: the budget gets the amount back. */
   get definite(): boolean {
     return this.stage !== 'unknown';
   }

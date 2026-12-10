@@ -1,0 +1,95 @@
+<script lang="ts">
+  /**
+   * Add a wallet from a phone, as Sofa's Lightning Piggy does: the QR code opens a one-time page
+   * on this PC (home network only) where the phone pastes its Nostr Wallet Connect string. The
+   * string goes straight to the server; this page never sees it. Leaving the dialog (Back, or
+   * Home on the remote) closes the phone's page at once.
+   */
+  import { onMount } from 'svelte';
+  import { payApi } from '../../lib/api.ts';
+  import { app } from '../../lib/app.svelte.ts';
+  import QrCode from '../parts/QrCode.svelte';
+  import Frame from './Frame.svelte';
+
+  let url = $state('');
+  let expiresAt = $state(0);
+  let now = $state(Date.now());
+  let problem = $state('');
+  let starting = $state(true);
+  let gone = false;
+  const left = $derived(Math.max(0, Math.ceil((expiresAt - now) / 1000)));
+  const expired = $derived(!!url && left === 0);
+
+  async function begin() {
+    starting = true;
+    problem = '';
+    url = '';
+    try {
+      const reply = await payApi.openPairing();
+      if (gone) { void payApi.closePairing().catch(() => undefined); return; }
+      if (reply.ok) { url = reply.url; expiresAt = reply.expiresAt; } else problem = reply.message;
+    } catch (e) {
+      if (!gone) problem = (e as Error).message;
+    }
+    starting = false;
+  }
+
+  /** Close the phone's page (and hide its code) at once. */
+  function stop() {
+    if (gone) return;
+    gone = true;
+    url = '';
+    void payApi.closePairing().catch(() => undefined);
+  }
+
+  onMount(() => {
+    void begin();
+    app.router.whenLeaving(stop);
+    // Home on the remote hides the app: the code goes too.
+    const hidden = () => { if (document.visibilityState === 'hidden') { stop(); app.router.closeDialog(); } };
+    document.addEventListener('visibilitychange', hidden);
+    const timer = setInterval(async () => {
+      now = Date.now();
+      if (!url || expired) return;
+      try {
+        const status = await payApi.wallet();
+        if (gone || !status.configured) return;
+        app.wallet = status;
+        stop();
+        app.toast(`Wallet added (${status.walletLabel})`, 'ok');
+        app.router.closeDialog();
+      } catch { /* ask again */ }
+    }, 1000);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', hidden); stop(); };
+  });
+</script>
+
+<Frame title="Add a wallet" wide>
+  <div class="pair">
+    {#if url && !expired}<QrCode text={url} />{/if}
+    <div class="side">
+      {#if starting}
+        <p class="muted">Opening a page for your phone…</p>
+      {:else if problem}
+        <p class="err">{problem}</p>
+      {:else if expired}
+        <p>That code has expired. Nothing was added.</p>
+      {:else}
+        <p>Scan this with your phone’s camera. On the page it opens, paste a <b>Nostr Wallet Connect</b> string from your wallet app.</p>
+        <p class="muted small">Give that connection its own small budget in the wallet. The page works on your home Wi-Fi only, for {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} more, and closes when you leave this screen.</p>
+        <p class="muted small url">{url}</p>
+      {/if}
+      <div class="row">
+        <button class="btn" data-focusable data-autofocus data-key="aw-cancel" onclick={() => app.router.closeDialog()}>Cancel</button>
+        {#if !starting && (problem || expired)}<button class="btn primary" data-focusable data-key="aw-again" onclick={begin}>New code</button>{/if}
+      </div>
+    </div>
+  </div>
+</Frame>
+
+<style>
+  .pair { display: grid; grid-template-columns: auto 1fr; gap: 3rem; align-items: center; }
+  .side { display: grid; gap: 1.6rem; }
+  .url { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .err { color: var(--danger); }
+</style>

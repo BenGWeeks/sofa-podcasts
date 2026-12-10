@@ -1,12 +1,13 @@
 /**
- * Value for value (boosts, streaming sats and the wallet) is locked off in this version. It
- * stays off until the wallet secret and the daily budget are kept by the server; see
- * "Payments are locked off" in the README.
+ * Value for value (boosts by QR code, the wallet, streaming sats) is locked off in this version.
+ * The server keeps the wallet and the daily budget; it stays off until Ben has approved a first
+ * real payment. See "Payments are locked off" in the README.
  *
  * This is a constant in the source on purpose, not a setting: nothing in .env, in the
- * browser's storage or in a link can switch it on. With it off the server has no wallet
- * endpoint and never reads NWC_URL, no wallet is ever handed out, PaymentService refuses every
- * call, and the interface shows none of it.
+ * browser's storage or in a link can switch it on. With it off the server has no payment
+ * endpoints and never reads wallet.json or the keyring, PaymentService refuses every call, and
+ * the interface shows none of it. Only the test build (`npm run build:unlocked`, which swaps
+ * in features.unlocked.ts) and the tests turn it on.
  */
 export const PAYMENTS = false as boolean;
 

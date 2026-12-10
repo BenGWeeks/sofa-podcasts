@@ -3,7 +3,8 @@
   let { text, size = '28rem' }: { text: string; size?: string } = $props();
   const qr = $derived.by(() => {
     const q = qrcode(0, 'M');
-    q.addData(text);
+    // Upper case only (a Lightning invoice is sent that way): the denser-packing mode, fewer dots.
+    q.addData(text, /^[0-9A-Z $%*+\-./:]+$/.test(text) ? 'Alphanumeric' : 'Byte');
     q.make();
     const n = q.getModuleCount();
     let d = '';

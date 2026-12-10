@@ -1,20 +1,19 @@
 /**
  * Payment safety. Every test here uses MockWallet, which cannot reach any network:
  * no test can ever send a real payment.
+ * @vitest-environment node
  */
 import { describe, expect, it, vi } from 'vitest';
-import { invoiceAmountMsats } from '../src/lib/payments/bolt11.ts';
-import { BOOSTAGRAM_TLV, hexUtf8 } from '../src/lib/payments/boostagram.ts';
-import { localDay } from '../src/lib/payments/budget.ts';
-import { invoiceForAddress } from '../src/lib/payments/lnurl.ts';
-import { MockWallet } from '../src/lib/payments/mock-wallet.ts';
-import { ALLOWED_METHODS, requestEvent } from '../src/lib/payments/nwc-wallet.ts';
-import { hexBytes, parseNwcUri, walletLabel } from '../src/lib/payments/nwc-uri.ts';
+import { invoiceAmountMsats } from '../server/payments/bolt11.ts';
+import { BOOSTAGRAM_TLV, hexUtf8 } from '../server/payments/boostagram.ts';
+import { invoiceForAddress } from '../server/payments/lnurl.ts';
+import { MockWallet } from '../server/payments/mock-wallet.ts';
+import { ALLOWED_METHODS, requestEvent } from '../server/payments/nwc-wallet.ts';
+import { hexBytes, parseNwcUri, walletLabel } from '../server/payments/nwc-uri.ts';
 import { getPublicKey } from 'nostr-tools/pure';
-import { CONFIRM_TTL_MS, PaymentRefused, PaymentService } from '../src/lib/payments/service.ts';
-import { memoryStateStore, storageStateStore, type PaymentState } from '../src/lib/payments/state.ts';
-import { WalletSource } from '../src/lib/payments/wallet-source.ts';
-import type { BoostRequest } from '../src/lib/payments/types.ts';
+import { CONFIRM_TTL_MS, PaymentRefused, PaymentService } from '../server/payments/service.ts';
+import { memoryStateStore, type PaymentState } from '../server/payments/state.ts';
+import type { BoostRequest } from '../shared/payments.ts';
 import type { ValueBlock } from '../src/lib/value.ts';
 
 const HOST = `02${'a'.repeat(64)}`;
@@ -29,15 +28,15 @@ const value: ValueBlock = {
 const meta = { podcast: 'A Show', episode: 'Episode 1', feedUrl: 'https://example.com/feed.xml', episodeGuid: 'ep-1', timestampSeconds: 125 };
 const boost = (sats: number, extra: Partial<BoostRequest> = {}): BoostRequest => ({ sats, value, meta, message: 'Great show', ...extra });
 
-function setup(state: Partial<PaymentState> = { paymentsEnabled: true }, opts: { budget?: number; wallet?: MockWallet | null } = {}) {
+function setup(state: Partial<PaymentState> = { paymentsEnabled: true, maxPaymentSats: 100_000 }, opts: { budget?: number; wallet?: MockWallet | null } = {}) {
   let now = new Date(2026, 11, 9, 20, 0, 0).getTime();
   const wallet = opts.wallet === undefined ? new MockWallet() : opts.wallet;
-  const store = memoryStateStore(state);
+  const store = memoryStateStore({ maxPaymentSats: 100_000, ...state });
   const getJson = vi.fn();
   let n = 0;
   const service = new PaymentService({
     state: store,
-    wallet: () => ({ wallet, source: wallet ? 'mock' : null, label: wallet ? 'mock' : null }),
+    wallet: () => ({ label: wallet ? 'mock' : null, keptIn: wallet ? 'file' : null, open: async () => wallet! }),
     defaultDailyBudget: opts.budget ?? 1000,
     getJson,
     appVersion: 'test',
@@ -149,12 +148,14 @@ describe('daily budget', () => {
     expect(wallet.calls.reduce((s, c) => s + c.amountMsats, 0)).toBe(700_000);
   });
 
-  it('counts what was paid and resets the next day', async () => {
+  it('counts what was paid in the last 24 hours', async () => {
     const { service, advance } = setup({ paymentsEnabled: true }, { budget: 1000 });
     await service.confirm(service.prepareBoost(boost(400)).confirmId);
-    expect(service.status().spentTodaySats).toBe(400);
-    advance(24 * 3600_000);
-    expect(service.status().spentTodaySats).toBe(0);
+    expect(service.status().spentSats).toBe(400);
+    advance(24 * 3600_000 - 1);
+    expect(service.status().spentSats).toBe(400);
+    advance(1);
+    expect(service.status().spentSats).toBe(0);
   });
 
   it('refunds a payment the wallet refused, but not one that may have gone through', async () => {
@@ -166,7 +167,7 @@ describe('daily budget', () => {
     expect(result.paidSats).toBe(0);
     expect(result.outcomes.every((o) => !o.ok)).toBe(true);
     // Host's 450 timed out (unknown): still counted. Producer's 50 was refused: refunded.
-    expect(service.status().spentTodaySats).toBe(450);
+    expect(service.status().spentSats).toBe(450);
   });
 
   it('settings cannot set a negative or absurd budget', () => {
@@ -178,8 +179,19 @@ describe('daily budget', () => {
     expect(service.status().dailyBudgetSats).toBe(250);
   });
 
-  it('local day labels', () => {
-    expect(localDay(new Date(2026, 0, 2, 23, 59).getTime())).toBe('2026-01-02');
+  it('refuses anything bigger than the largest payment allowed, boost or stream', async () => {
+    const { service, wallet } = setup({ paymentsEnabled: true, maxPaymentSats: 200, streamingShows: [SHOW] }, { budget: 10_000 });
+    expect(() => service.prepareBoost(boost(500))).toThrow(/largest payment/);
+    service.updateSettings({ satsPerMinute: 100 });
+    expect((await service.stream({ showKey: SHOW, minutes: 5, value, meta })).skipped).toMatch(/largest payment/);
+    expect(wallet.calls).toHaveLength(0);
+    // Lowered between prepare and confirm: still refused, nothing paid, nothing counted.
+    service.updateSettings({ maxPaymentSats: 1000 });
+    const prepared = service.prepareBoost(boost(500));
+    service.updateSettings({ maxPaymentSats: 100 });
+    await expect(service.confirm(prepared.confirmId)).rejects.toThrow(/largest payment/);
+    expect(wallet.calls).toHaveLength(0);
+    expect(service.status().spentSats).toBe(0);
   });
 });
 
@@ -283,21 +295,5 @@ describe('Nostr Wallet Connect', () => {
     expect(() => requestEvent(conn, 'make_invoice', {}, 'nip44_v2', 1)).toThrow(/Refusing/);
     expect(() => requestEvent(conn, 'multi_pay_invoice', {}, 'nip44_v2', 1)).toThrow(/Refusing/);
     expect(requestEvent(conn, 'get_info', {}, 'nip44_v2', 1).kind).toBe(23194);
-  });
-
-  it('the wallet source never exposes the connection string', () => {
-    const storage = new Map<string, string>();
-    const store = storageStateStore({ getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => { storage.set(k, v); } });
-    const source = new WalletSource(store, true);
-    expect(source.current().wallet).toBeNull();
-    source.setEnvConnection(uri);
-    const info = source.current();
-    expect(info.source).toBe('env');
-    expect(JSON.stringify(info.label)).not.toContain(secret);
-    expect(() => source.saveConnection('nsec1abc')).toThrow();
-    source.saveConnection(uri);
-    expect(source.current().source).toBe('settings');
-    source.forgetConnection();
-    expect(source.current().source).toBe('env');
   });
 });

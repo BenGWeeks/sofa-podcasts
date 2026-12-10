@@ -122,3 +122,14 @@ export function suggestedSatsPerMinute(block: ValueBlock | undefined): number | 
   const sats = Math.round(block.suggested * 100_000_000);
   return sats >= 1 ? sats : null;
 }
+
+/**
+ * Who a boost paid by QR code goes to: a code pays one recipient, so the Lightning address with
+ * the largest split (not a fee, which is an app's cut). null: none of them has a Lightning
+ * address, so only a connected wallet (keysend) can pay this show.
+ */
+export function qrRecipient(block: ValueBlock | undefined): ValueRecipient | null {
+  let best: ValueRecipient | null = null;
+  for (const r of block?.recipients ?? []) if (r.type === 'lnaddress' && !r.fee && (!best || r.split > best.split)) best = r;
+  return best;
+}

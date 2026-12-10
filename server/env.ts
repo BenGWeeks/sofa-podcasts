@@ -28,9 +28,10 @@ export interface Env {
   podcastIndexKey?: string;
   podcastIndexSecret?: string;
   country: string;
-  nwcUrl?: string;
-  nwcMock: boolean;
+  /** The daily budget until Settings changes it (DAILY_BUDGET_SATS, default 1000). */
   dailyBudgetSats: number;
+  /** The phone's add-wallet page listens on this port (WALLET_PAIRING_PORT). */
+  walletPairingPort?: number;
   nostrRelays: string[];
   /** Where the saved charts and OPML imports live. */
   dataDir: string;
@@ -56,16 +57,13 @@ export function loadEnv(projectDir: string, base: Record<string, string | undefi
     podcastIndexKey: get('PODCASTINDEX_API_KEY'),
     podcastIndexSecret: get('PODCASTINDEX_API_SECRET'),
     country: /^[a-z]{2}$/i.test(get('PODCAST_COUNTRY') ?? '') ? get('PODCAST_COUNTRY')!.toLowerCase() : 'gb',
-    // Payments locked off: the wallet secret is not even read.
-    nwcUrl: payments ? get('NWC_URL') : undefined,
-    nwcMock: payments && (get('NWC_MOCK') === 'true' || get('NWC_MOCK') === '1'),
     dailyBudgetSats: Math.max(0, Math.min(1_000_000, Math.floor(Number(get('DAILY_BUDGET_SATS') ?? 1000) || 0))),
+    walletPairingPort: payments && /^\d{4,5}$/.test(get('WALLET_PAIRING_PORT') ?? '') && Number(get('WALLET_PAIRING_PORT')) < 65536 ? Number(get('WALLET_PAIRING_PORT')) : undefined,
     nostrRelays: relays(get('NOSTR_RELAYS')),
     dataDir: get('SOFA_PODCASTS_DATA') ?? join(base.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'sofa-podcasts'),
     sofaSocket: sofaSocketPath(base),
   };
   registerSecret(env.podcastIndexSecret);
   registerSecret(env.podcastIndexKey);
-  registerSecret(env.nwcUrl);
   return env;
 }

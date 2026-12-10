@@ -1,19 +1,21 @@
 /**
- * The only code that makes a payment. Nothing is paid while payments are locked off in the build
- * (shared/features.ts), whatever is saved in the browser. Otherwise every path checks, in order:
+ * The only code that pays from the wallet, on the server: the page can only ask it to. Nothing is
+ * paid while payments are locked off in the build (shared/features.ts). Otherwise every path
+ * checks, in order:
  *   1. payments are switched on (only ever from the Settings screen; off by default);
- *   2. a wallet is configured;
+ *   2. a wallet was added;
  *   3. the request is well formed (amount, value block, recipients);
- *   4. today's budget has room (reserved before paying, refunded only when certainly unpaid);
+ *   4. it is no bigger than the largest payment allowed, and the last 24 hours' budget has room
+ *      (reserved and saved before paying, given back only when certainly unpaid);
  * and then:
  *   - a boost needs a confirmation id that `prepareBoost` handed to the on-screen confirm
  *     dialog: single use, short-lived, and only the server knows what it pays;
  *   - streaming needs the listener's opt-in for that show, and is capped by the real time
  *     since the last stream payment for it.
  */
-import { PAYMENTS } from '../../../shared/features.ts';
-import type { BoostRequest, PaymentOutcome, PaymentResult, PreparedPayment, StreamRequest, StreamResult, WalletStatus, WalletSettingsUpdate, PaymentMeta } from './types.ts';
-import { cleanValueBlock, computeSplits, type SplitPayment, type ValueBlock } from '../value.ts';
+import { PAYMENTS } from '../../shared/features.ts';
+import type { BoostRequest, PaymentOutcome, PaymentResult, PreparedPayment, StreamRequest, StreamResult, WalletStatus, WalletSettingsUpdate, PaymentMeta } from '../../shared/payments.ts';
+import { cleanValueBlock, computeSplits, type SplitPayment, type ValueBlock } from '../../src/lib/value.ts';
 import type { StateStore } from './state.ts';
 import { Budget, BudgetError } from './budget.ts';
 import { tlvRecords } from './boostagram.ts';
@@ -29,9 +31,10 @@ const MAX_MESSAGE = 500;
 export class PaymentRefused extends Error {}
 
 export interface WalletInfo {
-  wallet: Wallet | null;
-  source: WalletStatus['source'];
+  /** Opened when a payment needs it (the keyring is asked then, not before). */
+  open: () => Promise<Wallet>;
   label: string | null;
+  keptIn: WalletStatus['keptIn'];
 }
 
 export interface PaymentServiceDeps {
@@ -100,13 +103,13 @@ export class PaymentService {
     const s = this.#deps.state.get();
     const w = this.#deps.wallet();
     return {
-      configured: w.wallet !== null,
-      source: w.source,
+      configured: w.label !== null,
       walletLabel: w.label,
+      keptIn: w.keptIn,
       enabled: this.#unlocked && s.paymentsEnabled,
-      mock: w.wallet?.kind === 'mock',
       dailyBudgetSats: this.#budget.cap(),
-      spentTodaySats: this.#budget.spentToday(),
+      spentSats: this.#budget.spent(),
+      maxPaymentSats: s.maxPaymentSats,
       satsPerMinute: s.satsPerMinute,
       streamingShows: this.#unlocked ? s.streamingShows : [],
     };
@@ -117,6 +120,7 @@ export class PaymentService {
     this.#deps.state.update((s) => {
       if (typeof update.enabled === 'boolean') s.paymentsEnabled = update.enabled;
       if (typeof update.dailyBudgetSats === 'number' && Number.isInteger(update.dailyBudgetSats) && update.dailyBudgetSats >= 0 && update.dailyBudgetSats <= MAX_BOOST_SATS) s.dailyBudgetSats = update.dailyBudgetSats;
+      if (typeof update.maxPaymentSats === 'number' && Number.isInteger(update.maxPaymentSats) && update.maxPaymentSats >= 1 && update.maxPaymentSats <= MAX_BOOST_SATS) s.maxPaymentSats = update.maxPaymentSats;
       if (typeof update.satsPerMinute === 'number' && Number.isInteger(update.satsPerMinute) && update.satsPerMinute >= 1 && update.satsPerMinute <= 1000) s.satsPerMinute = update.satsPerMinute;
     });
     // Switching off also forgets anything waiting for confirmation.
@@ -136,12 +140,12 @@ export class PaymentService {
     return this.status();
   }
 
-  #ready(): Wallet {
+  #ready(): WalletInfo {
     this.#checkLock();
     if (!this.#deps.state.get().paymentsEnabled) throw new PaymentRefused('Payments are switched off (Settings → Value for value)');
-    const { wallet } = this.#deps.wallet();
-    if (!wallet) throw new PaymentRefused('No wallet is connected');
-    return wallet;
+    const info = this.#deps.wallet();
+    if (!info.label) throw new PaymentRefused('No wallet is connected');
+    return info;
   }
 
   #checkLock(): void {
@@ -163,8 +167,9 @@ export class PaymentService {
     if (typeof sats !== 'number' || !Number.isInteger(sats) || sats < 1 || sats > MAX_BOOST_SATS) throw new PaymentRefused('Choose a whole number of sats');
     const splits = this.#splits(sats, req.value);
     const totalSats = splits.reduce((a, p) => a + p.sats, 0);
-    const left = this.#budget.left();
-    if (totalSats > left) throw new PaymentRefused(`That is more than today's budget has left (${left} sats)`);
+    const left = this.#budget.left(), max = this.#deps.state.get().maxPaymentSats;
+    if (totalSats > max) throw new PaymentRefused(`That is more than the largest payment allowed (${max} sats, in Settings)`);
+    if (totalSats > left) throw new PaymentRefused(`That is more than the daily budget has left (${left} sats)`);
     this.#sweep();
     const confirmId = this.#newId();
     const expiresAt = this.#now() + CONFIRM_TTL_MS;
@@ -180,14 +185,14 @@ export class PaymentService {
 
   /** Step 2 of a boost: the listener pressed Send on the confirm dialog. */
   async confirm(confirmId: unknown): Promise<PaymentResult> {
-    const wallet = this.#ready();
+    const info = this.#ready();
     if (typeof confirmId !== 'string') throw new PaymentRefused('Nothing to confirm');
     const pending = this.#pending.get(confirmId);
     // Single use: gone whatever happens next.
     this.#pending.delete(confirmId);
     if (!pending) throw new PaymentRefused('That boost was already sent or cancelled');
     if (pending.expiresAt < this.#now()) throw new PaymentRefused('That boost waited too long: please try again');
-    return this.#pay(wallet, 'boost', pending.splits, pending.totalSats, pending.meta, pending.message, pending.senderName);
+    return this.#pay(info, 'boost', pending.splits, pending.totalSats, pending.meta, pending.message, pending.senderName);
   }
 
   cancel(confirmId: unknown): void {
@@ -196,7 +201,7 @@ export class PaymentService {
 
   /** Streaming sats for minutes listened, for a show the listener opted in to. */
   async stream(req: StreamRequest): Promise<StreamResult> {
-    const wallet = this.#ready();
+    const info = this.#ready();
     const s = this.#deps.state.get();
     if (!req || typeof req.showKey !== 'string' || !s.streamingShows.includes(req.showKey)) throw new PaymentRefused('Streaming is not switched on for this show');
     const asked = typeof req.minutes === 'number' && Number.isFinite(req.minutes) ? req.minutes : 0;
@@ -207,19 +212,23 @@ export class PaymentService {
     const minutes = Math.max(0, Math.min(asked, MAX_STREAM_MINUTES, elapsed));
     const sats = Math.floor(minutes * s.satsPerMinute);
     if (sats < 1) return { skipped: 'Less than one sat to send' };
-    if (sats > this.#budget.left()) return { skipped: "Today's budget is used up" };
+    if (sats > s.maxPaymentSats) return { skipped: 'More than the largest payment allowed' };
+    if (sats > this.#budget.left()) return { skipped: 'The daily budget is used up' };
     let splits: SplitPayment[];
     try { splits = this.#splits(sats, req.value); } catch (e) { return { skipped: (e as Error).message }; }
     this.#lastStreamAt.set(req.showKey, now);
     const total = splits.reduce((a, p) => a + p.sats, 0);
-    return this.#pay(wallet, 'stream', splits, total, cleanMeta(req.meta));
+    return this.#pay(info, 'stream', splits, total, cleanMeta(req.meta));
   }
 
-  async #pay(wallet: Wallet, action: 'boost' | 'stream', splits: SplitPayment[], totalSats: number, meta: PaymentMeta, message?: string, senderName?: string): Promise<PaymentResult> {
+  async #pay(info: WalletInfo, action: 'boost' | 'stream', splits: SplitPayment[], totalSats: number, meta: PaymentMeta, message?: string, senderName?: string): Promise<PaymentResult> {
     this.#checkLock();
-    try { this.#budget.reserve(totalSats); } catch (e) {
+    let reserved: number;
+    try { reserved = this.#budget.reserve(totalSats); } catch (e) {
       throw new PaymentRefused(e instanceof BudgetError ? e.message : 'Budget check failed');
     }
+    let wallet: Wallet;
+    try { wallet = await info.open(); } catch (e) { this.#budget.refund(reserved, totalSats); throw new PaymentRefused((e as Error).message); }
     const boostId = this.#newId();
     const outcomes: PaymentOutcome[] = [];
     let refund = 0;
@@ -238,13 +247,13 @@ export class PaymentService {
         }
         outcomes.push({ name: recipient.name, sats, ok: true });
       } catch (e) {
-        // Only a payment that certainly did not happen goes back into today's budget.
+        // Only a payment that certainly did not happen goes back into the budget.
         const certain = !(e instanceof PaymentError) || e.definite;
         if (certain) refund += sats;
         outcomes.push({ name: recipient.name, sats, ok: false, error: (e as Error).message.slice(0, 200) });
       }
     }
-    this.#budget.refund(refund);
+    this.#budget.refund(reserved, refund);
     return { paidSats: outcomes.filter((o) => o.ok).reduce((a, o) => a + o.sats, 0), outcomes, budgetLeftSats: this.#budget.left() };
   }
 

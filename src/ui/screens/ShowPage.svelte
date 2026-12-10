@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { PAYMENTS } from '../../../shared/features.ts';
   import { app } from '../../lib/app.svelte.ts';
+  import { payApi } from '../../lib/api.ts';
   import type { ParsedFeed } from '../../lib/feed/parse.ts';
   import { focusAdded } from '../../lib/nav/focus.ts';
   import { suggestedSatsPerMinute } from '../../lib/value.ts';
@@ -55,24 +56,20 @@
   function toggleStreaming() {
     if (!show) return;
     if (streaming) {
-      app.payments.setStreaming(show.key, false);
-      app.refreshWallet();
-      app.toast('Streaming sats off for this show');
+      void app.walletCall(() => payApi.streaming(show.key, false)).then((ok) => { if (ok) app.toast('Streaming sats off for this show'); });
       return;
     }
     if (!app.wallet.configured || !app.wallet.enabled) {
-      app.toast('Connect a wallet and switch payments on in Settings first', 'error');
+      app.toast('Add a wallet and switch its payments on in Settings first', 'error');
       return;
     }
     app.router.openDialog({
       kind: 'confirm',
       title: `Stream sats to ${show.title}?`,
-      body: `While you listen to this show, ${sats(app.wallet.satsPerMinute)} a minute go to its value recipients, sent every five minutes. Today's budget (${sats(app.wallet.dailyBudgetSats)}) still applies. Turn it off here at any time.`,
+      body: `While you listen to this show, ${sats(app.wallet.satsPerMinute)} a minute go to its value recipients, sent every five minutes. The daily budget (${sats(app.wallet.dailyBudgetSats)}) still applies. Turn it off here at any time.`,
       confirmLabel: 'Stream sats',
-      onConfirm: () => {
-        app.payments.setStreaming(show.key, true);
-        app.refreshWallet();
-        app.toast(`Streaming ${sats(app.wallet.satsPerMinute)}/min to ${show.title}`, 'ok');
+      onConfirm: async () => {
+        if (await app.walletCall(() => payApi.streaming(show.key, true))) app.toast(`Streaming ${sats(app.wallet.satsPerMinute)}/min to ${show.title}`, 'ok');
       },
     });
   }

@@ -24,6 +24,7 @@
   import ListenDialog from './dialogs/ListenDialog.svelte';
   import PairDialog from './dialogs/PairDialog.svelte';
   import ShareDialog from './dialogs/ShareDialog.svelte';
+  import WalletDialog from './dialogs/WalletDialog.svelte';
 
   const router = app.router;
   const TABS: { tab: Tab; label: string }[] = [
@@ -206,6 +207,7 @@
   {#if dialog.kind === 'confirm'}<ConfirmDialog {dialog} />
   {:else if dialog.kind === 'keyboard'}<KeyboardDialog {dialog} />
   {:else if PAYMENTS && dialog.kind === 'boost'}<BoostDialog {dialog} />
+  {:else if PAYMENTS && dialog.kind === 'add-wallet'}<WalletDialog />
   {:else if dialog.kind === 'listen'}<ListenDialog {dialog} />
   {:else if dialog.kind === 'share'}<ShareDialog {dialog} />
   {:else if dialog.kind === 'pair'}<PairDialog />

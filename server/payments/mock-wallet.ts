@@ -1,6 +1,6 @@
 /**
  * A wallet that moves no money: it records each request and answers as configured. Used by the
- * tests, and by NWC_MOCK=true for trying the screens. It cannot reach any network.
+ * tests and the test server only. It cannot reach any network.
  */
 import { PaymentError, type KeysendRequest, type Wallet } from './wallet.ts';
 

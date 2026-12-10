@@ -19,7 +19,7 @@ function fakeRes() {
   return { res, out };
 }
 
-const env: Env = { port: 5177, country: 'gb', nwcMock: false, dailyBudgetSats: 1000, nostrRelays: ['wss://relay.example.com'], dataDir: '/nonexistent', sofaSocket: null, nwcUrl: 'nostr+walletconnect://abc?secret=def' };
+const env: Env = { port: 5177, country: 'gb', dailyBudgetSats: 1000, nostrRelays: ['wss://relay.example.com'], dataDir: '/nonexistent', sofaSocket: null };
 
 describe('who may call the API', () => {
   it('needs our host, our origin and our header', () => {
@@ -33,7 +33,7 @@ describe('who may call the API', () => {
   it('refuses other sites and other methods', async () => {
     const api = createApi({ env, version: 't', allowedHosts: () => HOSTS });
     const a = fakeRes();
-    await api(req({ host: '127.0.0.1:5177', origin: 'https://evil.example', 'x-sofa-podcasts': '1' }, 'GET', '/api/wallet/env'), a.res);
+    await api(req({ host: '127.0.0.1:5177', origin: 'https://evil.example', 'x-sofa-podcasts': '1' }, 'GET', '/api/search?q=x'), a.res);
     expect(a.out.status).toBe(403);
     expect(a.out.body).not.toContain('walletconnect');
     const b = fakeRes();
@@ -45,26 +45,20 @@ describe('who may call the API', () => {
     const api = createApi({ env: { ...env, podcastIndexKey: 'KEY12345', podcastIndexSecret: 'SECRET12345' }, version: '1', allowedHosts: () => HOSTS });
     const { res, out } = fakeRes();
     expect(await api(req({ host: '127.0.0.1:5177', 'x-sofa-podcasts': '1' }), res)).toBe(true);
-    expect(JSON.parse(out.body)).toMatchObject({ discovery: 'podcastindex', envWallet: false, mockWallet: false, defaultDailyBudgetSats: 1000 });
+    expect(JSON.parse(out.body)).toMatchObject({ discovery: 'podcastindex', version: '1' });
     expect(out.body).not.toContain('SECRET12345');
     expect(out.body).not.toContain('walletconnect');
   });
 
-  it('has no wallet endpoint while payments are locked off', async () => {
-    const own = req({ host: '127.0.0.1:5177', 'x-sofa-podcasts': '1' }, 'GET', '/api/wallet/env');
-    const locked = fakeRes();
-    await createApi({ env, version: 't', allowedHosts: () => HOSTS })(own, locked.res);
-    expect(locked.out.status).toBe(404);
-    expect(locked.out.body).not.toContain('walletconnect');
-    const unlocked = fakeRes();
-    await createApi({ env, version: 't', allowedHosts: () => HOSTS, payments: true })(own, unlocked.res);
-    expect(unlocked.out.status).toBe(200);
-  });
-
-  it('does not even read the wallet secret while payments are locked off', () => {
-    const vars = { NWC_URL: 'nostr+walletconnect://abc?secret=def', NWC_MOCK: 'true' };
-    expect(loadEnv('/nonexistent', vars)).toMatchObject({ nwcUrl: undefined, nwcMock: false });
-    expect(loadEnv('/nonexistent', vars, true)).toMatchObject({ nwcUrl: vars.NWC_URL, nwcMock: true });
+  it('has no payment endpoints while payments are locked off, and does not read the wallet settings', async () => {
+    for (const [method, path] of [['GET', '/api/wallet'], ['POST', '/api/wallet/pairing'], ['POST', '/api/boost/prepare'], ['POST', '/api/qr/invoice'], ['GET', '/api/wallet/env']] as const) {
+      const locked = fakeRes();
+      await createApi({ env, version: 't', allowedHosts: () => HOSTS })(req({ host: '127.0.0.1:5177', origin: 'http://127.0.0.1:5177', 'x-sofa-podcasts': '1' }, method, path), locked.res);
+      expect(locked.out.status, path).toBe(method === 'GET' ? 404 : 405);
+    }
+    expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '9000' })).toMatchObject({ walletPairingPort: undefined });
+    expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '9000' }, true)).toMatchObject({ walletPairingPort: 9000 });
+    expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '80' }, true)).toMatchObject({ walletPairingPort: undefined });
   });
 
   it('answers 400 for a chart it does not have', async () => {

@@ -1,11 +1,14 @@
 /** Calls to the app's small local server (server/api.ts). */
 import { CLIENT_HEADER, type ChartId, type DictationReply, type PodcastSummary, type ServerConfig } from '../../shared/api.ts';
+import type { BoostRequest, PairingReply, PaymentResult, PreparedPayment, QrBoostRequest, QrInvoice, StreamRequest, StreamResult, WalletSettingsUpdate, WalletStatus } from '../../shared/payments.ts';
 
 export class ApiError extends Error {}
 
 async function get(path: string, init: RequestInit = {}): Promise<Response> {
   let res: Response;
-  try { res = await fetch(path, { ...init, headers: { [CLIENT_HEADER]: '1' } }); } catch { throw new ApiError('The app’s server is not running'); }
+  const headers: Record<string, string> = { [CLIENT_HEADER]: '1' };
+  if (init.body) headers['content-type'] = 'application/json';
+  try { res = await fetch(path, { ...init, headers }); } catch { throw new ApiError('The app’s server is not running'); }
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try { message = ((await res.json()) as { error?: string }).error ?? message; } catch { /* not JSON */ }
@@ -27,6 +30,26 @@ export const api = {
   fetchJson: async (url: string): Promise<unknown> => JSON.parse(await (await get(`/api/fetch?url=${encodeURIComponent(url)}`)).text()),
   opmlFiles: async (): Promise<{ folder: string; files: string[] }> => (await get('/api/opml/local')).json(),
   opmlFile: async (name: string): Promise<string> => (await get(`/api/opml/local?name=${encodeURIComponent(name)}`)).text(),
-  /** NWC_URL from .env, if set. Held in memory by payments/wallet-source.ts; never logged. */
-  envWallet: async (): Promise<string | null> => ((await (await get('/api/wallet/env')).json()) as { url: string | null }).url,
+};
+
+const call = async <T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> =>
+  (await get(path, body === undefined ? { method } : { method, body: JSON.stringify(body) })).json() as Promise<T>;
+
+/**
+ * Payments, made by the server (server/payments/routes.ts), only when they are unlocked in the
+ * build. The page only asks; it never holds the wallet's connection string or pays an invoice.
+ */
+export const payApi = {
+  wallet: () => call<WalletStatus>('GET', '/api/wallet'),
+  removeWallet: () => call<WalletStatus>('DELETE', '/api/wallet'),
+  openPairing: () => call<PairingReply>('POST', '/api/wallet/pairing'),
+  closePairing: () => call<WalletStatus>('DELETE', '/api/wallet/pairing'),
+  settings: (update: WalletSettingsUpdate) => call<WalletStatus>('POST', '/api/wallet/settings', update),
+  streaming: (showKey: string, on: boolean) => call<WalletStatus>('POST', '/api/wallet/streaming', { showKey, on }),
+  prepareBoost: (req: BoostRequest) => call<PreparedPayment>('POST', '/api/boost/prepare', req),
+  confirmBoost: (confirmId: string) => call<PaymentResult>('POST', '/api/boost/confirm', { confirmId }),
+  cancelBoost: (confirmId: string) => call<{ ok: true }>('POST', '/api/boost/cancel', { confirmId }),
+  stream: (req: StreamRequest) => call<StreamResult>('POST', '/api/stream', req),
+  qrInvoice: (req: QrBoostRequest) => call<QrInvoice>('POST', '/api/qr/invoice', req),
+  qrPaid: (id: string) => call<{ paid: boolean | null }>('GET', `/api/qr/paid?id=${encodeURIComponent(id)}`),
 };
