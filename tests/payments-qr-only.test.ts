@@ -28,7 +28,7 @@ const { parseFeed } = await import('../src/lib/feed/parse.ts');
 
 const lnaddress: ValueBlock = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Alice', type: 'lnaddress', address: 'alice@pay.example.com', split: 100, fee: false }] };
 const keysendOnly: ValueBlock = { type: 'lightning', method: 'keysend', recipients: [{ name: 'Host', type: 'node', address: `02${'a'.repeat(64)}`, split: 100, fee: false }] };
-const episode = (value: ValueBlock | undefined) => ({ id: EPISODE_ID, showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value }) as Episode;
+const episode = (value: ValueBlock | undefined) => ({ id: EPISODE_ID, showKey: 'https://example.com/feed', guid: 'e', idKind: 'guid', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value }) as Episode;
 const text = () => document.body.textContent ?? '';
 let component: Record<string, unknown> | null = null;
 

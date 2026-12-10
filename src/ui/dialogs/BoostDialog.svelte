@@ -29,7 +29,7 @@
    * opens: never from saved data (the library, the queue, history), whichever version saved it.
    * Until that is done there is nothing to choose; if it can't be done, nothing can be paid.
    */
-  let check = $state<'checking' | 'failed' | 'done'>('checking');
+  let check = $state<'checking' | 'failed' | 'untippable' | 'done'>('checking');
   let value = $state<ValueBlock | undefined>(undefined);
   let checks = 0;
   // Each way to pay only when it is unlocked in the build. The QR choice is named from the same
@@ -144,6 +144,9 @@
    * hasn't got exactly one such episode, there is nothing to pay.
    */
   async function checkDetails() {
+    // Only an episode known by its own guid can be found again for sure (the library's copy, if
+    // it has been refreshed since this one was saved, says how it was known).
+    if ((app.library.episodeIndex.get(episode.id)?.idKind ?? episode.idKind) !== 'guid') { check = 'untippable'; return; }
     const mine = ++checks;
     check = 'checking';
     value = undefined;
@@ -151,7 +154,7 @@
     try {
       const xml = await payApi.paymentFeed(episode.showKey);
       if (gone || mine !== checks) return;
-      const found = paymentDetails(xml, episode.showKey, episode.guid);
+      const found = paymentDetails(xml, episode.guid);
       if (!found.found) { check = 'failed'; return; }
       value = found.value;
       check = 'done';
@@ -286,6 +289,10 @@
     <button class="btn primary" data-focusable data-autofocus data-key="ur-later" onclick={() => (step = 'choose')}>Decide later</button>
   {:else if check === 'checking'}
     <p class="muted" aria-busy="true">Checking payment details…</p>
+    <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
+  {:else if check === 'untippable'}
+    <p>This episode can’t be tipped from here.</p>
+    <p class="muted small">It can’t be told apart for sure in its feed (it has no guid of its own, or it was saved by an older version: refreshing the library may fix that).</p>
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if check === 'failed'}
     <p>Couldn’t check this episode’s payment details. Try again.</p>

@@ -167,3 +167,39 @@ describe('the pinned connection', () => {
     await expect(safeFetchText('http://a.example/', options)).rejects.toThrow();
   });
 });
+
+describe('the payment-details fetch: https before any lookup, UTF-8 only', () => {
+  it('an http redirect is refused before its host name is looked up (DNS learns nothing)', async () => {
+    const resolve = vi.fn(async (_host: string) => [PUBLIC]);
+    const request = vi.fn<PinnedRequest>().mockImplementation(answer(302, { location: 'http://sub7f3k9q2token.feeds.example.com/feed' }));
+    await expect(safeFetchText('https://start.example/feed', { resolve, request, httpsOnly: true })).rejects.toThrow(/Only https/);
+    expect(resolve.mock.calls.map((c) => c[0])).toEqual(['start.example']);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  const bytes = (...parts: Array<string | number[] | Buffer>) => Buffer.concat(parts.map((p) => (typeof p === 'string' ? Buffer.from(p, 'utf8') : Buffer.from(p))));
+  const fetchAs = (body: Buffer, contentType?: string) => safeFetchText('https://example.com/feed', {
+    resolve: toPublic, httpsOnly: true, utf8Only: true,
+    request: async () => ({ status: 200, headers: contentType ? { 'content-type': contentType } : {}, body: Readable.from([body]) }),
+  });
+
+  it('C3 A9 under a windows-1252 charset is refused (the general decoder would read “é”; that charset says “Ã©”)', async () => {
+    const body = bytes('<rss><channel><item><guid>', [0xc3, 0xa9], '</guid></item></channel></rss>');
+    await expect(fetchAs(body, 'application/rss+xml; charset=windows-1252')).rejects.toThrow(/not UTF-8/);
+    await expect(fetchAs(bytes('<?xml version="1.0" encoding="windows-1252"?>', body))).rejects.toThrow(/not UTF-8/);
+    expect((await safeFetchText('https://example.com/feed', { resolve: toPublic, request: async () => ({ status: 200, headers: { 'content-type': 'text/xml; charset=windows-1252' }, body: Readable.from([body]) }) })).body).toContain('é');
+  });
+
+  it('UTF-8 is read when everything agrees: a BOM or none, a UTF-8 declaration or none, a utf-8 charset or none', async () => {
+    const rss = '<rss><channel><title>Café</title></channel></rss>';
+    expect((await fetchAs(bytes(rss))).body).toBe(rss);
+    expect((await fetchAs(bytes([0xef, 0xbb, 0xbf], rss), 'application/xml; charset=UTF-8')).body).toBe(rss);
+    expect((await fetchAs(bytes(`<?xml version="1.0" encoding="utf-8"?>${rss}`), 'application/xml')).body).toContain('Café');
+  });
+
+  it('bytes that aren’t UTF-8, or UTF-16, are refused', async () => {
+    await expect(fetchAs(bytes('<rss>', [0xff], '</rss>'))).rejects.toThrow(/not UTF-8/);
+    await expect(fetchAs(Buffer.from('﻿<rss/>', 'utf16le'))).rejects.toThrow(/not UTF-8/);
+    await expect(fetchAs(bytes('<?xml version="1.0" encoding="UTF-16"?><rss/>'))).rejects.toThrow(/not UTF-8/);
+  });
+});

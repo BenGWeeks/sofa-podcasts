@@ -13,7 +13,7 @@ import { isIP, type LookupFunction } from 'node:net';
 import { pipeline, type Readable } from 'node:stream';
 import { createBrotliDecompress, createGunzip } from 'node:zlib';
 import { isPublicAddress } from './address.ts';
-import { decodeText } from './charset.ts';
+import { decodeText, NotUtf8, strictUtf8 } from './charset.ts';
 
 export class FetchRefused extends Error {}
 
@@ -87,6 +87,8 @@ export interface SafeFetchOptions {
   accept?: string;
   /** Every request https, redirects included (payment-related fetches): an http hop is refused before it is made. */
   httpsOnly?: boolean;
+  /** UTF-8 only, decoded strictly (charset.ts strictUtf8): anything else is refused. */
+  utf8Only?: boolean;
 }
 
 export interface FetchedText {
@@ -114,6 +116,12 @@ export async function safeFetchText(raw: string, options: SafeFetchOptions = {})
   const signal = AbortSignal.timeout(options.timeoutMs ?? 20_000);
   let current = raw;
   for (let hop = 0; hop <= 5; hop++) {
+    // https only: the scheme is checked before the name is even looked up (DNS learns nothing).
+    if (options.httpsOnly) {
+      let scheme: string;
+      try { scheme = new URL(current).protocol; } catch { throw new FetchRefused('A bad address'); }
+      if (scheme !== 'https:') throw new FetchRefused('Only https addresses');
+    }
     const target = await orAborted(checkUrl(current, options.resolve), signal);
     // Checked before each request is made, the first and every redirect.
     if (options.httpsOnly && target.url.protocol !== 'https:') throw new FetchRefused('Only https addresses');
@@ -138,7 +146,12 @@ export async function safeFetchText(raw: string, options: SafeFetchOptions = {})
       // Cut off by the time limit, a stream can end as if it were complete: half a feed is no feed.
       signal.throwIfAborted();
       const contentType = res.headers['content-type'] ?? 'application/octet-stream';
-      return { status: res.status, contentType, body: decodeText(Buffer.concat(chunks), contentType), finalUrl: target.url.href };
+      const bytes = Buffer.concat(chunks);
+      let body: string;
+      try { body = options.utf8Only ? strictUtf8(bytes, contentType) : decodeText(bytes, contentType); } catch (e) {
+        throw e instanceof NotUtf8 ? new FetchRefused(e.message) : e;
+      }
+      return { status: res.status, contentType, body, finalUrl: target.url.href };
     } finally {
       res.body.destroy();
     }

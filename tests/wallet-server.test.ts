@@ -20,7 +20,7 @@ import { MockWallet } from '../server/payments/mock-wallet.ts';
 import { hexBytes, type NwcConnection } from '../server/payments/nwc-uri.ts';
 import { PAIRING_FIELD } from '../server/payments/pairing.ts';
 import { CLOCK_NOT_SET, MAX_QR_MS, QrBoosts, QrRefused } from '../server/payments/qr.ts';
-import { CLOCK_SYNC_CACHE_MS, clockSynced } from '../server/payments/clock-sync.ts';
+import { clockSynced } from '../server/payments/clock-sync.ts';
 import { PaymentService } from '../server/payments/service.ts';
 import { WalletFile, walletLockName, type WalletFileOptions } from '../server/payments/wallet-file.ts';
 import type { FetchedText } from '../server/safe-fetch.ts';
@@ -704,22 +704,35 @@ describe('boost by QR code (paid on the phone)', () => {
     expect(await synced.invoice({ sats: 100, value: shared })).toMatchObject({ address: 'alice@pay.example.com' });
   });
 
-  it('the clock check asks timedatectl for "yes" only, with any failure as no, and remembers it for a minute', async () => {
-    let t = 0;
+  it('the clock check asks timedatectl afresh for every code ("yes" only; any failure is no), sharing a question already asked', async () => {
     const answers: Array<() => Promise<string>> = [async () => 'yes\n', async () => 'no\n', async () => { throw new Error('timed out'); }, async () => ''];
     const run = vi.fn(() => answers.shift()!());
-    const synced = clockSynced(run, () => t);
+    const synced = clockSynced(run);
     expect(await synced()).toBe(true);
-    t += CLOCK_SYNC_CACHE_MS - 1;
-    expect(await synced()).toBe(true); // remembered
-    expect(run).toHaveBeenCalledTimes(1);
-    t += 1;
-    expect(await synced()).toBe(false); // "no"
-    t += CLOCK_SYNC_CACHE_MS;
+    expect(await synced()).toBe(false); // seconds later it says "no": believed at once, not a minute later
     expect(await synced()).toBe(false); // it failed (a timeout)
-    t += CLOCK_SYNC_CACHE_MS;
     expect(await synced()).toBe(false); // nothing said
     expect(run).toHaveBeenCalledTimes(4);
+    // Requests at the same moment share one question.
+    let answer: (v: string) => void = () => undefined;
+    const slow = vi.fn(() => new Promise<string>((ok) => { answer = ok; }));
+    const shared = clockSynced(slow);
+    const both = Promise.all([shared(), shared()]);
+    answer('yes');
+    expect(await both).toEqual([true, true]);
+    expect(slow).toHaveBeenCalledTimes(1);
+  });
+
+  it('a clock that stops being synchronised ten seconds after a "yes": the next code is refused (the reviewer’s slow-PC case)', async () => {
+    let state = 'yes';
+    const synced = clockSynced(async () => state);
+    const h = lnurl([params(), { pr: inv('1u') }]);
+    const qr = new QrBoosts(h.getJson, () => now, synced);
+    await qr.invoice({ sats: 100, value: shared });
+    state = 'no'; // ten seconds later, say
+    const late = lnurl([params(), { pr: inv('1u', at - 65, 60) }]);
+    await expect(new QrBoosts(late.getJson, () => now + 10_000, synced).invoice({ sats: 100, value: shared })).rejects.toThrow(CLOCK_NOT_SET);
+    expect(late.asked).toEqual([]);
   });
 
   it('through the server: an unsynchronised clock refuses the code with that message', async () => {

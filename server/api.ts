@@ -164,7 +164,7 @@ export function createApi(deps: ApiDeps) {
           if (!pay) { send(res, 404, { error: 'Unknown' }); return true; }
           const target = url.searchParams.get('feed') ?? '';
           if (!target.startsWith('https://')) { send(res, 400, { error: 'The feed is not https' }); return true; }
-          const got = await fetchText(target, { httpsOnly: true, accept: 'application/rss+xml, application/xml;q=0.9, */*;q=0.5' });
+          const got = await fetchText(target, { httpsOnly: true, utf8Only: true, accept: 'application/rss+xml, application/xml;q=0.9, */*;q=0.5' });
           if (!got.finalUrl.startsWith('https://')) { send(res, 400, { error: 'The feed is not https' }); return true; }
           send(res, got.status >= 200 && got.status < 300 ? 200 : 502, got.status >= 200 && got.status < 300 ? got.body : { error: 'Could not fetch that' }, 'application/xml; charset=utf-8');
           return true;

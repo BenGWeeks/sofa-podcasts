@@ -37,3 +37,26 @@ export function decodeText(bytes: Uint8Array, contentType = ''): string {
   }
   return (claimed ?? new TextDecoder('utf-8')).decode(bytes);
 }
+
+export class NotUtf8 extends Error {}
+
+/**
+ * UTF-8, and only if everything agrees (for payment details: a byte read another way can change
+ * an account name). A UTF-8 byte order mark or none; an XML declaration at the very start that
+ * names UTF-8, or none; a Content-Type charset of utf-8, or none; and bytes that are all valid
+ * UTF-8. Anything else is refused, never guessed.
+ */
+export function strictUtf8(bytes: Uint8Array, contentType = ''): string {
+  const header = headerCharset(contentType);
+  if (header !== undefined && header.toLowerCase() !== 'utf-8') throw new NotUtf8('The feed is not UTF-8');
+  const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  const rest = bom ? bytes.subarray(3) : bytes;
+  const head = new TextDecoder('latin1').decode(rest.subarray(0, 200));
+  if (head.startsWith('<?xml')) {
+    const declaration = /^<\?xml[^>]*?\?>/.exec(head)?.[0];
+    if (!declaration) throw new NotUtf8('The feed is not UTF-8');
+    const named = /\bencoding\s*=\s*["']([^"']*)["']/.exec(declaration)?.[1];
+    if (named !== undefined && named.toLowerCase() !== 'utf-8') throw new NotUtf8('The feed is not UTF-8');
+  }
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { throw new NotUtf8('The feed is not UTF-8'); }
+}

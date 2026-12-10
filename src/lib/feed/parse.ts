@@ -132,7 +132,8 @@ function parseItem(item: Element, show: Show, base: string): Episode | null {
   const enclosureUrl = safeUrl(attr(enclosureEl, 'url'), base);
   if (!enclosureUrl) return null;
   const type = attr(enclosureEl, 'type').toLowerCase();
-  const guid = text(child(item, '', 'guid')).slice(0, MAX_GUID) || enclosureUrl;
+  const ownGuid = text(child(item, '', 'guid')).slice(0, MAX_GUID);
+  const guid = ownGuid || enclosureUrl;
   const title = (text(child(item, '', 'title')) || text(child(item, 'itunes', 'title'))).slice(0, MAX_TITLE) || 'Untitled episode';
   const date = Date.parse(text(child(item, '', 'pubDate')));
   const notes = text(child(item, 'content', 'encoded')) || text(child(item, '', 'description')) || text(child(item, 'itunes', 'summary'));
@@ -140,6 +141,7 @@ function parseItem(item: Element, show: Show, base: string): Episode | null {
     id: `${show.key}\u0001${guid}`,
     showKey: show.key,
     guid,
+    idKind: ownGuid ? 'guid' : 'enclosure',
     title,
     description: plainText(notes),
     pubDate: Number.isFinite(date) ? date : 0,

@@ -151,7 +151,7 @@ describe('the payment-details feed (read for a boost only)', () => {
     expect(out.body).toBe(FEED);
     expect(out.headers['content-type']).toMatch(/^application\/xml/);
     expect(out.headers['cache-control']).toBe('no-store');
-    expect(fetchText.mock.calls[0]![1]).toMatchObject({ httpsOnly: true });
+    expect(fetchText.mock.calls[0]![1]).toMatchObject({ httpsOnly: true, utf8Only: true });
   });
 
   it('an https feed redirected to http: refused before the http request is made (the token in its path never sent)', async () => {
@@ -165,6 +165,14 @@ describe('the payment-details feed (read for a boost only)', () => {
     expect(out.status).toBe(400);
     expect(asked).toEqual(['https://example.com/feed']);
     expect(out.body).not.toContain('sub7f3k9q2token');
+  });
+
+  it('a feed that isn’t UTF-8 (C3 A9 under windows-1252): refused, nothing to pay from', async () => {
+    const request: PinnedRequest = async () => ({ status: 200, headers: { 'content-type': 'application/rss+xml; charset=windows-1252' }, body: Readable.from([Buffer.from([0x3c, 0x72, 0x73, 0x73, 0x3e, 0xc3, 0xa9, 0x3c, 0x2f, 0x72, 0x73, 0x73, 0x3e])]) });
+    const fetchText: typeof safeFetchText = (u, o) => safeFetchText(u, { ...o, resolve: async () => ['93.184.216.34'], request });
+    const out = await ask(createApi({ env, version: '1', allowedHosts: () => HOSTS, fetchText, features: PAY }), feedPath('https://example.com/feed'));
+    expect(out.status).toBe(400);
+    expect(out.body).not.toContain('<rss>');
   });
 
   it('an http feed: refused, nothing fetched', async () => {
