@@ -62,13 +62,13 @@ export function parseXml(source: string): Document {
 /** Turn HTML show notes into plain text. */
 export function plainText(html: string, max = 4000): string {
   if (!html) return '';
-  const doc = new DOMParser().parseFromString(`<body>${html.replace(/<(br|\/p|\/li|\/h\d)\s*\/?>/gi, '$&\n')}</body>`, 'text/html');
+  const doc = new DOMParser().parseFromString(`<body>${html.slice(0, max * 10).replace(/<(br|\/p|\/li|\/h\d)\s*\/?>/gi, '$&\n')}</body>`, 'text/html');
   return (doc.body.textContent ?? '').replace(/[ \t\f\v]+/g, ' ').replace(/\n\s*\n\s*/g, '\n\n').trim().slice(0, max);
 }
 
 /** http(s) addresses only; anything else (javascript:, data:) becomes ''. */
 export function safeUrl(value: string, base?: string): string {
-  if (!value) return '';
+  if (!value || value.length > 4096) return '';
   try {
     const u = new URL(value, base);
     return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : '';

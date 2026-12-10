@@ -88,11 +88,18 @@ export function groupCues(cues: Cue[], maxChars = 90): Cue[] {
   return out;
 }
 
+/** A day of speech is under this many lines. */
+export const MAX_CUES = 50_000;
+const MAX_CUE_TEXT = 1000;
+
+/** Within reason, whatever the file says: a hostile one must not freeze the page. */
+const capped = (cues: Cue[]): Cue[] => cues.slice(0, MAX_CUES).map((c) => (c.text.length > MAX_CUE_TEXT ? { ...c, text: c.text.slice(0, MAX_CUE_TEXT) } : c));
+
 export function parseTranscript(source: string, type: string): Cue[] {
   if (type === 'application/json') {
-    try { return groupCues(parseJsonTranscript(JSON.parse(source))); } catch { return []; }
+    try { return groupCues(capped(parseJsonTranscript(JSON.parse(source)))); } catch { return []; }
   }
-  return groupCues(parseTimedText(source));
+  return groupCues(capped(parseTimedText(source)));
 }
 
 /** The line being spoken at `time`: the last that has started (binary search). */

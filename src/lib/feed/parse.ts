@@ -9,6 +9,38 @@ import { attr, child, children, parseXml, plainText, safeUrl, text } from './xml
 export class FeedError extends Error {}
 
 export const MAX_EPISODES = 300;
+/** Parsing happens on the page: more than this would freeze it for seconds. Plenty for MAX_EPISODES. */
+export const MAX_FEED_CHARS = 5_000_000;
+const MAX_TITLE = 300;
+const MAX_GUID = 1000;
+
+/**
+ * A feed cut down to MAX_FEED_CHARS, at whole episodes. Shows with thousands of episodes have
+ * feeds of 10 MB and more; only the newest episodes are kept anyway. Those come first in nearly
+ * every feed, but if the dates say they are last, the end is kept instead.
+ */
+export function trimFeed(xml: string, max = MAX_FEED_CHARS): string {
+  if (xml.length <= max) return xml;
+  const first = xml.search(/<item[\s>]/i);
+  const last = xml.toLowerCase().lastIndexOf('</item>');
+  if (first < 0 || first > max || last < first) throw new FeedError('That feed is too big');
+  const dateAt = (from: number) => Date.parse(/<pubDate[^>]*>\s*(?:<!\[CDATA\[)?([^<\]]+)/i.exec(xml.slice(from, from + 100_000))?.[1]?.trim() ?? '');
+  const head = xml.slice(0, first), room = max - head.length;
+  const items = xml.slice(first, last + '</item>'.length), tail = xml.slice(last + '</item>'.length);
+  const lastItem = xml.toLowerCase().lastIndexOf('<item', last);
+  let kept: string;
+  if (dateAt(lastItem) > dateAt(first)) {
+    const end = items.slice(-room);
+    const start = end.search(/<item[\s>]/i);
+    kept = start < 0 ? '' : end.slice(start);
+  } else {
+    const start = items.slice(0, room);
+    kept = start.slice(0, start.toLowerCase().lastIndexOf('</item>') + '</item>'.length);
+  }
+  if (!/<\/item>$/i.test(kept)) throw new FeedError('That feed is too big');
+  // What follows the last episode closes the feed; it can hold channel details, but not megabytes.
+  return head + kept + (tail.length < 100_000 ? tail : '</channel></rss>');
+}
 
 /** "1:02:03", "62:03", "3723" or "3723.5" → seconds. */
 export function parseDuration(value: string): number {
@@ -56,7 +88,7 @@ function linkOf(el: Element, base: string): string {
 }
 
 function transcripts(el: Element, base: string): TranscriptLink[] {
-  return children(el, 'podcast', 'transcript').flatMap((t) => {
+  return children(el, 'podcast', 'transcript').slice(0, 20).flatMap((t) => {
     const url = safeUrl(attr(t, 'url'), base);
     if (!url) return [];
     const out: TranscriptLink = { url, type: attr(t, 'type').toLowerCase() };
@@ -78,8 +110,8 @@ function parseItem(item: Element, show: Show, base: string): Episode | null {
   const enclosureUrl = safeUrl(attr(enclosureEl, 'url'), base);
   if (!enclosureUrl) return null;
   const type = attr(enclosureEl, 'type').toLowerCase();
-  const guid = text(child(item, '', 'guid')) || enclosureUrl;
-  const title = text(child(item, '', 'title')) || text(child(item, 'itunes', 'title')) || 'Untitled episode';
+  const guid = text(child(item, '', 'guid')).slice(0, MAX_GUID) || enclosureUrl;
+  const title = (text(child(item, '', 'title')) || text(child(item, 'itunes', 'title'))).slice(0, MAX_TITLE) || 'Untitled episode';
   const date = Date.parse(text(child(item, '', 'pubDate')));
   const notes = text(child(item, 'content', 'encoded')) || text(child(item, '', 'description')) || text(child(item, 'itunes', 'summary'));
   const episode: Episode = {
@@ -114,14 +146,14 @@ export interface ParsedFeed {
 
 /** Parse a feed. `feedUrl` is the address it was subscribed by (the show's key). */
 export function parseFeed(xml: string, feedUrl: string): ParsedFeed {
-  const doc = parseXml(xml);
+  const doc = parseXml(trimFeed(xml));
   const channel = doc.querySelector('channel') ?? doc.getElementsByTagName('channel')[0];
   if (!channel) throw new FeedError('That is not a podcast feed');
   const show: Show = {
     key: feedUrl,
     feedUrl,
-    title: text(child(channel, '', 'title')) || 'Untitled podcast',
-    author: text(child(channel, 'itunes', 'author')) || text(child(channel, '', 'managingEditor')) || text(child(child(channel, 'itunes', 'owner'), 'itunes', 'name')),
+    title: text(child(channel, '', 'title')).slice(0, MAX_TITLE) || 'Untitled podcast',
+    author: (text(child(channel, 'itunes', 'author')) || text(child(channel, '', 'managingEditor')) || text(child(child(channel, 'itunes', 'owner'), 'itunes', 'name'))).slice(0, MAX_TITLE),
     image: image(channel, feedUrl),
     description: plainText(text(child(channel, '', 'description')) || text(child(channel, 'itunes', 'summary')), 2000),
     link: linkOf(channel, feedUrl),
