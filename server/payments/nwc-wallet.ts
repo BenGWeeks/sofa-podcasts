@@ -11,7 +11,7 @@ import { finalizeEvent, verifyEvent, type Event } from 'nostr-tools/pure';
 import * as nip04 from 'nostr-tools/nip04';
 import * as nip44 from 'nostr-tools/nip44';
 import { hexBytes, type NwcConnection } from './nwc-uri.ts';
-import { PaymentError, type KeysendRequest, type Wallet } from './wallet.ts';
+import { PaymentError, UNPAID_CODES, type KeysendRequest, type Wallet } from './wallet.ts';
 
 export const ALLOWED_METHODS = Object.freeze(['pay_keysend', 'pay_invoice', 'get_info', 'get_balance'] as const);
 export type NwcMethod = (typeof ALLOWED_METHODS)[number];
@@ -138,16 +138,17 @@ export class NwcWallet implements Wallet {
         } else if (type === 'EOSE' && sub === 'info' && !requestId) {
           ask();
         } else if (type === 'OK' && sub === requestId && requestId && msg[2] === false) {
-          done(new PaymentError('The relay would not pass the request on', 'refused'));
+          // The relay says no, but it had the request: it can't be proved that no wallet saw it.
+          done(new PaymentError('The relay would not pass the request on', 'unknown'));
         } else if (type === 'EVENT' && sub === 'answer' && requestId) {
           const e = payload as Event;
           if (!e || e.kind !== 23195 || e.pubkey !== conn.walletPubkey || !e.tags?.some((t) => t[0] === 'e' && t[1] === requestId) || !verifyEvent(e)) return;
           let answer: { result_type?: unknown; error?: { code?: unknown; message?: unknown } | null; result?: unknown };
           try { answer = JSON.parse(decrypt(conn, e.content)); } catch { return done(new PaymentError('The wallet sent an answer that could not be read', 'unknown')); }
           if (answer.error) {
-            const code = typeof answer.error.code === 'string' ? answer.error.code.slice(0, 32) : 'ERROR';
-            const message = typeof answer.error.message === 'string' ? answer.error.message.slice(0, 160) : 'The wallet refused';
-            return done(new PaymentError(`${code}: ${message}`, 'refused'));
+            // Only codes that mean "not paid" count as not paid. The wallet's own text is not kept.
+            const code = typeof answer.error.code === 'string' && UNPAID_CODES.has(answer.error.code) ? answer.error.code : undefined;
+            return done(code ? new PaymentError('The wallet did not pay', 'refused', code) : new PaymentError('The wallet answered with an error', 'unknown'));
           }
           if (answer.result_type !== method || !answer.result || typeof answer.result !== 'object') return done(new PaymentError('The wallet sent an unexpected answer', 'unknown'));
           done(null, answer.result as Record<string, unknown>);

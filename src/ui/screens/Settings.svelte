@@ -9,7 +9,6 @@
 
   const router = app.router;
   const BUDGETS = [0, 100, 500, 1000, 2100, 5000, 10000, 21000, 50000, 100000];
-  const RATES = [1, 2, 5, 10, 21, 50, 100];
   const MAXES = [10, 50, 100, 500, 1000, 2100, 5000, 10000];
 
   let opml = $state<{ folder: string; files: string[] } | null>(null);
@@ -54,7 +53,6 @@
   const settings = (update: Parameters<typeof payApi.settings>[0]) => app.walletCall(() => payApi.settings(update));
   const setBudget = (delta: number) => settings({ dailyBudgetSats: step(BUDGETS, app.wallet.dailyBudgetSats, delta) });
   const setMax = (delta: number) => settings({ maxPaymentSats: step(MAXES, app.wallet.maxPaymentSats, delta) });
-  const setRate = (delta: number) => settings({ satsPerMinute: step(RATES, app.wallet.satsPerMinute, delta) });
   if (PAYMENTS) void app.refreshWallet();
 
   async function togglePayments() {
@@ -65,7 +63,7 @@
     router.openDialog({
       kind: 'confirm',
       title: 'Switch payments on?',
-      body: `Sofa Podcasts may then pay up to ${sats(app.wallet.dailyBudgetSats)} in any 24 hours from your wallet, at most ${sats(app.wallet.maxPaymentSats)} at a time. Every boost still asks you first, and streaming sats only go to shows you switch it on for.`,
+      body: `Sofa Podcasts may then pay up to ${sats(app.wallet.dailyBudgetSats)} in any 24 hours from your wallet, at most ${sats(app.wallet.maxPaymentSats)} at a time, in tips (network fees not counted). Every boost still asks you first. Give the connection a budget of its own in your wallet app too.`,
       confirmLabel: 'Switch payments on',
       onConfirm: async () => { if (await settings({ enabled: true })) app.toast('Payments are on', 'ok'); },
     });
@@ -74,7 +72,11 @@
   function removeWallet() {
     router.openDialog({
       kind: 'confirm', title: 'Remove this wallet?', body: 'The TV deletes its connection to the wallet now, and payments from it stop. Boosts by QR code still work. To be sure, also delete the connection in your wallet app.', confirmLabel: 'Remove wallet', danger: true,
-      onConfirm: async () => { if (await app.walletCall(payApi.removeWallet)) app.toast('Wallet removed'); },
+      onConfirm: async () => {
+        if (!(await app.walletCall(payApi.removeWallet))) return;
+        // Removed at once; if its key could not be deleted yet, say so (the server keeps trying).
+        if (app.wallet.problem) app.toast(`Wallet removed. ${app.wallet.problem}`, 'error'); else app.toast('Wallet removed');
+      },
     });
   }
 
@@ -141,7 +143,7 @@
         <p class="muted small">
           {#if app.wallet.problem}{app.wallet.problem}
           {:else if app.wallet.configured}Added: {app.wallet.walletLabel}. Its key is kept {app.wallet.keptIn === 'keyring' ? 'in the desktop keyring' : 'in a file only this account can read'}.
-          {:else}For streaming sats, shows that need a wallet, and boosts with one press. Added from your phone with Nostr Wallet Connect.{/if}
+          {:else}For shows that need a wallet (keysend), and boosts with one press. Added from your phone with Nostr Wallet Connect.{/if}
         </p>
       </div>
       <!-- Add and Remove share a key, so the focus stays put when one becomes the other. -->
@@ -159,7 +161,7 @@
       <button class="btn" class:on={app.wallet.enabled} data-focusable data-key="w-enabled" onclick={togglePayments}>{app.wallet.enabled ? 'On' : 'Off'}</button>
     </div>
     <div class="item">
-      <div><h3>Daily budget</h3><p class="muted small">Paid in the last 24 hours: {sats(app.wallet.spentSats)}. Nothing more is paid until it falls below this.</p></div>
+      <div><h3>Daily budget</h3><p class="muted small">Tips, not counting network fees. Paid in the last 24 hours: {sats(app.wallet.spentSats)}. Nothing more is paid until it falls below this.</p></div>
       <div class="row stepper">
         <button class="btn" data-focusable data-key="b-down" onclick={() => setBudget(-1)} aria-label="Lower">−</button>
         <span class="value">{sats(app.wallet.dailyBudgetSats)}</span>
@@ -167,19 +169,11 @@
       </div>
     </div>
     <div class="item">
-      <div><h3>Largest payment</h3><p class="muted small">No single boost or streaming payment is bigger than this.</p></div>
+      <div><h3>Largest payment</h3><p class="muted small">Tips, not counting network fees. No single boost is bigger than this.</p></div>
       <div class="row stepper">
         <button class="btn" data-focusable data-key="m-down" onclick={() => setMax(-1)} aria-label="Lower">−</button>
         <span class="value">{sats(app.wallet.maxPaymentSats)}</span>
         <button class="btn" data-focusable data-key="m-up" onclick={() => setMax(1)} aria-label="Raise">+</button>
-      </div>
-    </div>
-    <div class="item">
-      <div><h3>Streaming rate</h3><p class="muted small">For shows you switch streaming on for (on the show's page).</p></div>
-      <div class="row stepper">
-        <button class="btn" data-focusable data-key="r-down" onclick={() => setRate(-1)} aria-label="Lower">−</button>
-        <span class="value">{sats(app.wallet.satsPerMinute)}/min</span>
-        <button class="btn" data-focusable data-key="r-up" onclick={() => setRate(1)} aria-label="Raise">+</button>
       </div>
     </div>
     {/if}

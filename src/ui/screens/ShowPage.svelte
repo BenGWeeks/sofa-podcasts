@@ -2,11 +2,9 @@
   import { untrack } from 'svelte';
   import { PAYMENTS } from '../../../shared/features.ts';
   import { app } from '../../lib/app.svelte.ts';
-  import { payApi } from '../../lib/api.ts';
   import type { ParsedFeed } from '../../lib/feed/parse.ts';
   import { focusAdded } from '../../lib/nav/focus.ts';
-  import { suggestedSatsPerMinute } from '../../lib/value.ts';
-  import { playEpisode, sats } from '../actions.ts';
+  import { playEpisode } from '../actions.ts';
   import Artwork from '../parts/Artwork.svelte';
   import EpisodeRow from '../parts/EpisodeRow.svelte';
   import Icon from '../parts/Icon.svelte';
@@ -36,8 +34,6 @@
   const show = $derived(parsed?.show);
   const episodes = $derived(show ? lib.episodes[show.key] ?? parsed?.episodes ?? [] : []);
   const subscribed = $derived(show ? lib.isSubscribed(show.key) : false);
-  const streaming = $derived(show ? app.wallet.streamingShows.includes(show.key) : false);
-  const suggested = $derived(suggestedSatsPerMinute(show?.value));
 
   async function toggleSubscribe() {
     if (!parsed || busy) return;
@@ -53,26 +49,7 @@
     } finally { busy = false; }
   }
 
-  function toggleStreaming() {
-    if (!show) return;
-    if (streaming) {
-      void app.walletCall(() => payApi.streaming(show.key, false)).then((ok) => { if (ok) app.toast('Streaming sats off for this show'); });
-      return;
-    }
-    if (!app.wallet.configured || !app.wallet.enabled) {
-      app.toast('Add a wallet and switch its payments on in Settings first', 'error');
-      return;
-    }
-    app.router.openDialog({
-      kind: 'confirm',
-      title: `Stream sats to ${show.title}?`,
-      body: `While you listen to this show, ${sats(app.wallet.satsPerMinute)} a minute go to its value recipients, sent every five minutes. The daily budget (${sats(app.wallet.dailyBudgetSats)}) still applies. Turn it off here at any time.`,
-      confirmLabel: 'Stream sats',
-      onConfirm: async () => {
-        if (await app.walletCall(() => payApi.streaming(show.key, true))) app.toast(`Streaming ${sats(app.wallet.satsPerMinute)}/min to ${show.title}`, 'ok');
-      },
-    });
-  }
+
 </script>
 
 <!-- aria-busy until the feed is in: the App then focuses Subscribe (or Play latest). -->
@@ -84,7 +61,7 @@
       <h1>{show?.title || title || 'Loading…'}</h1>
       {#if show?.description}<p class="desc clamp3 muted">{show.description}</p>{/if}
       {#if PAYMENTS && show?.value}
-        <p class="v4v"><span class="pill">⚡ Value for value</span> {show.value.recipients.length} recipient{show.value.recipients.length === 1 ? '' : 's'}{#if suggested} · suggests {sats(suggested)}/min{/if}</p>
+        <p class="v4v"><span class="pill">⚡ Value for value</span> {show.value.recipients.length} recipient{show.value.recipients.length === 1 ? '' : 's'}</p>
       {/if}
       {#if error}
         <p class="err">{error}</p>
@@ -96,9 +73,6 @@
           </button>
           {#if episodes[0]}
             <button class="btn" class:primary={subscribed} data-focusable data-autofocus={subscribed ? '' : undefined} data-key="show-latest" onclick={() => playEpisode(episodes[0]!, show)}><Icon name="play" />Play latest</button>
-          {/if}
-          {#if PAYMENTS && show.value}
-            <button class="btn" class:on={streaming} data-focusable data-key="show-stream" onclick={toggleStreaming}><Icon name="stream" />Streaming sats: {streaming ? 'On' : 'Off'}</button>
           {/if}
         </div>
       {/if}

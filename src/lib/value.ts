@@ -116,13 +116,6 @@ export function effectiveValue(show: ValueBlock | undefined, episode: ValueBlock
   return episode ?? show;
 }
 
-/** Suggested sats per minute, from the spec's BTC figure (0.00000005 BTC = 5 sats). */
-export function suggestedSatsPerMinute(block: ValueBlock | undefined): number | null {
-  if (!block?.suggested) return null;
-  const sats = Math.round(block.suggested * 100_000_000);
-  return sats >= 1 ? sats : null;
-}
-
 /**
  * Who a boost paid by QR code goes to: a code pays one recipient, so the Lightning address with
  * the largest split (not a fee, which is an app's cut). null: none of them has a Lightning

@@ -1,4 +1,4 @@
-/** Types for value-for-value payments, shared by the page and the server (server/payments/service.ts makes every payment). */
+/** Types for value-for-value payments, shared by the page and the server (server/payments/service.ts makes every wallet payment). */
 import type { ValueBlock } from '../src/lib/value.ts';
 
 export interface WalletStatus {
@@ -10,18 +10,15 @@ export interface WalletStatus {
   keptIn: 'keyring' | 'file' | null;
   /** Payments from the wallet are switched on (only ever from the Settings screen). */
   enabled: boolean;
-  /** At most this much in any 24 hours. */
+  /** At most this much in tips in any 24 hours (network fees not counted). */
   dailyBudgetSats: number;
-  /** Paid in the last 24 hours. */
+  /** Paid, or not yet known to be unpaid, in the last 24 hours. */
   spentSats: number;
-  /** No single payment is bigger than this. */
+  /** No single boost is bigger than this (network fees not counted). */
   maxPaymentSats: number;
-  satsPerMinute: number;
-  /** Shows (by key) whose listener opted in to streaming sats. */
-  streamingShows: string[];
   /** The phone's add-wallet page is open. */
   pairing?: boolean;
-  /** The saved settings could not be read: nothing is paid until that is fixed. */
+  /** Something stops payments, or needs the owner to know (said on the Settings screen). */
   problem?: string | null;
 }
 
@@ -29,7 +26,6 @@ export interface WalletSettingsUpdate {
   enabled?: boolean;
   dailyBudgetSats?: number;
   maxPaymentSats?: number;
-  satsPerMinute?: number;
 }
 
 /** POST /api/wallet/pairing: the address of the one-time page the phone opens. */
@@ -49,10 +45,14 @@ export interface QrInvoice {
   invoice: string;
   /** Who it pays: one recipient, the Lightning address with the largest split. */
   recipient: string;
+  /** That recipient's Lightning address. */
+  address: string;
   sats: number;
-  /** When the invoice expires (ms). The code is hidden then. */
-  expiresAt: number;
-  /** The recipient can say when it is paid (LUD-21). */
+  /** From now (relative, so the TV's clock doesn't matter): when the invoice expires. */
+  expiresInMs: number;
+  /** From now: how long the code is shown (at most ten minutes, never past the invoice). */
+  showForMs: number;
+  /** The recipient can prove it is paid (LUD-21 with a preimage). */
   verifiable: boolean;
 }
 
@@ -76,35 +76,39 @@ export interface BoostRequest {
   meta: PaymentMeta;
 }
 
+export interface PreparedSplit {
+  name: string;
+  /** The node key or Lightning address it goes to. */
+  address: string;
+  sats: number;
+  type: 'node' | 'lnaddress';
+}
+
 export interface PreparedPayment {
   /** Single-use, short-lived: the only thing that can make the prepared payment happen. */
   confirmId: string;
   totalSats: number;
-  splits: { name: string; sats: number; type: 'node' | 'lnaddress' }[];
+  /** Exactly what Send pays: Lightning-address invoices are already fetched and checked. */
+  splits: PreparedSplit[];
   budgetLeftSats: number;
-  expiresAt: number;
 }
 
-export interface StreamRequest {
-  showKey: string;
-  minutes: number;
-  value: ValueBlock;
-  meta: PaymentMeta;
-}
+/** paid: the wallet said so. unpaid: certainly not paid. unknown: it may have gone through. */
+export type OutcomeStatus = 'paid' | 'unpaid' | 'unknown';
 
 export interface PaymentOutcome {
   name: string;
+  address: string;
   sats: number;
-  ok: boolean;
-  error?: string;
+  status: OutcomeStatus;
+  /** A fixed message from this app (never a wallet's own text). */
+  note?: string;
 }
 
 export interface PaymentResult {
   paidSats: number;
+  /** Sats that may have gone: they stay counted against the budget. */
+  unknownSats: number;
   outcomes: PaymentOutcome[];
   budgetLeftSats: number;
-}
-
-export interface StreamResult extends Partial<PaymentResult> {
-  skipped?: string;
 }

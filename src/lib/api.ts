@@ -1,8 +1,12 @@
 /** Calls to the app's small local server (server/api.ts). */
 import { CLIENT_HEADER, type ChartId, type DictationReply, type PodcastSummary, type ServerConfig } from '../../shared/api.ts';
-import type { BoostRequest, PairingReply, PaymentResult, PreparedPayment, QrBoostRequest, QrInvoice, StreamRequest, StreamResult, WalletSettingsUpdate, WalletStatus } from '../../shared/payments.ts';
+import type { BoostRequest, PairingReply, PaymentResult, PreparedPayment, QrBoostRequest, QrInvoice, WalletSettingsUpdate, WalletStatus } from '../../shared/payments.ts';
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  /** The HTTP status; 0 when the server could not be reached. */
+  readonly status: number;
+  constructor(message: string, status = 0) { super(message); this.status = status; }
+}
 
 async function get(path: string, init: RequestInit = {}): Promise<Response> {
   let res: Response;
@@ -12,7 +16,7 @@ async function get(path: string, init: RequestInit = {}): Promise<Response> {
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try { message = ((await res.json()) as { error?: string }).error ?? message; } catch { /* not JSON */ }
-    throw new ApiError(message);
+    throw new ApiError(message, res.status);
   }
   return res;
 }
@@ -44,12 +48,12 @@ export const payApi = {
   removeWallet: () => call<WalletStatus>('DELETE', '/api/wallet'),
   openPairing: () => call<PairingReply>('POST', '/api/wallet/pairing'),
   closePairing: () => call<WalletStatus>('DELETE', '/api/wallet/pairing'),
+  /** The add-wallet screen is still there (the phone's page closes a few seconds after it stops asking). */
+  renewPairing: () => call<WalletStatus>('POST', '/api/wallet/pairing/renew'),
   settings: (update: WalletSettingsUpdate) => call<WalletStatus>('POST', '/api/wallet/settings', update),
-  streaming: (showKey: string, on: boolean) => call<WalletStatus>('POST', '/api/wallet/streaming', { showKey, on }),
   prepareBoost: (req: BoostRequest) => call<PreparedPayment>('POST', '/api/boost/prepare', req),
   confirmBoost: (confirmId: string) => call<PaymentResult>('POST', '/api/boost/confirm', { confirmId }),
   cancelBoost: (confirmId: string) => call<{ ok: true }>('POST', '/api/boost/cancel', { confirmId }),
-  stream: (req: StreamRequest) => call<StreamResult>('POST', '/api/stream', req),
   qrInvoice: (req: QrBoostRequest) => call<QrInvoice>('POST', '/api/qr/invoice', req),
   qrPaid: (id: string) => call<{ paid: boolean | null }>('GET', `/api/qr/paid?id=${encodeURIComponent(id)}`),
 };

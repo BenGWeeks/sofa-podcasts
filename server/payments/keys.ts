@@ -10,21 +10,39 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 
 export interface KeyStore {
   readonly kind: 'keyring' | 'file';
-  /** null: there is no key (yet). Throws if the store can't be reached. */
+  /** null: there is no key (or the store can't be reached). */
   get(): Promise<Buffer | null>;
-  /** A new key, saved. Throws if it could not be saved. */
+  /** A new key, saved (replacing any old one). Throws if it could not be saved. */
   create(): Promise<Buffer>;
+  /** Delete the key. Throws unless it is certainly gone. */
   forget(): Promise<void>;
 }
 
 const ATTRIBUTES = ['application', 'sofa-podcasts', 'purpose', 'wallet-key'];
 const KEY = /^[A-Za-z0-9+/]{43}=$/;
 
-function secretTool(args: string[], input?: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = execFile('secret-tool', args, { timeout: 15_000, maxBuffer: 4096 }, (error, stdout) => (error ? reject(new Error('The keyring did not answer')) : resolve(stdout)));
+interface ToolResult { ok: boolean; stdout: string; stderr: string }
+
+function run(args: string[], input?: string): Promise<ToolResult> {
+  return new Promise((resolve) => {
+    const child = execFile('secret-tool', args, { timeout: 15_000, maxBuffer: 4096 }, (error, stdout, stderr) => resolve({ ok: !error, stdout: String(stdout), stderr: String(stderr) }));
     child.stdin?.end(input ?? '');
   });
+}
+
+async function secretTool(args: string[], input?: string): Promise<string> {
+  const r = await run(args, input);
+  if (!r.ok) throw new Error('The keyring did not answer');
+  return r.stdout;
+}
+
+/** The key, null when the keyring has none; throws when the keyring can't be asked. */
+async function lookup(): Promise<Buffer | null> {
+  const r = await run(['lookup', ...ATTRIBUTES]);
+  // secret-tool says nothing and fails when there is no such item; anything on stderr is a real problem.
+  if (!r.ok) { if (r.stderr.trim()) throw new Error('The keyring did not answer'); return null; }
+  const out = r.stdout.trim();
+  return KEY.test(out) ? Buffer.from(out, 'base64') : null;
 }
 
 /** The desktop keyring, as the account running the server reaches it. */
@@ -32,20 +50,20 @@ export function keyringKeys(): KeyStore {
   return {
     kind: 'keyring',
     async get() {
-      let out: string;
-      try { out = (await secretTool(['lookup', ...ATTRIBUTES])).trim(); } catch { return null; } // none, or no keyring
-      return KEY.test(out) ? Buffer.from(out, 'base64') : null;
+      try { return await lookup(); } catch { return null; }
     },
     async create() {
       if (!process.env.DBUS_SESSION_BUS_ADDRESS) throw new Error('No desktop session to find a keyring in');
       const key = randomBytes(32);
       await secretTool(['store', '--label=Sofa Podcasts wallet key', ...ATTRIBUTES], key.toString('base64'));
       // Read back: a keyring that took it but can't give it back is no keyring.
-      if (!(await this.get())?.equals(key)) throw new Error('The keyring did not keep the key');
+      if (!(await lookup())?.equals(key)) throw new Error('The keyring did not keep the key');
       return key;
     },
     async forget() {
-      await secretTool(['clear', ...ATTRIBUTES]).catch(() => undefined);
+      await run(['clear', ...ATTRIBUTES]);
+      // Only gone when the keyring says it has none.
+      if (await lookup() !== null) throw new Error('The keyring still has the key');
     },
   };
 }

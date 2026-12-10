@@ -14,7 +14,6 @@ import type { BoostRequest, PaymentMeta, PaymentResult, PreparedPayment, WalletS
 import { Player } from './player/player.svelte.ts';
 import { publicGuid, publicLink, publicShowGuid } from './public-links.ts';
 import type { Episode, Show } from './types.ts';
-import { effectiveValue } from './value.ts';
 
 declare const __APP_VERSION__: string;
 export const VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev';
@@ -25,9 +24,6 @@ export interface Toast {
   tone: 'info' | 'ok' | 'error';
 }
 
-/** Streaming sats are sent in batches: every five minutes of listening, and when playback stops. */
-export const STREAM_BATCH_SECONDS = 300;
-
 export const FEED_RETRY_MS = 60_000;
 const FEED_RETRIES = 5;
 
@@ -37,7 +33,7 @@ class App {
   config = $state<ServerConfig>({ discovery: 'itunes', nostrRelays: DEFAULT_RELAYS, dictation: false, version: VERSION });
   toasts = $state<Toast[]>([]);
   /** As the server last said (payments are made there). */
-  wallet = $state<WalletStatus>({ configured: false, walletLabel: null, keptIn: null, enabled: false, dailyBudgetSats: 1000, spentSats: 0, maxPaymentSats: 500, satsPerMinute: 10, streamingShows: [] });
+  wallet = $state<WalletStatus>({ configured: false, walletLabel: null, keptIn: null, enabled: false, dailyBudgetSats: 1000, spentSats: 0, maxPaymentSats: 500 });
   nostrPaired = $state(false);
   nostrApproved = $state(false);
   nostrShareStatus = $state(false);
@@ -53,9 +49,6 @@ class App {
 
   #toastId = 0;
   #retryTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Seconds listened per show since the last stream payment. */
-  #streamSeconds = new Map<string, number>();
-  #lastTickAt = 0;
 
   constructor() {
     // The browser keeps nothing about payments: an earlier version's settings (and any wallet) go.
@@ -69,8 +62,8 @@ class App {
     });
     this.player = new Player(this.library, {
       tick: (p) => this.#onTick(p),
-      paused: (p) => { this.#flushStream(p.episode, p.show); this.status.paused(); },
-      stopped: (_p, episode, show) => { this.#flushStream(episode, show); void this.status.stopped(); },
+      paused: () => { this.status.paused(); },
+      stopped: () => { void this.status.stopped(); },
     });
     this.#syncNostr();
   }
@@ -162,9 +155,6 @@ class App {
   }
 
   #onTick(p: Player): void {
-    const now = Date.now();
-    const elapsed = this.#lastTickAt ? Math.min(15, (now - this.#lastTickAt) / 1000) : 5;
-    this.#lastTickAt = now;
     const episode = p.episode, show = p.show;
     if (!episode) return;
     // Now listening (posts only if sharing is on; the controller avoids repeats).
@@ -173,28 +163,6 @@ class App {
       by: show?.title ?? '',
       remainingSeconds: (Math.max(0, (p.duration || episode.duration) - p.position)) / (p.rate || 1),
     });
-    // Streaming sats.
-    if (!this.#streamable(episode, show)) return;
-    const total = (this.#streamSeconds.get(episode.showKey) ?? 0) + elapsed;
-    this.#streamSeconds.set(episode.showKey, total);
-    if (total >= STREAM_BATCH_SECONDS) this.#flushStream(episode, show);
-  }
-
-  #streamable(episode: Episode | null, show: Show | undefined): boolean {
-    return PAYMENTS && !!episode && this.wallet.enabled && this.wallet.streamingShows.includes(episode.showKey) && !!effectiveValue(show?.value, episode.value);
-  }
-
-  #flushStream(episode: Episode | null, show: Show | undefined): void {
-    this.#lastTickAt = 0;
-    if (!episode || !this.#streamable(episode, show)) return;
-    const seconds = this.#streamSeconds.get(episode.showKey) ?? 0;
-    if (seconds < 60) return;
-    this.#streamSeconds.set(episode.showKey, 0);
-    const value = effectiveValue(show?.value, episode.value)!;
-    payApi.stream({ showKey: episode.showKey, minutes: seconds / 60, value, meta: this.meta(episode, show) })
-      .then((r) => { if (r.paidSats) this.toast(`Streamed ${r.paidSats} sats to ${show?.title ?? 'this show'}`, 'ok'); })
-      .catch((e) => this.toast((e as Error).message, 'error'))
-      .finally(() => void this.refreshWallet());
   }
 
   // --- Nostr ---

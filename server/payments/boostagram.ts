@@ -1,5 +1,5 @@
 /**
- * Keysend TLV records for a boost or a stream payment (bLIP-10 record 7629169: a JSON
+ * Keysend TLV records for a boost (bLIP-10 record 7629169: a JSON
  * "boostagram" the podcaster's app shows), plus a recipient's own customKey/customValue.
  */
 import type { PaymentMeta } from '../../shared/payments.ts';
@@ -14,7 +14,7 @@ export function hexUtf8(text: string): string {
 }
 
 export interface BoostagramInput {
-  action: 'boost' | 'stream';
+  action: 'boost';
   meta: PaymentMeta;
   recipient: ValueRecipient;
   sats: number;

@@ -1,13 +1,15 @@
 <script lang="ts">
   /**
    * A boost. By default it is paid by QR code: the server asks the show's Lightning address for
-   * an invoice, the TV shows it, and the phone's wallet pays it (approved there). The code is
-   * hidden when it expires, on Back and on Home. With a wallet added and switched on, "Pay from
-   * wallet" reviews exactly who gets what; that review's Send is the only thing that pays, through
-   * the single-use confirmation the server handed out for it.
+   * an invoice (checked in full there), the TV shows it, and the phone's wallet pays it (approved
+   * there). The code is hidden when its time is up (timed on this PC's monotonic clock, not its
+   * wall clock), on Back and on Home. "Paid" is said only with the recipient's proof. With a
+   * wallet added and switched on, "Pay from wallet" reviews exactly who gets what, at which
+   * address; that review's Send is the only thing that pays, through the single-use confirmation
+   * the server handed out for it.
    */
   import { onMount, untrack } from 'svelte';
-  import { payApi } from '../../lib/api.ts';
+  import { ApiError, payApi } from '../../lib/api.ts';
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import type { PaymentResult, PreparedPayment, QrInvoice } from '../../../shared/payments.ts';
@@ -29,7 +31,10 @@
   let alsoNostr = $state(false);
   let step = $state<'choose' | 'qr' | 'paid' | 'review' | 'sending' | 'done'>('choose');
   let invoice = $state<QrInvoice | null>(null);
-  let now = $state(Date.now());
+  /** performance.now() times: when the code goes, and when its invoice expires. */
+  let showUntil = 0;
+  let invoiceUntil = 0;
+  let now = $state(performance.now());
   let busy = $state(false);
   let prepared = $state<PreparedPayment | null>(null);
   let result = $state<PaymentResult | null>(null);
@@ -38,7 +43,7 @@
   let gone = false;
 
   const wallet = $derived(app.wallet.configured && app.wallet.enabled);
-  const left = $derived(invoice ? Math.max(0, Math.ceil((invoice.expiresAt - now) / 1000)) : 0);
+  const left = $derived(invoice ? Math.max(0, Math.ceil((showUntil - now) / 1000)) : 0);
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
   function editMessage() {
@@ -48,22 +53,27 @@
     });
   }
 
-  /** The invoice for the phone to pay. */
+  /** The invoice for the phone to pay. The amount and message can't change while it is fetched. */
   async function showCode() {
     error = '';
     busy = true;
+    const asked = { amount, message };
     try {
       const got = await payApi.qrInvoice({ sats: amount, message, value });
-      if (gone) return;
+      const at = performance.now();
+      if (gone || asked.amount !== amount || asked.message !== message || got.sats !== amount) return;
+      if (got.showForMs <= 0 || got.expiresInMs <= 0) { error = 'That invoice had already expired. Try again.'; return; }
+      showUntil = at + got.showForMs;
+      invoiceUntil = at + got.expiresInMs;
+      now = at;
       invoice = got;
-      now = Date.now();
       step = 'qr';
     } catch (e) {
       error = (e as Error).message;
     } finally { busy = false; }
   }
 
-  /** Expired, Back or Home: the code is not shown again. */
+  /** Time up, Back or Home: the code is not shown again. */
   function hideCode(next: typeof step = 'choose') {
     invoice = null;
     if (step === 'qr') step = next;
@@ -72,9 +82,11 @@
   async function review() {
     error = '';
     busy = true;
+    const asked = { amount, message };
     try {
-      prepared = await app.prepareBoost({ sats: amount, message, value: value!, meta: app.meta(episode, show) });
-      if (gone) { void payApi.cancelBoost(prepared.confirmId).catch(() => undefined); return; }
+      const got = await app.prepareBoost({ sats: amount, message, value: value!, meta: app.meta(episode, show) });
+      if (gone || asked.amount !== amount || asked.message !== message || got.totalSats > amount) { void payApi.cancelBoost(got.confirmId).catch(() => undefined); return; }
+      prepared = got;
       step = 'review';
     } catch (e) {
       error = (e as Error).message;
@@ -100,7 +112,9 @@
           .catch((e) => { noteStatus = `Not posted to Nostr: ${(e as Error).message}`; });
       }
     } catch (e) {
-      error = (e as Error).message;
+      // 400: refused before anything was sent. Anything else (the server unreachable or failing
+      // part-way): it can't be known whether money moved.
+      error = e instanceof ApiError && e.status === 400 ? e.message : 'Not sure this went through: check your wallet before trying again.';
       prepared = null;
       step = 'choose';
     }
@@ -130,9 +144,13 @@
     document.addEventListener('visibilitychange', hidden);
     let asking = false;
     const timer = setInterval(async () => {
-      now = Date.now();
+      now = performance.now();
       if (!invoice) return;
-      if (left <= 0) { hideCode(); error = 'That code expired, so nothing can be paid with it. Make a new one if you like.'; return; }
+      if (now >= showUntil) {
+        hideCode();
+        error = now >= invoiceUntil ? 'That invoice expired: nothing can be paid with it now. Make a new code if you like.' : 'Code hidden. If you haven’t paid it, make a new code.';
+        return;
+      }
       // The recipient can say when it is paid (LUD-21): ask every few seconds.
       if (!invoice.verifiable || asking || Math.floor(now / 1000) % 3) return;
       asking = true;
@@ -156,16 +174,16 @@
     </div>
   {:else if step === 'choose'}
     <p class="muted">
-      {#if recipient}Boost to <b>{recipient.name || recipient.address}</b>, paid with your phone’s wallet.{:else}Paid from your wallet.{/if}
+      {#if recipient}Boost to <b>{recipient.name || recipient.address}</b> ({recipient.address}), paid with your phone’s wallet.{:else}Paid from your wallet.{/if}
       {#if wallet}From the wallet, it is split between {value.recipients.length} recipient{value.recipients.length === 1 ? '' : 's'} as the show asks.{/if}
     </p>
     <div class="row amounts">
       {#each AMOUNTS as a (a)}
-        <button class="btn amount" class:on={amount === a} data-focusable data-autofocus={a === amount ? '' : undefined} onclick={() => (amount = a)}>{a.toLocaleString('en')}</button>
+        <button class="btn amount" class:on={amount === a} data-focusable data-autofocus={a === amount ? '' : undefined} disabled={busy} onclick={() => (amount = a)}>{a.toLocaleString('en')}</button>
       {/each}
     </div>
     <div class="row">
-      <button class="btn" data-focusable onclick={editMessage}><Icon name="transcript" />{message ? `“${message.slice(0, 40)}${message.length > 40 ? '…' : ''}”` : 'Add a message'}</button>
+      <button class="btn" data-focusable disabled={busy} onclick={editMessage}><Icon name="transcript" />{message ? `“${message.slice(0, 40)}${message.length > 40 ? '…' : ''}”` : 'Add a message'}</button>
       {#if wallet && app.nostrPaired && app.nostrApproved}
         <button class="btn" class:on={alsoNostr} data-focusable onclick={() => (alsoNostr = !alsoNostr)}>Also post on Nostr: {alsoNostr ? 'Yes' : 'No'}</button>
       {/if}
@@ -181,8 +199,9 @@
       <QrCode text={`lightning:${invoice.invoice}`.toUpperCase()} />
       <div class="side">
         <p>Boost to <b>{invoice.recipient}</b>: <b class="amt">{sats(invoice.sats)}</b></p>
+        <p class="muted small address">{invoice.address}</p>
         <p class="muted">Scan it with your phone’s wallet and approve it there.</p>
-        <p class="muted small">{invoice.verifiable ? 'This screen will say when it is paid.' : 'Paid on your phone? Thanks!'} The code goes in {clock(left)}.</p>
+        <p class="muted small">{invoice.verifiable ? 'This screen will say when the recipient confirms it is paid.' : 'Paid on your phone? Thanks!'} The code goes in {clock(left)}.</p>
         <button class="btn" data-focusable data-autofocus data-key="boost-qr-done" onclick={close}>{invoice.verifiable ? 'Cancel' : 'Done'}</button>
       </div>
     </div>
@@ -192,10 +211,10 @@
   {:else if step === 'review' && prepared}
     <p>Send <b class="amt">{sats(prepared.totalSats)}</b> to {show?.title ?? 'this show'}?</p>
     <ul class="splits">
-      {#each prepared.splits as s, i (i)}<li><span>{s.name}</span><span>{sats(s.sats)}</span></li>{/each}
+      {#each prepared.splits as s, i (i)}<li><span>{s.name} <span class="muted small address">{s.type === 'node' ? `${s.address.slice(0, 10)}…${s.address.slice(-6)}` : s.address}</span></span><span>{sats(s.sats)}</span></li>{/each}
     </ul>
     {#if message}<p class="muted">Message: “{message}”</p>{/if}
-    <p class="muted small">Left in the daily budget after this: {sats(prepared.budgetLeftSats - prepared.totalSats)}. Lightning payments can't be undone.</p>
+    <p class="muted small">Left in the daily budget after this: {sats(prepared.budgetLeftSats - prepared.totalSats)} (tips, not counting network fees). Lightning payments can't be undone.</p>
     <div class="row">
       <!-- Back has focus first: OK alone never sends money. -->
       <button class="btn" data-focusable data-autofocus onclick={backToChoose}>Back</button>
@@ -204,9 +223,9 @@
   {:else if step === 'sending'}
     <p class="muted">Sending through your wallet…</p>
   {:else if result}
-    <p>{result.paidSats ? `Sent ${sats(result.paidSats)}. Thank you for supporting the show.` : 'Nothing was sent.'}</p>
+    <p>{result.unknownSats ? 'Not sure all of it went through: check your wallet before trying again.' : result.paidSats ? `Sent ${sats(result.paidSats)}. Thank you for supporting the show.` : 'Not paid.'}</p>
     <ul class="splits">
-      {#each result.outcomes as o, i (i)}<li class:bad={!o.ok}><span>{o.name}</span><span>{o.ok ? sats(o.sats) : o.error}</span></li>{/each}
+      {#each result.outcomes as o, i (i)}<li class:bad={o.status !== 'paid'}><span>{o.name}</span><span>{o.status === 'paid' ? sats(o.sats) : `${sats(o.sats)}: ${o.note}`}</span></li>{/each}
     </ul>
     {#if noteStatus}<p class="muted small">{noteStatus}</p>{/if}
     <button class="btn primary" data-focusable data-autofocus onclick={close}>Done</button>
@@ -222,5 +241,6 @@
   .splits { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
   .splits li { display: flex; justify-content: space-between; gap: 2rem; padding: 0.8rem 1.4rem; border-radius: 0.8rem; background: var(--bg); }
   .bad { color: var(--danger); }
+  .address { overflow-wrap: anywhere; }
   .err { color: var(--danger); }
 </style>

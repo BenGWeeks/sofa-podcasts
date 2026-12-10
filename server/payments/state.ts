@@ -3,10 +3,13 @@
  * by the page: a cleared browser profile changes nothing here.
  */
 
+/** One payment against the budget. */
 export interface Spend {
-  /** When, on the payment clock (server/payments/clock.ts). */
-  at: number;
+  id: string;
+  /** Paid, or may have been paid (sats that were certainly not paid are taken off). */
   sats: number;
+  /** When it was finished, on the payment clock (server/payments/clock.ts); null while it is being paid. */
+  doneAt: number | null;
 }
 
 export interface PaymentState {
@@ -15,9 +18,7 @@ export interface PaymentState {
   /** null: the default (DAILY_BUDGET_SATS from .env, else 1000). */
   dailyBudgetSats: number | null;
   maxPaymentSats: number;
-  satsPerMinute: number;
-  streamingShows: string[];
-  /** The last 24 hours' payments. */
+  /** Every payment that still counts: being paid, or finished in the last 24 hours. */
   spends: Spend[];
 }
 
@@ -25,13 +26,10 @@ export const DEFAULT_STATE: PaymentState = {
   paymentsEnabled: false,
   dailyBudgetSats: null,
   maxPaymentSats: 500,
-  satsPerMinute: 10,
-  streamingShows: [],
   spends: [],
 };
 
 export const MAX_DAILY_BUDGET = 1_000_000;
-const MAX_SPENDS = 10_000;
 
 export interface StateStore {
   get(): PaymentState;
@@ -41,19 +39,18 @@ export interface StateStore {
 
 const whole = (v: unknown, min: number, max: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
 
-/** Only known fields with valid values: anything else in the file is dropped. */
+/** Only known fields with valid values: anything else in the file is dropped. Every spend is kept. */
 export function sanitise(raw: unknown): PaymentState {
-  const s: PaymentState = { ...DEFAULT_STATE, streamingShows: [], spends: [] };
+  const s: PaymentState = { ...DEFAULT_STATE, spends: [] };
   if (!raw || typeof raw !== 'object') return s;
   const r = raw as Record<string, unknown>;
   s.paymentsEnabled = r.paymentsEnabled === true;
   if (whole(r.dailyBudgetSats, 0, MAX_DAILY_BUDGET)) s.dailyBudgetSats = r.dailyBudgetSats;
   if (whole(r.maxPaymentSats, 1, MAX_DAILY_BUDGET)) s.maxPaymentSats = r.maxPaymentSats;
-  if (whole(r.satsPerMinute, 1, 1000)) s.satsPerMinute = r.satsPerMinute;
-  if (Array.isArray(r.streamingShows)) s.streamingShows = r.streamingShows.filter((k): k is string => typeof k === 'string' && k.length <= 2048 && /^https?:\/\//i.test(k)).slice(0, 500);
   if (Array.isArray(r.spends)) {
-    s.spends = r.spends.filter((x): x is Spend => !!x && typeof x === 'object' && Number.isFinite((x as Spend).at) && whole((x as Spend).sats, 1, MAX_DAILY_BUDGET))
-      .map(({ at, sats }) => ({ at, sats })).slice(-MAX_SPENDS);
+    s.spends = r.spends.filter((x): x is Spend => !!x && typeof x === 'object' && typeof (x as Spend).id === 'string' && (x as Spend).id.length <= 64
+      && whole((x as Spend).sats, 1, MAX_DAILY_BUDGET) && ((x as Spend).doneAt === null || Number.isFinite((x as Spend).doneAt)))
+      .map(({ id, sats, doneAt }) => ({ id, sats, doneAt }));
   }
   return s;
 }

@@ -41,13 +41,11 @@ describe('payments are locked off in this version', () => {
   it('even with a wallet, the service refuses everything and calls nothing', async () => {
     const wallet = new MockWallet();
     const getJson = vi.fn();
-    const service = new PaymentService({ state: memoryStateStore(OLD), wallet: () => ({ label: 'x', keptIn: 'file', open: async () => wallet }), defaultDailyBudget: 1000, getJson, appVersion: 't' });
+    const service = new PaymentService({ state: memoryStateStore(OLD), wallet: () => ({ label: 'x', keptIn: 'file', generation: 1, open: async () => wallet }), defaultDailyBudget: 1000, getJson, appVersion: 't' });
     expect(service.status()).toMatchObject({ enabled: false });
-    expect(() => service.prepareBoost({ sats: 100, value, meta })).toThrow(/cannot make payments/);
+    await expect(service.prepareBoost({ sats: 100, value, meta })).rejects.toThrow(/cannot make payments/);
     await expect(service.confirm('id-1')).rejects.toThrow(/cannot make payments/);
-    await expect(service.stream({ showKey: 'https://example.com/feed', minutes: 5, value, meta })).rejects.toThrow(/cannot make payments/);
     expect(() => service.updateSettings({ enabled: true })).toThrow(/cannot make payments/);
-    expect(() => service.setStreaming('https://example.com/feed', true)).toThrow(/cannot make payments/);
     expect(wallet.calls).toHaveLength(0);
     expect(getJson).not.toHaveBeenCalled();
   });
@@ -74,9 +72,9 @@ describe('payments are locked off in this version', () => {
     expect(JSON.stringify({ ...localStorage })).not.toMatch(/walletconnect|bbbb/);
     await app.start();
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
-    expect(app.wallet).toMatchObject({ configured: false, enabled: false, streamingShows: [] });
+    expect(app.wallet).toMatchObject({ configured: false, enabled: false });
 
-    // Listen to a show it was streaming to, well past a batch.
+    // Listen to a show an earlier version was streaming to, for a quarter of an hour.
     const show = { key: 'https://example.com/feed', feedUrl: 'https://example.com/feed', title: 'Show', author: '', image: '', description: '', link: '', value } as Show;
     const episode = { id: 'e', showKey: show.key, guid: 'e', title: 'One', description: '', pubDate: 0, duration: 3600, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false } as Episode;
     const media = Object.assign(new EventTarget(), { src: '', currentTime: 0, duration: 3600, paused: true, error: null, playbackRate: 1, defaultPlaybackRate: 1, readyState: 0, play: async () => { media.paused = false; }, pause: () => { media.paused = true; media.dispatchEvent(new Event('pause')); } });

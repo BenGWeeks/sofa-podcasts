@@ -42,13 +42,13 @@ describe('wallet pairing session', () => {
   let logs: string[];
   let consoleLines: string[];
   let sessions: PairingSession[];
-  let add: ReturnType<typeof vi.fn<(uri: string) => Promise<AddResult>>>;
+  let add: ReturnType<typeof vi.fn<(uri: string, stillWanted: () => boolean) => Promise<AddResult>>>;
   let onAdded: ReturnType<typeof vi.fn<() => void>>;
   let onClosed: ReturnType<typeof vi.fn<(reason: PairingCloseReason) => void>>;
 
   beforeEach(() => {
     logs = []; consoleLines = []; sessions = [];
-    add = vi.fn<(uri: string) => Promise<AddResult>>(async () => ({ ok: true, label: 'abcdef01…' }));
+    add = vi.fn<(uri: string, stillWanted: () => boolean) => Promise<AddResult>>(async () => ({ ok: true, label: 'abcdef01…' }));
     onAdded = vi.fn<() => void>();
     onClosed = vi.fn<(reason: PairingCloseReason) => void>();
     for (const m of ['log', 'info', 'warn', 'error', 'debug'] as const) {
@@ -116,12 +116,27 @@ describe('wallet pairing session', () => {
     expect(r.status).toBe(200);
     expectStrictHeaders(r);
     expect(r.body).toContain('Added: you can close this page');
-    expect(add).toHaveBeenCalledExactlyOnceWith(NWC);
+    expect(add).toHaveBeenCalledExactlyOnceWith(NWC, expect.any(Function));
     expect(onAdded).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(onClosed).toHaveBeenCalledWith('added'));
     expect(s.isOpen).toBe(false);
     await expect(send(s.port, path(s))).rejects.toThrow(); // nothing listens any more
     expect(logs).toEqual([`Wallet pairing: open on 127.0.0.1:${s.port}`, 'Wallet pairing: added', 'Wallet pairing: closed (added)']);
+  });
+
+  it('a pairing closed on the TV while the wallet is being saved tells the saver not to keep it', async () => {
+    let stillWanted: (() => boolean) | null = null;
+    let finish!: () => void;
+    add.mockImplementation((_uri, wanted) => { stillWanted = wanted; return new Promise((ok) => { finish = () => ok({ ok: false, message: 'Adding the wallet was cancelled on the TV' }); }); });
+    const s = await open();
+    const reply = send(s.port, path(s), form(NWC));
+    await vi.waitFor(() => expect(stillWanted).not.toBeNull());
+    expect(stillWanted!()).toBe(true);
+    s.close('left');
+    expect(stillWanted!()).toBe(false);
+    finish();
+    await reply.catch(() => undefined);
+    expect(onAdded).not.toHaveBeenCalled();
   });
 
   it('refuses what is not a wallet connection, with tries left, without adding', async () => {
@@ -233,8 +248,8 @@ describe('one pairing session at a time', () => {
   beforeEach(() => { vi.spyOn(console, 'log').mockImplementation(() => undefined); });
   afterEach(() => vi.restoreAllMocks());
 
-  const manager = (address: string | null = '127.0.0.1', onClosed = vi.fn()) => new WalletPairing({
-    port: () => 0, address: () => address,
+  const manager = (address: string | null = '127.0.0.1', onClosed = vi.fn(), leaseMs?: number) => new WalletPairing({
+    port: () => 0, address: () => address, leaseMs,
     add: async () => ({ ok: true, label: 'abcdef01…' }), onAdded: vi.fn(), onClosed, log: () => undefined,
   });
   const portOf = (url: string) => Number(new URL(url).port);
@@ -261,6 +276,18 @@ describe('one pairing session at a time', () => {
     p.close('left');
     expect(await opening).toEqual({ ok: false, message: 'Pairing was cancelled' });
     expect(onClosed).toHaveBeenCalledExactlyOnceWith('replaced');
+  });
+
+  it('closes when the TV’s screen stops renewing it (the page went away without a word)', async () => {
+    const onClosed = vi.fn();
+    const p = manager('127.0.0.1', onClosed, 150);
+    const a = await p.open();
+    if (!a.ok) throw new Error('should open');
+    for (let i = 0; i < 4; i++) { await new Promise((r) => setTimeout(r, 80)); p.renew(); }
+    expect(p.isOpen).toBe(true);
+    await vi.waitFor(() => expect(onClosed).toHaveBeenCalledWith('screen crashed'), { timeout: 1000 });
+    expect(p.isOpen).toBe(false);
+    await expect(send(portOf(a.url), new URL(a.url).pathname)).rejects.toThrow();
   });
 
   it('says so when this PC has no home-network address', async () => {

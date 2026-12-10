@@ -1,5 +1,5 @@
 /**
- * Value for value (boosts by QR code, the wallet, streaming sats) is locked off in this version.
+ * Value for value (boosts by QR code, the wallet) is locked off in this version.
  * The server keeps the wallet and the daily budget; it stays off until Ben has approved a first
  * real payment. See "Payments are locked off" in the README.
  *

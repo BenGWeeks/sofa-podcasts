@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanValueBlock, computeSplits, suggestedSatsPerMinute, type ValueRecipient } from '../src/lib/value.ts';
+import { cleanValueBlock, computeSplits, type ValueRecipient } from '../src/lib/value.ts';
 
 const node = (n: string) => `02${n.repeat(64).slice(0, 64)}`;
 const r = (name: string, split: number, fee = false, type: 'node' | 'lnaddress' = 'node', address = node('a')): ValueRecipient => ({ name, type, address, split, fee });
@@ -48,7 +48,6 @@ describe('cleanValueBlock', () => {
     });
     expect(block?.recipients.map((x) => x.name)).toEqual(['Good', 'Address']);
     expect(block?.recipients[1]!.address).toBe('host@example.com');
-    expect(suggestedSatsPerMinute(block!)).toBe(5);
   });
 
   it('refuses non-lightning blocks and empty ones', () => {

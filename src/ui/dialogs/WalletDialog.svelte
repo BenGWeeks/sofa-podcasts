@@ -3,7 +3,8 @@
    * Add a wallet from a phone, as Sofa's Lightning Piggy does: the QR code opens a one-time page
    * on this PC (home network only) where the phone pastes its Nostr Wallet Connect string. The
    * string goes straight to the server; this page never sees it. Leaving the dialog (Back, or
-   * Home on the remote) closes the phone's page at once.
+   * Home on the remote) closes the phone's page at once; so does this screen going away without a
+   * word (it renews the page every second, and the server closes it after a few seconds without).
    */
   import { onMount } from 'svelte';
   import { payApi } from '../../lib/api.ts';
@@ -52,7 +53,7 @@
       now = Date.now();
       if (!url || expired) return;
       try {
-        const status = await payApi.wallet();
+        const status = await payApi.renewPairing();
         if (gone || !status.configured) return;
         app.wallet = status;
         stop();

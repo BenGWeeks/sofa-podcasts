@@ -15,21 +15,26 @@ export interface MockCall {
 export class MockWallet implements Wallet {
   readonly kind = 'mock' as const;
   readonly calls: MockCall[] = [];
-  /** Destinations (pubkeys or invoices) that fail with a definite error. */
+  /** Destinations (pubkeys or invoices) the wallet says it can't pay (not enough balance). */
   readonly failFor = new Set<string>();
-  /** Destinations that fail as a timeout (indefinite). */
+  /** Destinations that time out (it may have paid). */
   readonly timeoutFor = new Set<string>();
+  /** Awaited inside each payment, after it is recorded: a slow wallet. */
+  slow: (() => Promise<void>) | null = null;
 
-  async payKeysend(req: KeysendRequest): Promise<{ preimage?: string }> {
-    this.calls.push({ method: 'pay_keysend', amountMsats: req.amountMsats, pubkey: req.pubkey, tlvRecords: req.tlvRecords });
-    if (this.failFor.has(req.pubkey)) throw new PaymentError('Mock wallet refused', 'refused');
-    if (this.timeoutFor.has(req.pubkey)) throw new PaymentError('Mock wallet timed out', 'unknown');
+  async #answer(call: MockCall, destination: string): Promise<{ preimage?: string }> {
+    this.calls.push(call);
+    await this.slow?.();
+    if (this.failFor.has(destination)) throw new PaymentError('Mock wallet refused', 'refused', 'INSUFFICIENT_BALANCE');
+    if (this.timeoutFor.has(destination)) throw new PaymentError('Mock wallet timed out', 'unknown');
     return { preimage: '00'.repeat(32) };
   }
 
-  async payInvoice(invoice: string, amountMsats: number): Promise<{ preimage?: string }> {
-    this.calls.push({ method: 'pay_invoice', amountMsats, invoice });
-    if (this.failFor.has(invoice)) throw new PaymentError('Mock wallet refused', 'refused');
-    return { preimage: '00'.repeat(32) };
+  payKeysend(req: KeysendRequest): Promise<{ preimage?: string }> {
+    return this.#answer({ method: 'pay_keysend', amountMsats: req.amountMsats, pubkey: req.pubkey, tlvRecords: req.tlvRecords }, req.pubkey);
+  }
+
+  payInvoice(invoice: string, amountMsats: number): Promise<{ preimage?: string }> {
+    return this.#answer({ method: 'pay_invoice', amountMsats, invoice }, invoice);
   }
 }

@@ -12,12 +12,14 @@ vi.mock('../src/lib/kv.ts', async (original) => {
 });
 
 let replies: Record<string, (init?: RequestInit) => unknown> = {};
+/** Replies with a status other than 200. */
+let statuses: Record<string, number> = {};
 const asked: string[] = [];
 vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
   const key = `${init?.method ?? 'GET'} ${path.split('?')[0]}`;
   asked.push(key);
   const reply = replies[key];
-  return reply ? new Response(JSON.stringify(reply(init))) : new Response('{"error":"Unknown"}', { status: 404 });
+  return reply ? new Response(JSON.stringify(await reply(init)), { status: statuses[key] ?? 200 }) : new Response('{"error":"Unknown"}', { status: 404 });
 });
 
 const { app } = await import('../src/lib/app.svelte.ts');
@@ -30,7 +32,7 @@ const lnaddress: ValueBlock = { type: 'lightning', method: 'lnaddress', recipien
 ] };
 const keysendOnly: ValueBlock = { type: 'lightning', method: 'keysend', recipients: [{ name: 'Host', type: 'node', address: `02${'a'.repeat(64)}`, split: 100, fee: false }] };
 const episode = (value: ValueBlock) => ({ id: 'e', showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value }) as Episode;
-const NOT_ADDED = { configured: false, walletLabel: null, keptIn: null, enabled: false, dailyBudgetSats: 1000, spentSats: 0, maxPaymentSats: 500, satsPerMinute: 10, streamingShows: [] };
+const NOT_ADDED = { configured: false, walletLabel: null, keptIn: null, enabled: false, dailyBudgetSats: 1000, spentSats: 0, maxPaymentSats: 500 };
 
 const settle = async (ms = 20) => { await new Promise((r) => setTimeout(r, ms)); flushSync(); };
 const text = () => document.body.textContent ?? '';
@@ -50,7 +52,8 @@ beforeEach(() => {
   asked.length = 0;
   app.toasts = [];
   app.wallet = { ...NOT_ADDED };
-  replies = { 'GET /api/wallet': () => NOT_ADDED };
+  replies = { 'GET /api/wallet': () => NOT_ADDED, 'POST /api/wallet/pairing/renew': () => ({ ...NOT_ADDED, pairing: true }) };
+  statuses = {};
 });
 afterEach(async () => {
   if (component) await unmount(component);
@@ -60,21 +63,66 @@ afterEach(async () => {
 });
 
 describe('boost by QR code', () => {
-  const invoice = (ms: number, verifiable = false) => () => ({ id: 'q1', invoice: 'lnbc1u1pfake', recipient: 'Alice', sats: 1000, expiresAt: Date.now() + ms, verifiable });
+  /** The server's reply: the invoice expires in `expires` ms, the code is shown for `show` ms. */
+  const invoice = (expires: number, verifiable = false, show = Math.min(expires, 600_000)) => () => ({ id: 'q1', invoice: 'lnbc1u1pfake', recipient: 'Alice', address: 'alice@pay.example.com', sats: 1000, expiresInMs: expires, showForMs: show, verifiable });
 
-  it('is the default: it names who it goes to, shows the code, and hides it when it expires', async () => {
-    replies['POST /api/qr/invoice'] = invoice(1200);
+  it('is the default: it names who it goes to and where, shows the code, and hides it when its time is up', async () => {
+    replies['POST /api/qr/invoice'] = invoice(600_000, false, 1200);
     open('boost');
-    expect(text()).toContain('Boost to Alice');
+    expect(text()).toContain('Boost to Alice (alice@pay.example.com)');
     expect(byKey('boost-wallet')).toBeNull(); // no wallet: QR only
     byKey('boost-qr')!.click();
     await settle();
     expect(qr()).not.toBeNull();
+    expect(text()).toContain('alice@pay.example.com');
     expect(text()).toContain('Paid on your phone? Thanks!');
     await settle(2200);
     expect(qr()).toBeNull();
-    expect(text()).toMatch(/That code expired/);
+    // The invoice may still be paid: it doesn't claim otherwise.
+    expect(text()).toContain('Code hidden. If you haven’t paid it, make a new code.');
+    expect(text()).not.toMatch(/can be paid|can't be paid|expired/);
     expect(asked).not.toContain('GET /api/qr/paid'); // the recipient can't say: not asked
+  });
+
+  it('says the invoice expired when it has', async () => {
+    replies['POST /api/qr/invoice'] = invoice(1200);
+    open('boost');
+    byKey('boost-qr')!.click();
+    await settle(2300);
+    expect(qr()).toBeNull();
+    expect(text()).toContain('That invoice expired');
+  });
+
+  it('never shows a code that has already expired', async () => {
+    replies['POST /api/qr/invoice'] = invoice(0);
+    open('boost');
+    byKey('boost-qr')!.click();
+    await settle();
+    expect(qr()).toBeNull();
+    expect(text()).toContain('already expired');
+  });
+
+  it('the amount and message can’t change while the code is being made', async () => {
+    let release!: () => void;
+    replies['POST /api/qr/invoice'] = () => new Promise((ok) => { release = () => ok(invoice(600_000)()); });
+    open('boost');
+    byKey('boost-qr')!.click();
+    flushSync();
+    const amounts = [...document.querySelectorAll<HTMLButtonElement>('button.amount')];
+    expect(amounts.length).toBeGreaterThan(1);
+    expect(amounts.every((b) => b.disabled)).toBe(true);
+    expect(byKey('boost-qr')!.hasAttribute('disabled')).toBe(true);
+    release();
+    await settle();
+    expect(qr()).not.toBeNull();
+  });
+
+  it('a code that comes back for another amount than the one now chosen is not shown', async () => {
+    replies['POST /api/qr/invoice'] = () => ({ ...invoice(600_000)(), sats: 21 });
+    open('boost');
+    byKey('boost-qr')!.click();
+    await settle();
+    expect(qr()).toBeNull();
   });
 
   it('is hidden at once on Back', async () => {
@@ -102,7 +150,18 @@ describe('boost by QR code', () => {
     expect(close).toHaveBeenCalled();
   });
 
-  it('says when it is paid, if the recipient can tell', async () => {
+  it('says it is paid only when the server has the recipient’s proof', async () => {
+    replies['POST /api/qr/invoice'] = invoice(600_000, true);
+    replies['GET /api/qr/paid'] = () => ({ paid: null });
+    open('boost');
+    byKey('boost-qr')!.click();
+    await settle(3200);
+    expect(qr()).not.toBeNull();
+    expect(text()).not.toContain('Paid. Thank you');
+    await unmount(component!);
+    component = null;
+    document.body.innerHTML = '';
+    asked.length = 0;
     replies['POST /api/qr/invoice'] = invoice(600_000, true);
     replies['GET /api/qr/paid'] = () => ({ paid: true });
     open('boost');
@@ -121,13 +180,43 @@ describe('boost by QR code', () => {
 
   it('with a wallet switched on, both: the code, or one press from the wallet (after a review)', async () => {
     app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…' };
-    replies['POST /api/boost/prepare'] = () => ({ confirmId: 'c1', totalSats: 1000, splits: [{ name: 'Alice', sats: 700, type: 'lnaddress' }, { name: 'Bob', sats: 300, type: 'lnaddress' }], budgetLeftSats: 1000, expiresAt: Date.now() + 60_000 });
+    replies['POST /api/boost/prepare'] = () => ({ confirmId: 'c1', totalSats: 1000, splits: [{ name: 'Alice', address: 'alice@pay.example.com', sats: 700, type: 'lnaddress' }, { name: 'Bob', address: 'bob@pay.example.com', sats: 300, type: 'lnaddress' }], budgetLeftSats: 1000 });
     open('boost');
     expect(byKey('boost-qr')).not.toBeNull();
     byKey('boost-wallet')!.click();
     await settle();
-    expect(text()).toContain('Bob');
+    expect(text()).toContain('Bob bob@pay.example.com');
     expect(asked).not.toContain('POST /api/boost/confirm'); // nothing paid until Send
+  });
+
+  it('after Send, what may have gone is said plainly, never “nothing was sent”', async () => {
+    app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…' };
+    replies['POST /api/boost/prepare'] = () => ({ confirmId: 'c1', totalSats: 1000, splits: [{ name: 'Alice', address: 'alice@pay.example.com', sats: 700, type: 'lnaddress' }, { name: 'Bob', address: 'bob@pay.example.com', sats: 300, type: 'lnaddress' }], budgetLeftSats: 1000 });
+    replies['POST /api/boost/confirm'] = () => ({ paidSats: 0, unknownSats: 700, budgetLeftSats: 0, outcomes: [
+      { name: 'Alice', address: 'alice@pay.example.com', sats: 700, status: 'unknown', note: 'Not sure this went through: check your wallet before trying again' },
+      { name: 'Bob', address: 'bob@pay.example.com', sats: 300, status: 'unpaid', note: 'Not paid: not enough in the wallet' },
+    ] });
+    open('boost');
+    byKey('boost-wallet')!.click();
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith('Send'))!.click();
+    await settle();
+    expect(text()).toContain('Not sure all of it went through: check your wallet before trying again.');
+    expect(text()).toContain('Not paid: not enough in the wallet');
+    expect(text()).not.toMatch(/Nothing was sent/i);
+  });
+
+  it('a Send that fails part-way (the server gone) is not called “not sent”', async () => {
+    app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…' };
+    replies['POST /api/boost/prepare'] = () => ({ confirmId: 'c1', totalSats: 1000, splits: [{ name: 'Alice', address: 'alice@pay.example.com', sats: 1000, type: 'lnaddress' }], budgetLeftSats: 1000 });
+    replies['POST /api/boost/confirm'] = () => ({ error: 'That did not work' });
+    statuses['POST /api/boost/confirm'] = 502;
+    open('boost');
+    byKey('boost-wallet')!.click();
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith('Send'))!.click();
+    await settle();
+    expect(text()).toContain('Not sure this went through: check your wallet before trying again.');
   });
 });
 
@@ -153,12 +242,13 @@ describe('add wallet', () => {
     const close = vi.spyOn(app.router, 'closeDialog').mockImplementation(() => undefined);
     open('add-wallet');
     await settle();
-    replies['GET /api/wallet'] = () => ({ ...NOT_ADDED, configured: true, walletLabel: 'abcd…', keptIn: 'keyring' });
+    replies['POST /api/wallet/pairing/renew'] = () => ({ ...NOT_ADDED, configured: true, walletLabel: 'abcd…', keptIn: 'keyring' });
     await settle(1200);
     expect(close).toHaveBeenCalled();
     expect(app.wallet.configured).toBe(true);
     expect(app.toasts.map((t) => t.text)).toContain('Wallet added (abcd…)');
     expect(asked).toContain('DELETE /api/wallet/pairing');
+    expect(asked).toContain('POST /api/wallet/pairing/renew'); // the screen keeps the phone's page alive while it is there
   });
 
   it('says when the code has expired, and offers a new one', async () => {

@@ -158,7 +158,7 @@ export function pairingFormPage(problem?: { title: string; detail?: string; trie
 <div class="warn"><strong>Only on your own home Wi-Fi.</strong> The connection is sent from this phone to the TV over your home network without encryption. Never do this on guest or public Wi-Fi.</div>
 <div class="card"><ol class="help"><li>In your wallet app, find <b>Nostr Wallet Connect</b> and create a new connection for the TV, with permission to <b>pay</b> (pay invoices and keysend) and <b>a budget of its own</b>, as small as you like: the wallet's budget is the surest limit.</li><li>Copy it, paste it here and press <b>Add</b>.</li></ol></div>
 <form method="post" autocomplete="off"><label for="${PAIRING_FIELD}">Paste your wallet connection (nostr+walletconnect://…)</label><textarea id="${PAIRING_FIELD}" name="${PAIRING_FIELD}" maxlength="${MAX_NWC_URI}" required autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="nostr+walletconnect://…"></textarea><button type="submit">Add</button></form>
-<p class="small">The TV pays only boosts you approve on screen and streaming sats you switch on, within the daily budget set on the TV. It stores the connection encrypted; on the way there it is not encrypted.</p>`);
+<p class="small">The TV pays only boosts you approve on screen, within the daily budget set on the TV. It stores the connection encrypted; on the way there it is not encrypted.</p>`);
 }
 
 export function pairingDonePage(): string {
@@ -176,8 +176,8 @@ export interface PairingOptions {
   host: string;
   /** 0 in tests: any free port. */
   port: number;
-  /** WalletFile.add: encrypt and save it. */
-  add: (uri: string) => Promise<AddResult>;
+  /** WalletFile.add: encrypt and save it, if `stillWanted()` is true right before saving. */
+  add: (uri: string, stillWanted: () => boolean) => Promise<AddResult>;
   onAdded: () => void;
   onClosed: (reason: PairingCloseReason) => void;
   log: (line: string) => void;
@@ -300,7 +300,7 @@ export class PairingSession {
     }
     // One at a time: a second post while the first is being saved is not another try.
     this.done = true;
-    void this.opts.add(uri).then((result) => {
+    void this.opts.add(uri, () => !this.closed).then((result) => {
       if (this.closed) { notFound(res); return; }
       if (!result.ok) { this.done = false; void this.fail(res, 400, { title: 'The TV couldn’t add that wallet', detail: result.message }); return; }
       this.opts.log('Wallet pairing: added');
@@ -344,7 +344,12 @@ export interface WalletPairingOptions extends Omit<PairingOptions, 'host' | 'por
   port: () => number;
   /** The LAN address (lanIPv4); null when there is none. */
   address: () => string | null;
+  /** The TV's screen renews the page this often at least, or it closes (the screen has gone). */
+  leaseMs?: number;
 }
+
+/** The add-wallet screen renews the phone's page every second; without that for this long, it closes. */
+export const PAIRING_LEASE_MS = 5000;
 
 /** Holds the one pairing session there may be. Opening another closes the first. */
 export class WalletPairing {
@@ -354,7 +359,18 @@ export class WalletPairing {
   private readonly opts: WalletPairingOptions;
   constructor(opts: WalletPairingOptions) { this.opts = opts; }
 
+  private lease: ReturnType<typeof setTimeout> | null = null;
+
   get isOpen(): boolean { return !!this.session?.isOpen; }
+
+  /** The TV's screen is still there: keep the page open a little longer. */
+  renew(): void {
+    if (this.lease) clearTimeout(this.lease);
+    this.lease = null;
+    if (!this.session) return;
+    this.lease = setTimeout(() => this.close('screen crashed'), this.opts.leaseMs ?? PAIRING_LEASE_MS);
+    this.lease.unref?.();
+  }
 
   async open(): Promise<PairingOpenResult> {
     this.close('replaced');
@@ -373,10 +389,12 @@ export class WalletPairing {
     // Closed (or opened again) while it was starting: this one is not wanted any more.
     if (mine !== this.generation) { session.close('replaced'); return { ok: false, message: 'Pairing was cancelled' }; }
     this.session = session;
+    this.renew();
     return { ok: true, url: session.url, expiresAt: Date.now() + (this.opts.ttlMs ?? PAIRING_TTL_MS) };
   }
 
   close(reason: PairingCloseReason): void {
+    if (this.lease) { clearTimeout(this.lease); this.lease = null; }
     this.generation++;
     const s = this.session;
     this.session = null;

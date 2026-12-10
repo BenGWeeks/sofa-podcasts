@@ -20,18 +20,26 @@ export interface Wallet {
 
 /**
  * Why a payment failed, and how sure we are that no money moved:
- * - `not-sent`: the request never left (no relay reached): safe to try another relay;
- * - `refused`: the wallet answered no: nothing was paid;
- * - `unknown`: the request went out but no answer came (a timeout, a dropped relay). It may
- *   have paid, so it is counted as spent and never retried.
+ * - `not-sent`: the request never left this PC (no relay reached): safe to try another relay;
+ * - `refused`: the wallet answered with an error that means it did not pay (see
+ *   UNPAID_CODES): nothing was paid;
+ * - `unknown`: anything else once the request went out (a timeout, a dropped relay, a relay
+ *   that refused it, any other wallet error). It may have paid, so it stays counted and is never
+ *   retried.
  */
 export type FailureStage = 'not-sent' | 'refused' | 'unknown';
 
+/** NIP-47 error codes that mean the wallet did not pay. Any other code is `unknown`. */
+export const UNPAID_CODES = new Set(['RATE_LIMITED', 'NOT_IMPLEMENTED', 'INSUFFICIENT_BALANCE', 'QUOTA_EXCEEDED', 'RESTRICTED', 'UNAUTHORIZED']);
+
 export class PaymentError extends Error {
   readonly stage: FailureStage;
-  constructor(message: string, stage: FailureStage) {
+  /** The wallet's error code, when it gave one of UNPAID_CODES. */
+  readonly code?: string;
+  constructor(message: string, stage: FailureStage, code?: string) {
     super(message);
     this.stage = stage;
+    this.code = code;
   }
   /** Certain that nothing was paid: the budget gets the amount back. */
   get definite(): boolean {
