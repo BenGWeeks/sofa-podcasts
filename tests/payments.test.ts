@@ -15,7 +15,7 @@ import { CONFIRM_TTL_MS, NOTES, PaymentRefused, PaymentService } from '../server
 import { memoryStateStore, sanitise, type PaymentState } from '../server/payments/state.ts';
 import { PaymentError } from '../server/payments/wallet.ts';
 import type { BoostRequest } from '../shared/payments.ts';
-import { cleanValueBlock, VALUE_FORMAT, type ValueBlock } from '../src/lib/value.ts';
+import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../src/lib/value.ts';
 import { TEST_NODE, sha256, signedInvoice } from './invoice-fixtures.ts';
 import { METADATA, fakeAddress, metadataFor } from './lnurl-fixtures.ts';
 
@@ -96,22 +96,24 @@ describe('boosts need an explicit confirm', () => {
     expect(wallet.calls.map((c) => [c.pubkey, c.amountMsats])).toEqual([[HOST, 450_000], [PRODUCER, 50_000]]);
     const tlv = wallet.calls[0]!.tlvRecords!;
     const record = JSON.parse(Buffer.from(tlv.find((t) => t.type === BOOSTAGRAM_TLV)!.value, 'hex').toString('utf8'));
-    expect(record).toEqual({ action: 'boost', message: 'Great show', value_msat: 450_000, value_msat_total: 500_000, podcast: 'A Show', episode: 'Episode 1', app_name: 'Sofa Podcasts' });
+    expect(record).toEqual({ action: 'boost', message: 'Great show', value_msat: 450_000, value_msat_total: 500_000, app_name: 'Sofa Podcasts' });
     expect(tlv.find((t) => t.type === 696969)!.value).toBe(hexUtf8('hostwallet'));
   });
 
-  it('the boostagram has only the app, the amounts, the message and the titles: no address, guid or id (a token can hide in any)', async () => {
+  it('the boostagram has only the app, the amounts and the owner’s message: nothing from the feed, not even titles (a token can hide in any)', async () => {
     const { service, wallet } = setup();
     const TOKEN = 'sub7f3k9q2token';
-    // A plain-looking guid that is really the subscriber's token, a UUID-shaped podcast guid, and a private feed address.
-    const priv = { ...meta, feedUrl: `https://premium.example.com/feed.xml?token=${TOKEN}`, podcastGuid: '917393e3-1b1e-5cef-ace4-edaa54e1f810', episodeGuid: `ep-1-${TOKEN}` };
+    // A plain-looking guid that is really the subscriber's token, a UUID-shaped podcast guid, a
+    // private feed address, and the token in the episode's and the show's titles.
+    const priv = { ...meta, podcast: `Members feed ${TOKEN}`, episode: `Bonus for ${TOKEN}`, feedUrl: `https://premium.example.com/feed.xml?token=${TOKEN}`, podcastGuid: '917393e3-1b1e-5cef-ace4-edaa54e1f810', episodeGuid: `ep-1-${TOKEN}` };
     await service.confirm((await service.prepareBoost(boost(500, { meta: priv, senderName: 'Ben' }))).confirmId);
     const all = wallet.calls.flatMap((c) => c.tlvRecords!.map((t) => Buffer.from(t.value, 'hex').toString('utf8'))).join('\n');
     expect(all).not.toContain(TOKEN);
     expect(all).not.toContain('917393e3');
     expect(all).not.toContain('premium.example.com');
     const record = JSON.parse(Buffer.from(wallet.calls[0]!.tlvRecords!.find((t) => t.type === BOOSTAGRAM_TLV)!.value, 'hex').toString('utf8'));
-    expect(Object.keys(record).sort()).toEqual(['action', 'app_name', 'episode', 'message', 'podcast', 'value_msat', 'value_msat_total']);
+    expect(Object.keys(record).sort()).toEqual(['action', 'app_name', 'message', 'value_msat', 'value_msat_total']);
+    expect(all).not.toMatch(/Members feed|Bonus for/);
   });
 
   it('a keysend payment’s reference is its payment hash, from a preimage chosen here and sent with it; other proof is not proof', async () => {
@@ -120,6 +122,22 @@ describe('boosts need an explicit confirm', () => {
     const [call] = wallet.calls;
     expect(call!.preimage).toMatch(/^[0-9a-f]{64}$/);
     expect(new Set(wallet.calls.map((c) => c.preimage)).size).toBe(2); // one per split
+  });
+
+  it('an episode block that can’t be used stops the payment: never the show’s recipients instead', async () => {
+    const { service, wallet } = setup();
+    await expect(service.prepareBoost(boost(500, { value: unusableValue('keysend') }))).rejects.toThrow(/payment details can’t be used/);
+    expect(wallet.calls).toHaveLength(0);
+  });
+
+  it('a review is withdrawn only by a boost of that episode started since, not by an old one being dropped', async () => {
+    const { service, advance } = setup({ paymentsEnabled: true, maxPaymentSats: 100_000 }, { budget: 10_000 });
+    await service.confirm((await service.prepareBoost(boost(100))).confirmId); // episode 1, long ago
+    advance(25 * 3600_000);
+    const a = await service.prepareBoost(boost(100)); // reviewed with the old boost on record
+    // Another episode's boost drops episode 1's old row from the record.
+    await service.confirm((await service.prepareBoost(boost(100, { meta: { ...meta, episodeGuid: 'ep-2' } }))).confirmId);
+    await expect(service.confirm(a.confirmId)).resolves.toMatchObject({ paidSats: 100 });
   });
 
   it('a keysend recipient saved by an older version (no format) is not paid until the feed is read again', async () => {
@@ -473,6 +491,9 @@ describe('Lightning addresses: the invoice is checked in full', () => {
     const got = await ask({ expiry: null });
     expect(got.expiresAt).toBe(Math.floor(WALL / 1000) * 1000 + 3600_000);
     await expect(ask({ expiry: null, invoice: (g) => ({ ...g, timestamp: g.timestamp - 3590 }) })).rejects.toThrow(/too little time left/);
+    // Dated more than a minute ahead of this PC: refused; a little ahead is fine.
+    await expect(ask({ invoice: (g) => ({ ...g, timestamp: g.timestamp + 61 }) })).rejects.toThrow(/dated in the future/);
+    await expect(ask({ invoice: (g) => ({ ...g, timestamp: g.timestamp + 30 }) })).resolves.toBeTruthy();
     await expect(ask({ expiry: 20 })).rejects.toThrow(/too little time left/);
     await expect(ask({ invoice: (g) => ({ ...g, timestamp: g.timestamp - 3600 }) })).rejects.toThrow(/too little time left/);
   });

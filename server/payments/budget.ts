@@ -75,10 +75,9 @@ export class Budget {
     )));
   }
 
-  /** The newest boost of this episode (its id), or null: a review is for the episode as it was then. */
-  latest(episodeKey: string): string | null {
-    const mine = this.#state.get().attempts.filter((t) => t.episodeKey === episodeKey);
-    return mine.length ? mine[mine.length - 1]!.id : null;
+  /** The ids of this episode's boosts on record: a review is for the episode as it was then. */
+  attemptIds(episodeKey: string): string[] {
+    return this.#state.get().attempts.filter((t) => t.episodeKey === episodeKey).map((t) => t.id);
   }
 
   /**

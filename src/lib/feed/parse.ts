@@ -3,7 +3,7 @@
  * (podcast:guid, podcast:value, podcast:chapters, podcast:transcript, podcast:medium).
  */
 import type { Episode, Show, TranscriptLink } from '../types.ts';
-import { cleanValueBlock, VALUE_FORMAT, type ValueBlock } from '../value.ts';
+import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../value.ts';
 import { attr, child, children, parseXml, plainText, safeUrl, text } from './xml.ts';
 
 export class FeedError extends Error {}
@@ -82,13 +82,19 @@ function parseValue(el: Element | undefined): ValueBlock | undefined {
   return cleanValueBlock({ type: attr(el, 'type'), method: attr(el, 'method'), suggested: attr(el, 'suggested'), recipients, format: VALUE_FORMAT }) ?? undefined;
 }
 
-/** The first lightning value block among an element's podcast:value children. */
-function lightningValue(el: Element): ValueBlock | undefined {
+/**
+ * The first usable lightning value block among an element's podcast:value children. An episode
+ * (`own`) that has lightning blocks but none usable gets an unusable block, never nothing: "no
+ * episode block" would pay the show's recipients instead.
+ */
+function lightningValue(el: Element, own = false): ValueBlock | undefined {
+  let lightning: string | null = null;
   for (const v of children(el, 'podcast', 'value')) {
+    if (attr(v, 'type').toLowerCase() === 'lightning') lightning ??= attr(v, 'method').toLowerCase() || 'keysend';
     const block = parseValue(v);
     if (block) return block;
   }
-  return undefined;
+  return own && lightning !== null ? unusableValue(lightning) : undefined;
 }
 
 function image(el: Element, base: string): string {
@@ -146,7 +152,7 @@ function parseItem(item: Element, show: Show, base: string): Episode | null {
   };
   const chapters = safeUrl(attr(child(item, 'podcast', 'chapters'), 'url'), base);
   if (chapters) episode.chaptersUrl = chapters;
-  const value = lightningValue(item);
+  const value = lightningValue(item, true);
   if (value) episode.value = value;
   const season = number(text(child(item, 'itunes', 'season')) || attr(child(item, 'podcast', 'season'), 'number') || text(child(item, 'podcast', 'season')));
   const ep = number(text(child(item, 'itunes', 'episode')) || text(child(item, 'podcast', 'episode')));

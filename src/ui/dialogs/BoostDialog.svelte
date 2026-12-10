@@ -15,7 +15,7 @@
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost } from '../../../shared/payments.ts';
   import { loadFeedViaServer } from '../../lib/library/library.svelte.ts';
-  import { effectiveValue, needsFreshParse, qrRecipient } from '../../lib/value.ts';
+  import { effectiveValue, needsFreshParse, qrRecipient, UNUSABLE_MESSAGE } from '../../lib/value.ts';
   import { sats } from '../actions.ts';
   import Icon from '../parts/Icon.svelte';
   import QrCode from '../parts/QrCode.svelte';
@@ -108,7 +108,9 @@
       askedMono = askedAt;
       askedWall = askedAtWall;
       showUntil = askedAt + Math.min(got.showForMs, got.expiresInMs, DISPLAY_CAP_MS);
-      if (showUntil - at <= 1000 || clocksDisagree()) { error = 'That code had too little time left. Make a new one.'; return; }
+      // The cap on both clocks, before it is first shown (an answer that came back very late).
+      const leftOnWall = askedAtWall + DISPLAY_CAP_MS - Date.now();
+      if (Math.min(showUntil - at, leftOnWall) <= 1000 || clocksDisagree()) { error = 'That code had too little time left. Make a new one.'; return; }
       now = at;
       invoice = got;
       step = 'qr';
@@ -140,6 +142,7 @@
     const fresh = feed.episodes.find((e) => e.id === episode.id);
     if (!fresh) throw unchecked;
     const block = episode.value ? fresh.value : effectiveValue(feed.show.value, fresh.value);
+    if (block?.unusable) throw new Error(UNUSABLE_MESSAGE);
     if (!block || needsFreshParse(block)) throw unchecked;
     return block;
   }
@@ -150,6 +153,7 @@
     const asked = { amount, message };
     try {
       if (needsFreshParse(value)) value = await freshValue();
+      if (value?.unusable) { error = UNUSABLE_MESSAGE; return; }
       if (!value) return;
       if (gone) return;
       const got = await app.prepareBoost({ sats: amount, message, value: value!, meta: app.meta(episode, show) });
@@ -268,6 +272,11 @@
     </ul>
     {#if error}<p class="err">{error}</p>{/if}
     <button class="btn primary" data-focusable data-autofocus data-key="ur-later" onclick={() => (step = 'choose')}>Decide later</button>
+  {:else if value?.unusable}
+    <!-- The episode names who to pay, but none can be: nothing is paid (not even to the show's recipients). -->
+    <p>{UNUSABLE_MESSAGE}.</p>
+    <p class="muted small">Its own payment details name recipients that can’t be paid as written, so this episode can’t be boosted.</p>
+    <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if !value}
     <p class="muted">This episode does not take Lightning payments.</p>
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
@@ -313,7 +322,8 @@
         <p class="muted small address">{invoice.address}</p>
         <p class="muted">Scan it with your phone’s wallet and approve it there.</p>
         <p class="muted small">{invoice.verifiable ? 'This screen will say when the recipient confirms it is paid.' : 'Paid on your phone? Thanks!'} The code goes in {clock(left)}.</p>
-        <button class="btn" data-focusable data-autofocus data-key="boost-qr-done" onclick={close}>{invoice.verifiable ? 'Cancel' : 'Done'}</button>
+        <!-- Hiding the code cancels nothing: a phone that scanned it may still pay it. -->
+        <button class="btn" data-focusable data-autofocus data-key="boost-qr-done" onclick={() => { hideCode(); error = HIDDEN; }}>Hide code</button>
       </div>
     </div>
   {:else if step === 'paid'}

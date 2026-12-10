@@ -94,6 +94,10 @@ there is no budget for this: every payment is approved on the phone.
   The screen says who and where, next to the amount: "Boost to Alice (alice@example.com)". A
   show whose recipients are all keysend nodes can't be paid this way: the screen says "This
   show needs a connected wallet" and offers Add wallet.
+- An episode with its own payment details pays only those. If none of its recipients can be paid
+  as written (a guest's node with half a routing record, say), the TV says "This episode's
+  payment details can't be used" and nothing is paid, by QR or wallet: the show's recipients are
+  never paid instead. An episode with no block of its own uses the show's.
 - The Lightning address's metadata must name that address and no other: every
   `text/identifier` (LUD-16) or `text/email` entry in it must be the address shown, exactly
   (case aside), and there must be at least one. Metadata that names someone else, or no one, is
@@ -102,7 +106,8 @@ there is no budget for this: every payment is approved on the phone.
   checksum and the node's signature; its amount must be exactly the one asked for; its
   description hash must be the SHA-256 of that exact metadata, so it is the invoice for this
   address and this request; and it must not have expired (an invoice without an expiry field
-  lasts an hour, BOLT 11's default). Anything that can't be decoded is refused. The amount must
+  lasts an hour, BOLT 11's default). An invoice dated more than a minute after the PC's clock is
+  refused too (one of the two clocks is wrong). Anything that can't be decoded is refused. The amount must
   be one the recipient takes (its `minSendable`/`maxSendable`). Every request is https, each
   redirect included: an http hop is refused before it is made. The address's own server is
   still trusted to issue the invoice. A message goes only
@@ -111,14 +116,16 @@ there is no budget for this: every payment is approved on the phone.
 - The TV says "Paid" only with proof: the recipient's verify address (LUD-21, https only)
   returns a preimage that hashes to this invoice's payment hash. Otherwise it says "Paid on
   your phone? Thanks!".
-- The code is shown for ten minutes at most (on both the PC's clocks), never past the invoice's
-  expiry as the server worked it out. It is timed on the PC's monotonic clock from when the code
+- The code is shown for ten minutes at most (on both the PC's clocks, checked again before it is
+  first shown), never past the invoice's expiry as the server worked it out, and never longer
+  than the invoice's whole signed life (a PC clock that is behind would think it had longer). It is timed on the PC's monotonic clock from when the code
   was asked for (so time on the way only shortens it). It is also hidden at once when the wall
   clock and the monotonic clock disagree by more than five seconds (after a sleep, or the clock
-  being set), checked every second and when the screen comes back. A code with a second or
+  being set), checked every second and when the screen comes back. **Hide code** hides it
+  (it cancels nothing: a phone that scanned it may still pay it). A code with a second or
   less left is not shown, and the server refuses an invoice with under 30 seconds left: both say
   "That code had too little time left. Make a new one." It is hidden at once on Back and on Home.
-  When it goes, the TV says only "Code hidden. If you haven't paid it, check your phone before
+  When it goes, by itself or with Hide code, the TV says only "Code hidden. If you haven't paid it, check your phone before
   making a new code." It never says an invoice expired or can't be paid: the PC's clock may be
   wrong, and the phone may still be able to pay it.
 
@@ -134,8 +141,9 @@ there is no budget for this: every payment is approved on the phone.
    the wallet is added, or when you leave the screen. If the page closes early (the TV's screen
    stalled for a few seconds, say), or the TV hears nothing from the server for longer than it
    keeps the page (it restarted, say), the TV hides the code and offers a new one at once. Before
-   saying what happened it asks the server: added, nothing added, or (if it can't ask) "Couldn't
-   confirm whether the wallet was added." Each code is its own
+   saying what happened it closes that session (so nothing can be added after), then asks the
+   server: added, nothing added, or (if either can't be confirmed) "Couldn't confirm whether the
+   wallet was added." Each code is its own
    session: a screen keeps open and closes only the one it shows.
 3. Switch **Payments from the wallet** on (it asks first), and set the **daily budget**
    (`DAILY_BUDGET_SATS` in `.env` is the default, 1,000 sats) and the **largest payment**. Both
@@ -379,8 +387,8 @@ screens:
   episode is being sent, another of the same episode is refused. Boost shows any boost of the
   episode in the last 24 hours (sent, not sure, not paid), on the first screen and again on the
   review above Send, so a reply lost with the screen doesn't lead to a second tip by mistake.
-  Each review remembers the episode's newest boost: if another began after it (another screen,
-  say), Send asks for a new review.
+  Each review remembers the episode's boosts on record: if another began after it (another
+  screen, say), Send asks for a new review. An old boost dropped from the record doesn't count.
 - **Payment details read by an older version are read again.** Value blocks are saved with the
   version that read them. A keysend recipient saved before routing records were kept exactly
   (from the queue, history or library) is not paid as it is: the feed is read again first, and
@@ -418,9 +426,10 @@ screens:
   alone; the review shows the account it goes to. The page sends the episode's value
   block with each request and the server checks it again.
 - **The boostagram** (the note every keysend recipient, and any node on the way, can read) has
-  only the app's name, the amounts, your message and the show's and episode's titles. No feed
-  address, no guid of any kind and no ids: a private feed's subscriber token can hide in any of
-  those, however plain they look.
+  only that it is a boost, the app's name, the amounts and your message. Nothing from the feed:
+  no address, guid or id, not even the show's or episode's title. A private feed's subscriber
+  token can hide in any of those, however plain they look. The review screen still shows the
+  titles on the TV.
 - **Every split has a reference you can find in your wallet**: its payment hash. For a Lightning
   address it is the invoice's; for keysend the TV chooses the preimage, the wallet sends it with
   the payment, and the hash is sha256 of it (a wallet's proof is believed only if it is that

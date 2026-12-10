@@ -23,7 +23,7 @@ import { MAX_QR_MS, QrBoosts, QrRefused } from '../server/payments/qr.ts';
 import { PaymentService } from '../server/payments/service.ts';
 import { WalletFile, walletLockName, type WalletFileOptions } from '../server/payments/wallet-file.ts';
 import type { FetchedText } from '../server/safe-fetch.ts';
-import { VALUE_FORMAT, type ValueBlock } from '../src/lib/value.ts';
+import { unusableValue, VALUE_FORMAT, type ValueBlock } from '../src/lib/value.ts';
 import { sha256, signedInvoice } from './invoice-fixtures.ts';
 import { METADATA, metadataFor } from './lnurl-fixtures.ts';
 
@@ -638,6 +638,21 @@ describe('boost by QR code (paid on the phone)', () => {
     expect(await noField.qr.invoice({ sats: 100, value: shared })).toMatchObject({ expiresInMs: 100_000, showForMs: 100_000 });
     const old = lnurl([params(), { pr: inv('1u', at - 700, 600) }]);
     await expect(old.qr.invoice({ sats: 100, value: shared })).rejects.toThrow(/too little time left/);
+  });
+
+  it('the code is never shown longer than the invoice’s whole signed life (a PC clock behind thinks it has longer)', async () => {
+    // Dated 50 s ahead (the PC is slow), signed for 60 s: the PC thinks 110 s are left; shown for at most 60.
+    const ahead = lnurl([params(), { pr: inv('1u', at + 50, 60) }]);
+    expect(await ahead.qr.invoice({ sats: 100, value: shared })).toMatchObject({ expiresInMs: 110_000, showForMs: 60_000 });
+    // More than a minute ahead: the clocks can't be squared, so it isn't used.
+    const far = lnurl([params(), { pr: inv('1u', at + 120, 600) }]);
+    await expect(far.qr.invoice({ sats: 100, value: shared })).rejects.toThrow(/dated in the future/);
+  });
+
+  it('an episode block that can’t be used gets no code (never one for the show instead), and nothing is fetched', async () => {
+    const h = lnurl([params(), { pr: inv('1u') }]);
+    await expect(h.qr.invoice({ sats: 100, value: unusableValue('lnaddress') })).rejects.toThrow(/payment details can’t be used/);
+    expect(h.asked).toEqual([]);
   });
 
   it('says "paid" only with proof: a preimage that hashes to this invoice’s payment hash', async () => {

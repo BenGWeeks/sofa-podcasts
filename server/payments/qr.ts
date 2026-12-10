@@ -7,8 +7,8 @@
  */
 import { createHash } from 'node:crypto';
 import type { QrBoostRequest, QrInvoice } from '../../shared/payments.ts';
-import { cleanValueBlock, qrRecipient, type ValueRecipient } from '../../src/lib/value.ts';
-import { requestInvoice, type JsonFetch } from './lnurl.ts';
+import { cleanValueBlock, isUnusable, qrRecipient, UNUSABLE_MESSAGE, type ValueRecipient } from '../../src/lib/value.ts';
+import { DEFAULT_EXPIRY_SECONDS, requestInvoice, type JsonFetch } from './lnurl.ts';
 
 export const MAX_QR_SATS = 1_000_000;
 /** A code is shown for this long at most, even if its invoice lasts longer. */
@@ -33,6 +33,8 @@ export class QrBoosts {
 
   /** Who a code would pay (the rule is qrRecipient's), or why there can't be one. */
   static recipient(valueInput: unknown): ValueRecipient {
+    // An episode's own block that can't be used: no code at all (never one for the show instead).
+    if (isUnusable(valueInput)) throw new QrRefused(UNUSABLE_MESSAGE);
     const value = cleanValueBlock(valueInput);
     if (!value) throw new QrRefused('This episode does not take Lightning payments');
     const best = qrRecipient(value);
@@ -52,7 +54,10 @@ export class QrBoosts {
     this.#open.set(id, { invoice: got.invoice, paymentHash: got.decoded.paymentHash, verify: got.verify, expiresAt: got.expiresAt });
     // Both: the page also times them from when it asked, so time on the way can only shorten them.
     const expiresInMs = got.expiresAt - now;
-    return { id, invoice: got.invoice, recipient: recipient.name || recipient.address, address: recipient.address, sats, expiresAt: got.expiresAt, expiresInMs, showForMs: Math.min(expiresInMs, MAX_QR_MS), verifiable: !!got.verify };
+    // Never shown for longer than the invoice's whole signed life (`x`) either: a PC clock that is
+    // behind would otherwise think it has longer left than it ever had.
+    const lifetimeMs = (got.decoded.expirySeconds ?? DEFAULT_EXPIRY_SECONDS) * 1000;
+    return { id, invoice: got.invoice, recipient: recipient.name || recipient.address, address: recipient.address, sats, expiresAt: got.expiresAt, expiresInMs, showForMs: Math.min(expiresInMs, lifetimeMs, MAX_QR_MS), verifiable: !!got.verify };
   }
 
   /**

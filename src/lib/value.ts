@@ -33,6 +33,12 @@ export interface ValueBlock {
   method: string;
   /** VALUE_FORMAT when read by this version; missing on blocks saved by an older one. */
   format?: number;
+  /**
+   * An episode's own block that has no recipient that can be paid (a node with half a routing
+   * record, say). Kept, with no recipients, so it is never mistaken for "no episode block" and
+   * the show's recipients are never paid instead: nothing is paid for that episode.
+   */
+  unusable?: true;
   /** Suggested amount per minute, in BTC (as the spec has it). */
   suggested?: number;
   recipients: ValueRecipient[];
@@ -144,11 +150,27 @@ export function computeSplits(totalSats: number, recipients: ValueRecipient[]): 
 }
 
 /** The block that applies to an episode: its own if it has one, else the show's. */
+export const UNUSABLE_MESSAGE = 'This episode’s payment details can’t be used';
+
+/** An episode's own block that says who to pay, but none of whom can be paid. */
+export function unusableValue(method: string): ValueBlock {
+  return { type: 'lightning', method, recipients: [], unusable: true, format: VALUE_FORMAT };
+}
+
+/** Is this (from the page, or a feed) an episode block that can't be used? Then nothing is paid. */
+export function isUnusable(input: unknown): boolean {
+  return !!input && typeof input === 'object' && (input as { unusable?: unknown }).unusable === true;
+}
+
 /** Read by an older version, with a keysend recipient: read the feed again before paying from a wallet. */
 export function needsFreshParse(value: ValueBlock | undefined): boolean {
   return !!value && value.format !== VALUE_FORMAT && value.recipients.some((r) => r.type === 'node');
 }
 
+/**
+ * The episode's own block if it has one (even an unusable one: then nothing is paid), else the
+ * show's.
+ */
 export function effectiveValue(show: ValueBlock | undefined, episode: ValueBlock | undefined): ValueBlock | undefined {
   return episode ?? show;
 }

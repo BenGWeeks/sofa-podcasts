@@ -2,7 +2,6 @@
  * Keysend TLV records for a boost (bLIP-10 record 7629169: a JSON
  * "boostagram" the podcaster's app shows), plus a recipient's own customKey/customValue.
  */
-import type { PaymentMeta } from '../../shared/payments.ts';
 import type { ValueRecipient } from '../../src/lib/value.ts';
 import type { TlvRecord } from './wallet.ts';
 
@@ -15,7 +14,6 @@ export function hexUtf8(text: string): string {
 
 export interface BoostagramInput {
   action: 'boost';
-  meta: PaymentMeta;
   recipient: ValueRecipient;
   sats: number;
   totalSats: number;
@@ -24,10 +22,9 @@ export interface BoostagramInput {
 
 /**
  * The boostagram every keysend recipient (and any node operator on the way to them) can read.
- * Only what the listener chose to say and what the show itself publishes: the app's name, the
- * amounts, the message, the show's and the episode's titles (and that it is a boost). No feed
- * address, no guid of any kind, no ids: a private feed's subscriber token can hide in any of
- * those, however plain they look.
+ * Only that it is a boost, the app's name, the amounts and the owner's own message. Nothing taken
+ * from the feed (no address, guid, id, or even the show's or episode's title): a private feed's
+ * subscriber token can hide in any of those, however plain they look.
  */
 export function boostagram(input: BoostagramInput): Record<string, unknown> {
   const record: Record<string, unknown> = {
@@ -35,8 +32,6 @@ export function boostagram(input: BoostagramInput): Record<string, unknown> {
     app_name: APP_NAME,
     value_msat: input.sats * 1000,
     value_msat_total: input.totalSats * 1000,
-    podcast: input.meta.podcast,
-    episode: input.meta.episode,
   };
   if (input.message) record.message = input.message;
   return record;

@@ -28,6 +28,7 @@ vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
 const { app } = await import('../src/lib/app.svelte.ts');
 const BoostDialog = (await import('../src/ui/dialogs/BoostDialog.svelte')).default;
 const WalletDialog = (await import('../src/ui/dialogs/WalletDialog.svelte')).default;
+const { parseFeed } = await import('../src/lib/feed/parse.ts');
 
 const lnaddress: ValueBlock = { type: 'lightning', method: 'lnaddress', recipients: [
   { name: 'Alice', type: 'lnaddress', address: 'alice@pay.example.com', split: 70, fee: false },
@@ -190,6 +191,20 @@ describe('boost by QR code', () => {
       }
     });
 
+    it('an answer that comes back at the ten-minute cap by the wall clock (598 s monotonic) is never shown', async () => {
+      replies['POST /api/qr/invoice'] = () => new Promise((ok) => setTimeout(() => {
+        vi.setSystemTime(Date.now() + 2100); // wall: 600.1 s; monotonic: 598 s (within the 5 s tolerance)
+        ok(invoice(3600_000)());
+      }, 598_000));
+      open('boost');
+      byKey('boost-qr')!.click();
+      await tick(598_000);
+      await tick(10);
+      expect(qr()).toBeNull();
+      expect(text()).toContain('too little time left');
+      claimsNothing();
+    });
+
     it('the ten-minute cap holds on the wall clock too (a monotonic clock that runs slow)', async () => {
       replies['POST /api/qr/invoice'] = invoice(3600_000);
       open('boost');
@@ -237,6 +252,21 @@ describe('boost by QR code', () => {
     byKey('boost-qr')!.click();
     await settle();
     expect(qr()).toBeNull();
+  });
+
+  it('“Hide code” hides it and says to check the phone: it cancels nothing (a scanned code may still be paid)', async () => {
+    replies['POST /api/qr/invoice'] = invoice(600_000, true);
+    open('boost');
+    byKey('boost-qr')!.click();
+    await settle();
+    expect(byKey('boost-qr-done')!.textContent).toBe('Hide code');
+    expect(text()).not.toMatch(/\bCancel\b/);
+    byKey('boost-qr-done')!.click();
+    flushSync();
+    expect(qr()).toBeNull();
+    expect(text()).toContain(HIDDEN);
+    claimsNothing();
+    expect(asked.filter((a) => a.includes('cancel'))).toEqual([]);
   });
 
   it('is hidden at once on Back', async () => {
@@ -352,7 +382,7 @@ describe('add wallet', () => {
   const opened = () => ({ ok: true, url: 'http://192.168.1.20:8766/pair/0123456789abcdef0123456789abcdef', expiresAt: Date.now() + 300_000, session: 's1' });
   /** The session each renewal asked about. */
   const renewedFor: unknown[] = [];
-  beforeEach(() => { renewedFor.length = 0; });
+  beforeEach(() => { renewedFor.length = 0; replies['DELETE /api/wallet/pairing'] = () => NOT_ADDED; });
   const renewing = (reply: () => unknown) => (init?: RequestInit) => { renewedFor.push(JSON.parse(String(init?.body)).session); return reply(); };
 
   it('shows the phone page’s code, and closes that page when the dialog is left', async () => {
@@ -406,8 +436,9 @@ describe('add wallet', () => {
   });
 
   /** The lease runs out with renewals failing; then the server answers the status check with `status` (or not at all). */
-  async function leaseRunsOut(status: (() => unknown) | null, code = 200) {
+  async function leaseRunsOut(status: (() => unknown) | null, code = 200, closeCode = 200) {
     replies['POST /api/wallet/pairing'] = opened;
+    if (closeCode !== 200) statuses['DELETE /api/wallet/pairing'] = closeCode;
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
     try {
       open('add-wallet');
@@ -430,7 +461,18 @@ describe('add wallet', () => {
     await leaseRunsOut(() => NOT_ADDED);
     expect(text()).toMatch(/That code has stopped working\.\s+Nothing was added\./);
     expect(byKey('aw-again')).not.toBeNull();
-    expect(asked).toContain('GET /api/wallet');
+    // That session is closed first, then the status is read: nothing can be added after the answer.
+    const closedAt = asked.lastIndexOf('DELETE /api/wallet/pairing');
+    expect(closedAt).toBeGreaterThan(-1);
+    expect(asked.lastIndexOf('GET /api/wallet')).toBeGreaterThan(closedAt);
+  });
+
+  it('the lease runs out and the session can’t be closed: it doesn’t guess (and doesn’t ask the status)', async () => {
+    let statusAsked = 0;
+    await leaseRunsOut(() => { statusAsked++; return NOT_ADDED; }, 200, 502);
+    expect(text()).toContain('Couldn’t confirm whether the wallet was added.');
+    expect(text()).not.toContain('Nothing was added');
+    expect(statusAsked).toBe(0);
   });
 
   it('the lease runs out but the wallet was added just in time: it says so', async () => {
@@ -535,6 +577,27 @@ describe('boosts from the wallet: what came before', () => {
     expect(asked).toContain('GET /api/fetch');
     expect(sent).toEqual([expect.objectContaining({ format: VALUE_FORMAT, recipients: [expect.objectContaining({ customKey: '696969', customValue: 'acct' })] })]);
     expect(text()).toContain('account acct');
+  });
+
+  it('a guest episode whose own block can’t be used stops the wallet boost: never the show’s recipients instead', async () => {
+    app.wallet = ON;
+    replies['GET /api/wallet'] = () => ON;
+    replies['POST /api/boost/recent'] = () => ({ attempts: [] });
+    // The reviewer's case: the guest's node has a routing key but no account value.
+    const { show, episodes } = parseFeed(`<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Show</title>
+    <podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Host" type="lnaddress" address="host@pay.example.com" split="100"/></podcast:value>
+    <item><title>Guest</title><guid>g</guid><enclosure url="https://example.com/g.mp3" type="audio/mpeg"/>
+    <podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Guest" type="node" address="02${'a'.repeat(64)}" customKey="696969" split="100"/></podcast:value></item></channel></rss>`, 'https://example.com/feed');
+    const dialog = { kind: 'boost', episode: episodes[0]!, show };
+    app.router.openDialog(dialog as never);
+    component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
+    flushSync();
+    await settle();
+    expect(text()).toContain('This episode’s payment details can’t be used');
+    expect(byKey('boost-wallet')).toBeNull();
+    expect(byKey('boost-qr')).toBeNull();
+    expect(text()).not.toContain('host@pay.example.com');
+    expect(asked).not.toContain('POST /api/boost/prepare');
   });
 
   const FEED = (items: string, show = '') => ({ raw: `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Show</title>${show}${items}</channel></rss>` });

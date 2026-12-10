@@ -19,7 +19,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { WALLET } from '../../shared/features.ts';
 import type { BoostRequest, OutcomeStatus, PaymentMeta, PaymentOutcome, PaymentResult, PreparedPayment, WalletSettingsUpdate, WalletStatus } from '../../shared/payments.ts';
-import { cleanValueBlock, computeSplits, VALUE_FORMAT, type ValueBlock, type ValueRecipient } from '../../src/lib/value.ts';
+import { cleanValueBlock, computeSplits, isUnusable, UNUSABLE_MESSAGE, VALUE_FORMAT, type ValueBlock, type ValueRecipient } from '../../src/lib/value.ts';
 import type { StateStore } from './state.ts';
 import { Budget, BudgetError, type RecentAttempt } from './budget.ts';
 import { tlvRecords } from './boostagram.ts';
@@ -98,8 +98,8 @@ interface Pending extends Grant {
   message?: string;
   meta: PaymentMeta;
   episodeKey: string;
-  /** The episode's newest boost when this was reviewed: if another starts after, review again. */
-  latestAttempt: string | null;
+  /** The episode's boosts on record when this was reviewed: one started since means review again. */
+  knownAttempts: Set<string>;
   expiresAt: number;
 }
 
@@ -232,6 +232,8 @@ export class PaymentService {
   }
 
   #splits(totalSats: number, valueInput: unknown): Planned[] {
+    // An episode's own block that can't be used: nothing is paid (never the show's recipients instead).
+    if (isUnusable(valueInput)) throw new PaymentRefused(UNUSABLE_MESSAGE);
     const value: ValueBlock | null = cleanValueBlock(valueInput);
     if (!value) throw new PaymentRefused('This show has no usable value block');
     // A keysend recipient from before routing records were kept exactly may have lost its account:
@@ -276,7 +278,7 @@ export class PaymentService {
     // One boost of an episode at a time: never a second while the first is still being sent.
     if (recent.some((r) => r.active)) throw new PaymentRefused('A boost of this episode is still being sent. Wait for it to finish.');
     const confirmId = this.#newId();
-    this.#pending.set(confirmId, { ...grant, splits, totalSats, message, meta, episodeKey: key, latestAttempt: this.#budget.latest(key), expiresAt: this.#now() + CONFIRM_TTL_MS });
+    this.#pending.set(confirmId, { ...grant, splits, totalSats, message, meta, episodeKey: key, knownAttempts: new Set(this.#budget.attemptIds(key)), expiresAt: this.#now() + CONFIRM_TTL_MS });
     return {
       // Shown on the review, before Send: boosts of this episode in the last 24 hours.
       ...(recent.length ? { recent } : {}),
@@ -317,7 +319,8 @@ export class PaymentService {
     if (this.#budget.recent(p.episodeKey, this.#active).some((r) => r.active)) throw new PaymentRefused('A boost of this episode is still being sent. Wait for it to finish.');
     // Reviewed before another boost of this episode began (another screen, a lost reply): the
     // review didn't show it, so review again.
-    if (this.#budget.latest(p.episodeKey) !== p.latestAttempt) throw new PaymentRefused('This episode was boosted since that review: please review the boost again');
+    // (Only a boost started since counts: an old one dropped from the record changes nothing.)
+    if (this.#budget.attemptIds(p.episodeKey).some((id) => !p.knownAttempts.has(id))) throw new PaymentRefused('This episode was boosted since that review: please review the boost again');
     let attemptId: string;
     try {
       attemptId = this.#budget.begin(p.episodeKey, `${p.meta.podcast}: ${p.meta.episode}`.slice(0, 300), p.splits.map((x) => ({
@@ -356,7 +359,7 @@ export class PaymentService {
             await wallet.payKeysend({
               amountMsats: sats * 1000,
               pubkey: recipient.address,
-              tlvRecords: tlvRecords({ action: 'boost', meta: p.meta, recipient, sats, totalSats: p.totalSats, message: p.message }),
+              tlvRecords: tlvRecords({ action: 'boost', recipient, sats, totalSats: p.totalSats, message: p.message }),
               preimage: split.preimage!,
             }, allowed);
           }

@@ -66,12 +66,19 @@
     app.router.closeDialog();
   }
 
-  /** The code has gone (its time, or the page's lease): ask the server what happened before saying. */
+  /**
+   * The code has gone (its time, or the page's lease): close that session first, so nothing can
+   * be added after the answer, then ask the server what happened. If either can't be confirmed,
+   * say so rather than guess.
+   */
   async function conclude() {
     if (concluding) return;
     concluding = true;
     outcome = 'checking';
+    const closing = session;
     try {
+      await payApi.closePairing(closing);
+      if (session === closing) session = ''; // closed: stop() needn't close it again
       const status = await payApi.wallet();
       if (gone) return;
       if (status.configured) added(status); else outcome = 'none';

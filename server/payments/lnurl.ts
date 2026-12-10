@@ -18,6 +18,8 @@ export class LnurlError extends Error {}
 
 /** An invoice is not used with less than this left. */
 export const MIN_INVOICE_LIFE_MS = 30_000;
+/** How far ahead of this PC's clock an invoice's timestamp may be. */
+export const MAX_FUTURE_MS = 60_000;
 /** BOLT 11: an invoice with no `x` field expires an hour after its timestamp. */
 export const DEFAULT_EXPIRY_SECONDS = 3600;
 
@@ -75,6 +77,9 @@ export async function requestInvoice(address: string, amountMsats: number, comme
   if (decoded.amountMsats !== amountMsats) throw new LnurlError('The invoice amount does not match');
   const metadataHash = createHash('sha256').update(params.metadata, 'utf8').digest('hex');
   if (decoded.descriptionHash !== metadataHash) throw new LnurlError('The invoice is not for this Lightning address (its description hash does not match)');
+  // Dated more than a minute ahead of this PC's clock: one of the two clocks is wrong, so how long
+  // it lasts can't be worked out. Not used.
+  if (decoded.timestamp * 1000 > now() + MAX_FUTURE_MS) throw new LnurlError('The recipient’s invoice is dated in the future: check this PC’s clock');
   const expiresAt = (decoded.timestamp + (decoded.expirySeconds ?? DEFAULT_EXPIRY_SECONDS)) * 1000;
   if (expiresAt - now() < MIN_INVOICE_LIFE_MS) throw new LnurlError('That code had too little time left. Make a new one.');
   const result: LnurlInvoice = { invoice: answer.pr, decoded, expiresAt };

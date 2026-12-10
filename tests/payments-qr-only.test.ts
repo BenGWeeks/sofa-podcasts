@@ -20,6 +20,7 @@ vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
 const { app } = await import('../src/lib/app.svelte.ts');
 const BoostDialog = (await import('../src/ui/dialogs/BoostDialog.svelte')).default;
 const Settings = (await import('../src/ui/screens/Settings.svelte')).default;
+const { parseFeed } = await import('../src/lib/feed/parse.ts');
 
 const lnaddress: ValueBlock = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Alice', type: 'lnaddress', address: 'alice@pay.example.com', split: 100, fee: false }] };
 const keysendOnly: ValueBlock = { type: 'lightning', method: 'keysend', recipients: [{ name: 'Host', type: 'node', address: `02${'a'.repeat(64)}`, split: 100, fee: false }] };
@@ -46,6 +47,22 @@ describe('QR boosts unlocked, the wallet locked', () => {
     boost(lnaddress);
     expect(document.querySelector('[data-key="boost-qr"]')).not.toBeNull();
     expect(document.querySelector('[data-key="boost-wallet"]')).toBeNull();
+  });
+
+  it('a guest episode whose own block can’t be used gets no code: never one for the show instead', async () => {
+    // The reviewer's case: the guest's node has a routing key but no account value, above a show
+    // with a Lightning address.
+    const { show, episodes } = parseFeed(`<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Show</title>
+    <podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Host" type="lnaddress" address="host@pay.example.com" split="100"/></podcast:value>
+    <item><title>Guest</title><guid>g</guid><enclosure url="https://example.com/g.mp3" type="audio/mpeg"/>
+    <podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Guest" type="node" address="02${'a'.repeat(64)}" customKey="696969" split="100"/></podcast:value></item></channel></rss>`, 'https://example.com/feed');
+    component = mount(BoostDialog, { target: document.body, props: { dialog: { kind: 'boost', episode: episodes[0]!, show } as never } });
+    flushSync();
+    expect(text()).toContain('This episode’s payment details can’t be used');
+    expect(document.querySelector('[data-key="boost-qr"]')).toBeNull();
+    expect(text()).not.toContain('host@pay.example.com');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(asked.filter((a) => a.includes('/api/qr'))).toEqual([]);
   });
 
   it('a keysend-only show says it can’t be boosted by QR, with no way to add a wallet', () => {
