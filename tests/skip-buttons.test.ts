@@ -11,7 +11,6 @@ vi.mock('../src/lib/kv.ts', async (original) => {
 const { app } = await import('../src/lib/app.svelte.ts');
 const { SKIP_BACK, SKIP_FORWARD } = await import('../src/lib/player/player.svelte.ts');
 const SkipIcon = (await import('../src/ui/parts/SkipIcon.svelte')).default;
-const MiniPlayer = (await import('../src/ui/parts/MiniPlayer.svelte')).default;
 const NowPlaying = (await import('../src/ui/screens/NowPlaying.svelte')).default;
 
 const episode = { id: 'e', showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 600, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false } as Episode;
@@ -72,8 +71,8 @@ describe('SkipIcon', () => {
   });
 });
 
+// The bar along the bottom has the remote's own media keys instead (tests/mini-player.test.ts).
 describe.each([
-  ['MiniPlayer', () => MiniPlayer, 'mini'],
   ['Now playing', () => NowPlaying, 'np'],
 ] as const)('%s', (_name, screen, prefix) => {
   beforeEach(() => {

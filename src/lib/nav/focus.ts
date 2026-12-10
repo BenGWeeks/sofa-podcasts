@@ -104,9 +104,12 @@ export function moveFocus(key: string): boolean {
     return true;
   }
   const others = list.filter((el) => el !== current);
+  const bar = current.closest('footer');
   if (dir === 'left' || dir === 'right') {
-    const i = pickNext(current.getBoundingClientRect(), others.map((el) => el.getBoundingClientRect()), dir);
-    return i >= 0 && focusEl(others[i]);
+    // Along the player bar, only its own buttons: never a tile half behind it. At its ends, stay.
+    const along = bar ? others.filter((el) => bar.contains(el)) : others;
+    const i = pickNext(current.getBoundingClientRect(), along.map((el) => el.getBoundingClientRect()), dir);
+    return i >= 0 ? focusEl(along[i]) : !!bar;
   }
   // Up and Down compare places in the page, not on the screen: the menu is above all of the page
   // and the mini player below it, however far it is scrolled or still gliding (a held button).
@@ -123,7 +126,11 @@ export function moveFocus(key: string): boolean {
   const rowOf = (el: HTMLElement) => el.closest<HTMLElement>('[data-focus-row]');
   const own = rowOf(current);
   const targets = [...new Set(others.filter((el) => !own || rowOf(el) !== own).map((el) => rowOf(el) ?? el))];
-  const target = targets[pickNext(from, targets.map(place), dir)];
+  // Down from the page: the page's own rows first (a last row that doesn't line up included), the
+  // player bar only once there are none left.
+  const onPage = dir === 'down' && !fromPlayer ? targets.filter((el) => !el.closest('footer')) : [];
+  const pageNext = onPage.length ? onPage[pickNext(from, onPage.map(place), dir)] : undefined;
+  const target = pageNext ?? targets[pickNext(from, targets.map(place), dir)];
   if (!target) {
     // Up from the menu: round to the mini player, which a long page would otherwise keep far away.
     const player = dir === 'up' && current.closest('header') ? others.find((el) => el.closest('footer')) : undefined;
