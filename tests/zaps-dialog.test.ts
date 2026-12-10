@@ -63,6 +63,9 @@ function signInAs(user: string) {
   app.nostr.approve();
   app.nostrChanged();
 }
+/** Has the server's relay list been loaded (else only the built-in defaults are known)? */
+let relaysKnown = true;
+Object.defineProperty(app, 'relaysKnown', { get: () => relaysKnown, configurable: true });
 let component: Record<string, unknown> | null = null;
 let sign: ReturnType<typeof vi.fn>;
 
@@ -79,6 +82,7 @@ beforeEach(() => {
   showForMs = 600_000;
   app.accountReader = { query: async () => [] } as never; // no relay is ever asked
   signInAs(getPublicKey(listener));
+  relaysKnown = true;
   app.config = { ...app.config, nostrRelays: ['wss://relay.example.com'] };
   sign = vi.fn(async (t: EventTemplate) => finalizeEvent(t, listener) as VerifiedEvent);
   app.nostr.sign = sign as never;
@@ -206,6 +210,17 @@ describe('the ids signed are those of the notice on screen', () => {
   });
 });
 
+describe('the relays', () => {
+  it('until the configured relay list is known, it stays a Boost: the built-in ones are never named', async () => {
+    relaysKnown = false;
+    await open();
+    plain();
+    await showCode();
+    expect(sign).not.toHaveBeenCalled();
+    expect(invoiceAsks[0]).not.toHaveProperty('zap');
+  });
+});
+
 describe('the notice, by what it has said', () => {
   it('a first zap named no ids; the next would name them: the notice is said again', async () => {
     comments.setShowAllowed(FEED, false);
@@ -261,6 +276,41 @@ describe('while the phone signs', () => {
     expect(invoiceAsks).toEqual([]); // the old recipient receives nothing
     expect(text()).toContain('The feed confirmed for this show’s tips changed.');
     expect(byKey('qr-kind')).toBeNull();
+  });
+
+  it('declined after the feed changed (another dialog): nothing is sent, not even a plain boost', async () => {
+    await open();
+    sign.mockImplementation(async () => {
+      await app.tipFeeds.confirm('https://example.com/feed', { finalUrl: 'https://example.com/other-feed' }, await app.tipFeeds.get('https://example.com/feed'));
+      throw new Error('declined on the phone');
+    });
+    await showCode();
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(invoiceAsks).toEqual([]); // the old recipient receives nothing
+    expect(text()).toContain('The feed confirmed for this show’s tips changed.');
+  });
+
+  it('declined, and nothing changed: it goes as a plain boost', async () => {
+    await open();
+    sign.mockImplementation(async () => { throw new Error('declined on the phone'); });
+    await showCode();
+    expect(invoiceAsks).toHaveLength(1);
+    expect(invoiceAsks[0]).not.toHaveProperty('zap');
+    expect(byKey('qr-kind')!.textContent).toMatch(/^Boost to Alice/);
+  });
+
+  it('posting approval withdrawn (another window), same pairing: that signature isn’t used', async () => {
+    await open();
+    sign.mockImplementation(async (t: EventTemplate) => {
+      const saved = JSON.parse(localStorage.getItem('sofa-podcasts:nostr')!) as { settings: { approvedAt: number | null } };
+      saved.settings.approvedAt = null; // the same session, only no longer approved; not yet heard here
+      localStorage.setItem('sofa-podcasts:nostr', JSON.stringify(saved));
+      return finalizeEvent(t, listener);
+    });
+    await showCode();
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(invoiceAsks).toHaveLength(1);
+    expect(invoiceAsks[0]).not.toHaveProperty('zap');
   });
 
   it('signed in as someone else (another window): that signature isn’t used; it goes as a plain boost', async () => {

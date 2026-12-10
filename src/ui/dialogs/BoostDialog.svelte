@@ -72,7 +72,7 @@
   /** The zap request this boost would sign (relays and all), or null: then it is a plain boost. */
   /** The Nostr pairing (signed-in account) this dialog was opened for: a zap is only ever for it. */
   const openedFor = untrack(() => app.pairing);
-  const zapPlan = (now: number, ids = zapIdsNow()) => (ZAPS ? planZap({ enabled: ZAPS, target: zapTarget, address: recipient?.address, paired: app.nostrPaired && app.pairing === openedFor, approved: app.nostrApproved, relays: app.config.nostrRelays, sats: amount, message, ...ids, now }) : null);
+  const zapPlan = (now: number, ids = zapIdsNow()) => (ZAPS ? planZap({ enabled: ZAPS, target: zapTarget, address: recipient?.address, paired: app.nostrPaired && app.pairing === openedFor, approved: app.nostrApproved, relays: app.relaysKnown ? app.config.nostrRelays : [], sats: amount, message, ...ids, now }) : null);
   /**
    * The message as last edited was said to be public if this is a zap (its editor's hint said so).
    * A message whose editor didn't say that is never signed: the boost stays a plain one.
@@ -235,6 +235,7 @@
       // of that, and it goes as a plain boost.
       let zap: string | null = null;
       let zapped: ZapCategory[] = [];
+      let waited = false;
       // Still signed in to the account the dialog was opened for (read from storage now)?
       if (asZap && app.stillSignedIn(openedFor)) {
         // Permission for the ids read again now, from storage: withdrawn since, they're left out;
@@ -242,6 +243,7 @@
         const template = zapPlan(Date.now(), narrowZapIds(disclosedIds, zapIdsNow()));
         if (template) {
           signing = true;
+          waited = true;
           signAbort = new AbortController();
           zap = await signZap(template, (t, o) => app.nostr.sign(t, o), { signal: signAbort.signal });
           signing = false;
@@ -250,9 +252,10 @@
           zapped = zapCategories(template);
         }
       }
-      if (zap) {
-        // Signed: before anything goes to the recipient, everything again. The tip feed and who it
-        // pays must be the same, or nothing is sent at all.
+      if (waited) {
+        // After any wait for the phone (signed, declined, timed out): before anything goes to the
+        // recipient, everything again. The tip feed and who it pays must be the same, or nothing
+        // is sent at all, zap or plain.
         const tipFeed = read !== using ? 'changed' : await confirmedIs(using);
         if (gone) return;
         if (tipFeed !== 'same' || recipient?.address !== asked.address) {
@@ -262,9 +265,9 @@
           void checkDetails();
           return;
         }
-        // Signed out since, or the ids' permission withdrawn while the phone was signing: that
-        // signature is not used, and it goes as a plain boost.
-        if (!app.stillSignedIn(openedFor) || !idsWithin(zapIdsOf(JSON.parse(zap) as EventTemplate), narrowZapIds(disclosedIds, zapIdsNow()))) { zap = null; zapped = []; }
+        // Signed out since, posting no longer approved, or the ids' permission withdrawn while the
+        // phone was signing: that signature is not used, and it goes as a plain boost.
+        if (zap && (!app.stillSignedIn(openedFor) || !app.nostrApproved || !idsWithin(zapIdsOf(JSON.parse(zap) as EventTemplate), narrowZapIds(disclosedIds, zapIdsNow())))) { zap = null; zapped = []; }
       }
       // Timed from when it was asked for (after any signing), not when the answer came: time on
       // the way only shortens it.

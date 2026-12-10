@@ -485,7 +485,9 @@ one of these must hold, or it is a plain QR boost, said as "Boost to", with no e
   account the dialog was opened for, read again from storage just before signing and again
   after: signed in as someone else meanwhile (even in another window), the signer isn't asked,
   or its signature isn't used and the boost goes as a plain one.
-- At least one relay can be named in public (below).
+- The relay list configured on the server has loaded, and at least one of its relays can be
+  named in public (below). Until it has loaded it is a plain boost: the built-in defaults are
+  never named in a zap.
 - The screen said "Zap" when OK was pressed. The choice is fixed then: a zap target that turns
   up afterwards never turns a "Boost" into a signature.
 - Your phone's signer signs the zap request. Every request to the signer waits 45 seconds,
@@ -512,10 +514,12 @@ Everything in the zap request becomes public with the receipt, so it names only 
   before signing, and can only remove them: withdrawn in the meantime, even in another tab, an
   id is left out; granted in the meantime, it is still not named.
 
-After the phone signs, and before anything goes to the recipient, the feed confirmed for tips
-and the recipient are checked again: changed, nothing is sent at all, and the screen says the
-feed changed. Permission for the ids is read again too: withdrawn while the phone was signing,
-that signature isn't used and the boost goes as a plain one.
+After any wait for the phone's signer (signed, declined or timed out), and before anything goes
+to the recipient, the feed confirmed for tips and the recipient are checked again: changed,
+nothing is sent at all, not even a plain boost, and the screen says the feed changed. A
+signature is then used only if the account is still the same, posting from it is still
+approved and permission for its ids still holds, all read again from storage. Otherwise that
+signature isn't used and the boost goes as a plain one.
 
 Before a zap the screen says exactly that, for example "Public on Nostr: your account, the
 amount, your message and this episode." It says "this show" when only the show's id is named,
