@@ -157,6 +157,34 @@ describe('the remote’s 0 key opens Now Playing', () => {
     expect(where()).toEqual(['player', 0]);
   });
 
+  it('on Search: types a 0 in the keyboard; opens Now Playing from a result, a tab or the bar', async () => {
+    await openShow();
+    await openPlayer();
+    app.router.openTab({ name: 'search' });
+    await settle(200);
+    const field = () => document.querySelector('.kb .field')!.textContent!.trim();
+    // In the keyboard: a 0 is typed.
+    byKey('search-1-0').focus();
+    expect(zero().defaultPrevented).toBe(true);
+    await settle();
+    expect(where()).toEqual(['search', 0]);
+    expect(field()).toBe('0');
+    keydown('Backspace');
+    for (const c of 'rome') keydown(c);
+    keydown('Enter');
+    await settle();
+    // Away from it: Now Playing, and the words stay as they were.
+    for (const key of ['res-https://example.com/r2', 'tab-home', 'mini-stop']) {
+      byKey(key).focus();
+      expect(zero().defaultPrevented, key).toBe(true);
+      await settle();
+      expect(where(), key).toEqual(['player', 0]);
+      await back();
+      expect(where(), key).toEqual(['search', 0]);
+      expect(field(), key).toBe('rome');
+    }
+  });
+
   it('is a 0 while typing, does nothing with a dialog open, or with nothing loaded', async () => {
     await openShow();
     await openPlayer();

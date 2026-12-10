@@ -140,8 +140,13 @@ describe('the 0 key, as a rule', () => {
 
   it('0, Digit0 or Numpad0, with an episode loaded, anywhere but Now Playing', () => {
     expect(zeroOpensNowPlaying(ev({ key: '0' }), playing)).toBe(true);
+    expect(zeroOpensNowPlaying(ev({ key: '0', code: 'Numpad0' }), playing)).toBe(true);
+    // The physical key counts only when the browser can't say what it types.
     expect(zeroOpensNowPlaying(ev({ key: 'Unidentified', code: 'Numpad0' }), playing)).toBe(true);
-    expect(zeroOpensNowPlaying(ev({ key: ')', code: 'Digit0' }), playing)).toBe(true);
+    expect(zeroOpensNowPlaying(ev({ code: 'Digit0' }), playing)).toBe(true);
+    // Shift+0 types ")", and the number pad's 0 without Num Lock is Insert: neither is a 0.
+    expect(zeroOpensNowPlaying(ev({ key: ')', code: 'Digit0', shiftKey: true }), playing)).toBe(false);
+    expect(zeroOpensNowPlaying(ev({ key: 'Insert', code: 'Numpad0' }), playing)).toBe(false);
     expect(zeroOpensNowPlaying(ev({ key: '0' }), { ...playing, screen: 'player' })).toBe(false);
     expect(zeroOpensNowPlaying(ev({ key: '1' }), playing)).toBe(false);
     expect(zeroOpensNowPlaying(ev({ key: '0', altKey: true }), playing)).toBe(false);
