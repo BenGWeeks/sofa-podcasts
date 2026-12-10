@@ -1100,11 +1100,13 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     expect(a.isListed('https://shows.example.com/2000') && b.isListed('https://shows.example.com/1999')).toBe(true);
   });
 
-  it('a show without a guid: replies to its socialInteract root are still found', async () => {
-    const noGuid = { ...SHOW, podcastGuid: undefined } as Show;
+  it('a show without a guid (added by address, turned on): replies to its socialInteract root are still found', async () => {
+    // (A directory show without one has the spec's derived guid: tests/podcast-guid.test.ts.)
+    const noGuid = { ...SHOW, key: 'https://typed.example.com/feed.xml', feedUrl: 'https://typed.example.com/feed.xml', podcastGuid: undefined } as Show;
     const reader = new FakeReader([sign(alice, 1, [['e', ROOT, '', 'root']], 'Reply to the show'), sign(bob, 1, about, 'Ids only')]);
     const c = store(reader);
-    const s = c.open(ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }), noGuid);
+    c.setShowAllowed(noGuid.key, true);
+    const s = c.open(ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }, noGuid), noGuid);
     await settle();
     expect(s.state.status).toBe('ready');
     expect(s.state.comments.map((x) => x.text)).toEqual(['Reply to the show']);
