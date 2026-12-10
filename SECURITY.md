@@ -117,7 +117,8 @@ app), then tell us.
   with zaps on, `sign_event:9734`. Pairing itself sends NIP-46 requests through the relays, signed with
   the pairing key. No note is posted from your account until you choose **Allow posting**, and every
   note is shown exactly before it is sent. The text the app writes for a note names no link, tag,
-  episode or show; a message you type is posted as you typed it. In this version the only note is
+  episode or show; a message you type is sent as you wrote it (trimmed, control characters turned into spaces, at most
+  500 characters), so a link or a title you type can become public. In this version the only note is
   Share: the separate "Also post on Nostr" boost note needs the wallet, which is off. A boost message
   can still become public, in a zap: the recipient's zap receipt publishes the zap request, message
   included.
@@ -136,7 +137,8 @@ app), then tell us.
   all of these hold: a signer is paired and posting is allowed; the Lightning address takes zaps
   (`allowsNostr`, a `nostrPubkey`, and a NIP-05 answered by that same host naming the recipient); at
   least one configured relay can be named in public; and the phone's signer returns a valid signature.
-  Otherwise it is a plain boost, a declined or timed-out signature included. The zap request
+  Otherwise (a declined or timed-out signature included) it can go as a plain boost, provided the
+  confirmed feed and recipient still match. The zap request
   (kind 9734) is signed by your phone's signer; your key never reaches the TV, and the TV still pays
   nothing. Before a zap the screen says what becomes public: your account, the amount, your message,
   and the episode or show ids only for a show opened from a public directory, or one whose comments
@@ -145,8 +147,8 @@ app), then tell us.
   the signed request only in exactly the form the page makes, puts those exact bytes in the LNURL
   callback, and checks that the invoice's description hash is the SHA-256 of them. After any wait for
   the signer, the confirmed feed and the recipient are checked again: if either changed, nothing is
-  asked for, not even a plain boost. If the account, the posting approval or the permission for the
-  ids changed, the signature isn't used and it goes as a plain boost.
+  asked for, not even a plain boost. If the account or the posting approval changed, or an id that was signed
+  has since lost its permission, the signature isn't used and it goes as a plain boost.
 - **Features are constants, not settings:** they live in `shared/features.ts`, so nothing in `.env`,
   the browser's storage or a link can switch one:
   - `QR_BOOSTS` (on): boosts by QR code, paid from the phone.

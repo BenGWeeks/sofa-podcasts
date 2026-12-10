@@ -100,7 +100,7 @@ podcasts by their feed address.
   and paid with your phone's own wallet: the TV itself pays nothing. When the Lightning address
   takes zaps, a Nostr signer is paired with posting allowed, a relay can be named and the phone
   signs, the boost can go as a NIP-57 **zap**, its zap request signed on your phone; otherwise it
-  is a plain boost (see [Zaps](#zaps-zaps-on)). The wallet kept by the
+  can go as a plain boost, as long as the confirmed feed and recipient haven't changed (see [Zaps](#zaps-zaps-on)). The wallet kept by the
   server (Nostr Wallet Connect, keysend splits, one-press boosts, a daily budget; see
   [Payment safety](#payment-safety)) is locked off in this version; see
   [QR boosts on, wallet locked off](#qr-boosts-on-wallet-locked-off). Streaming sats (per minute

@@ -78,8 +78,8 @@ forks).
 
 - **TypeScript strict mode**, Svelte 5 runes, and no new runtime dependencies without discussion.
 - **Security first.** The server listens on 127.0.0.1 only and checks every API call's Host, Origin and
-  `x-sofa-podcasts` header (which keeps web pages in a browser out, not other programs on the PC). Anything a feed points to (feeds,
-  chapters, transcripts, OPML) and every payment lookup goes through the guarded fetcher
+  `x-sofa-podcasts` header (which keeps web pages in a browser out, not other programs on the PC). Every server request for a feed document,
+  chapters, a transcript, remote OPML or a payment lookup goes through the guarded fetcher (artwork and audio are loaded by the browser directly)
   (`server/safe-fetch.ts`), and fetched text is never rendered as HTML. Treat everything in a feed as
   untrusted.
 - **Features are constants.** In `shared/features.ts`, `QR_BOOSTS` and `ZAPS` are on, and `WALLET`
