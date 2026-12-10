@@ -86,9 +86,21 @@
   let walletNotice = $state('');
   /** Why a code was taken away (or not shown): its own line, apart from the wallet's. */
   let codeNotice = $state('');
+  /**
+   * Once a code that was on screen has been hidden (for any reason but "paid"), the phone may
+   * still have it: this warning then stays, on its own line, until the dialog closes. Nothing
+   * replaces or clears it, and no retry advice is given beside it.
+   */
+  let phoneWarning = $state('');
+  /** A code that was on screen has gone: warn about the phone (the first such warning stays). */
+  function codeHidden(warning: string) { if (!phoneWarning) phoneWarning = warning; }
+  /** The saved tip feed couldn't be read: "try again" only while no code has been hidden. */
+  const cantCheck = () => (phoneWarning ? CANT_CHECK_PLAIN : CANT_CHECK);
   const MAY_HAVE_GONE = 'This may have gone through: check your wallet before trying again.';
   /** The saved tip feed couldn't be read: nothing is known to have changed, but nothing is shown or paid on a guess. */
   const CANT_CHECK = 'Couldn’t check the saved tip feed, try again.';
+  const CANT_CHECK_PLAIN = 'Couldn’t check the saved tip feed.';
+  const FEED_CHANGED_PLAIN = 'The feed confirmed for this show’s tips changed.';
   /** A code that was on screen, hidden because the saved tip feed couldn't be read: the phone may have it. */
   const CODE_HIDDEN_UNCHECKED = 'Code hidden because Sofa couldn’t check the saved tip feed. If you scanned it, check your phone before making another code.';
   const CODE_HIDDEN = 'Code hidden: the feed confirmed for this show’s tips changed. If you scanned it, check your phone before paying.';
@@ -144,8 +156,8 @@
       // The feed confirmed for tips changed while it was asked for: this code isn't shown.
       const tipFeed = gone ? 'same' : read !== using ? 'changed' : await confirmedIs(using);
       if (!gone && tipFeed !== 'same') {
-        if (tipFeed === 'unknown') { codeNotice = CANT_CHECK; return; }
-        codeNotice = CODE_NOT_SHOWN;
+        if (tipFeed === 'unknown') { codeNotice = cantCheck(); return; }
+        codeNotice = phoneWarning ? FEED_CHANGED_PLAIN : CODE_NOT_SHOWN;
         void checkDetails();
         return;
       }
@@ -256,7 +268,7 @@
     const using = read;
     const tipFeed = await confirmedIs(using);
     if (gone) return false;
-    if (tipFeed === 'unknown' && read === using) { error = CANT_CHECK; return false; } // nothing paid; the owner can try again
+    if (tipFeed === 'unknown' && read === using) { error = cantCheck(); return false; } // nothing paid; the owner can try again
     if (tipFeed === 'same' && using && read === using && check === 'done') return true;
     void checkDetails();
     return false;
@@ -268,8 +280,8 @@
     let confirmed;
     try { confirmed = await app.tipFeeds.get(episode.showKey); } catch { return 'unknown'; }
     // Read fine now: a passing "couldn't check, try again" is over (a hidden code's warning stays).
-    if (codeNotice === CANT_CHECK) codeNotice = '';
-    if (error === CANT_CHECK) error = '';
+    if (codeNotice === CANT_CHECK || codeNotice === CANT_CHECK_PLAIN) codeNotice = '';
+    if (error === CANT_CHECK || error === CANT_CHECK_PLAIN) error = '';
     return sameFeed(confirmed, using) ? 'same' : 'changed';
   }
 
@@ -377,7 +389,7 @@
       const capped = now - askedMono >= DISPLAY_CAP_MS || Date.now() - askedWall >= DISPLAY_CAP_MS;
       if (now < showUntil && !capped && !clocksDisagree()) return false;
       hideCode();
-      error = HIDDEN;
+      codeHidden(HIDDEN);
       return true;
     };
     // Back from a sleep or a hidden window: checked at once, not at the next tick.
@@ -398,8 +410,13 @@
           hideCode();
           // Couldn't read it: the code goes (it can't be vouched for), but nothing is said to have
           // changed; and since it was on screen, the phone may have it: check before another.
-          if (tipFeed === 'unknown') { codeNotice = CODE_HIDDEN_UNCHECKED; return; }
-          codeNotice = CODE_HIDDEN;
+          if (tipFeed === 'unknown') {
+            if (phoneWarning) codeNotice = CANT_CHECK_PLAIN;
+            codeHidden(CODE_HIDDEN_UNCHECKED);
+            return;
+          }
+          if (phoneWarning) codeNotice = FEED_CHANGED_PLAIN;
+          codeHidden(CODE_HIDDEN);
           void checkDetails();
         }).finally(() => { checkingFeed = false; });
       }
@@ -422,6 +439,7 @@
 
 <Frame title="Boost “{episode.title}”" wide>
   {#if walletNotice}<p class="warn" data-key="boost-notice" role="status">{walletNotice}</p>{/if}
+  {#if phoneWarning}<p class="warn" data-key="boost-phone" role="status">{phoneWarning}</p>{/if}
   {#if codeNotice}<p class="warn" data-key="boost-code-notice" role="status">{codeNotice}</p>{/if}
   {#if step === 'unresolved' && unresolved.length}
     <p>Not sure {unresolved.length === 1 ? 'this payment' : 'these payments'} from your wallet went through. {unresolved.length === 1 ? 'It counts' : 'They count'} against the daily budget until you check your wallet.</p>
@@ -527,7 +545,7 @@
         <p class="muted">Scan it with your phone’s wallet and approve it there.</p>
         <p class="muted small">{invoice.verifiable ? 'This screen will say when the recipient confirms it is paid.' : 'Paid on your phone? Thanks!'} The code goes in {clock(left)}.</p>
         <!-- Hiding the code cancels nothing: a phone that scanned it may still pay it. -->
-        <button class="btn" data-focusable data-autofocus data-key="boost-qr-done" onclick={() => { hideCode(); error = HIDDEN; }}>Hide code</button>
+        <button class="btn" data-focusable data-autofocus data-key="boost-qr-done" onclick={() => { hideCode(); codeHidden(HIDDEN); }}>Hide code</button>
       </div>
     </div>
   {:else if step === 'paid'}
