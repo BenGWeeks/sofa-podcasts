@@ -361,9 +361,6 @@ Not yet:
 - OPML export (the code exists, `toOpml`, but no button yet).
 - Nostr: showing other people's boosts and comments; zaps (NIP-57) instead of keysend.
 - A balance display for the wallet (`get_balance` is allowed but not shown).
-- The guarded fetcher checks DNS before fetching, but the fetch resolves the name again: a
-  host that changes its DNS answer in between could slip through. Low risk on loopback, but worth
-  pinning the address in a later version.
 
 ## Licence
 
