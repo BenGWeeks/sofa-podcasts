@@ -416,11 +416,17 @@ export interface FetchOptions {
   maxWaitMs?: number;
   /** Abort: connections close at once, no further question is asked, and it rejects. */
   signal?: AbortSignal;
-  /** Where authors' profiles (kind 0) are asked for: `relays` unless said (Fountain's is only for comments). */
-  profileRelays?: string[];
-  /** The signed-in account, shown as the TV knows it: its key is never in a profile question here. */
-  own?: { pubkey: string; author: Author } | null;
+  /**
+   * Where authors' profiles (kind 0) are asked for, read when that question is put (not when the
+   * comments were): `relays` unless said (Fountain's is only for comments).
+   */
+  profileRelays?: () => string[];
+  /** The signed-in account as it is when the profile question is put, shown as the TV knows it: its key is never in that question. */
+  own?: () => Own | null;
 }
+
+/** The signed-in account: its key, and its name and picture as the TV knows them. */
+export type Own = { pubkey: string; author: Author };
 
 /** Let the page draw and take key presses between batches of checks. */
 const yieldToPage = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -437,7 +443,7 @@ export interface FetchResult {
  * are returned as incomplete; with none, it rejects (a failure, never "no comments"). Rejects
  * too if no relay could be reached, and on abort.
  */
-export async function fetchComments(target: CommentTarget, { relays, reader, profiles = new Map(), now = Math.floor(Date.now() / 1000), maxWaitMs = QUERY_WAIT_MS, signal, profileRelays = relays, own }: FetchOptions): Promise<FetchResult> {
+export async function fetchComments(target: CommentTarget, { relays, reader, profiles = new Map(), now = Math.floor(Date.now() / 1000), maxWaitMs = QUERY_WAIT_MS, signal, profileRelays, own }: FetchOptions): Promise<FetchResult> {
   const filters = commentFilters(target);
   if (!filters.length || !relays.length) return { comments: [], complete: true };
   throwIfAborted(signal);
@@ -463,7 +469,7 @@ export async function fetchComments(target: CommentTarget, { relays, reader, pro
   }
   throwIfAborted(signal);
   if (!complete && !comments.length) throw new Error('No relay finished');
-  await addAuthors(comments, { relays: profileRelays, reader, profiles, maxWaitMs, now, signal, own });
+  await addAuthors(comments, { relays: profileRelays?.() ?? relays, reader, profiles, maxWaitMs, now, signal, own: own?.() ?? null });
   return { comments, complete };
 }
 
@@ -471,7 +477,7 @@ export async function fetchComments(target: CommentTarget, { relays, reader, pro
  * Fill in names and pictures from kind 0 profiles, asking only for the ones not known yet. Also
  * for anything else that names a person the same way (Home's rows from Nostr).
  */
-export async function addAuthors(comments: { pubkey: string; author: Author }[], { relays, reader, profiles, maxWaitMs, now, signal, own }: Required<Pick<FetchOptions, 'relays' | 'reader' | 'profiles' | 'maxWaitMs' | 'now'>> & { signal?: AbortSignal; own?: FetchOptions['own'] }): Promise<void> {
+export async function addAuthors(comments: { pubkey: string; author: Author }[], { relays, reader, profiles, maxWaitMs, now, signal, own }: Required<Pick<FetchOptions, 'relays' | 'reader' | 'profiles' | 'maxWaitMs' | 'now'>> & { signal?: AbortSignal; own?: Own | null }): Promise<void> {
   // The signed-in account's own comments: as the TV knows them, never asked about here.
   for (const c of comments) if (own && c.pubkey === own.pubkey) c.author = { ...own.author };
   const wanted = [...new Set(comments.map((c) => c.pubkey))].filter((p) => HEX64.test(p) && !profiles.has(p) && p !== own?.pubkey);

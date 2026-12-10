@@ -533,12 +533,30 @@ describe('fetching', () => {
       sign(bob, 1, about, 'Theirs', NOW - 100),
       sign(alice, 0, [], JSON.stringify({ name: 'Relay Alice' }), NOW - 1000),
     ]);
-    const list = await fetchList(target, { relays: ['wss://relay.example.com', 'wss://relay.fountain.fm'], profileRelays: ['wss://relay.example.com'], reader, now: NOW, own: { pubkey: me, author: { name: 'Me, here', picture: '' } } });
+    const list = await fetchList(target, { relays: ['wss://relay.example.com', 'wss://relay.fountain.fm'], profileRelays: () => ['wss://relay.example.com'], reader, now: NOW, own: () => ({ pubkey: me, author: { name: 'Me, here', picture: '' } }) });
     expect(list.map((c) => [c.text, c.author.name])).toEqual([['Theirs', expect.stringMatching(/^npub1/)], ['Mine', 'Me, here']]);
     const profileQuestions = reader.asked.filter((q) => q.filters.some((f) => f.kinds?.includes(0)));
     expect(profileQuestions).toHaveLength(1);
     expect(profileQuestions[0]!.relays).toEqual(['wss://relay.example.com']);
     expect(JSON.stringify(profileQuestions[0]!.filters)).not.toContain(me);
+  });
+
+  it('signed in (and relays set) while the comments were being read: the profile question is put as things are then', async () => {
+    const me = getPublicKey(alice);
+    let signedIn = false;
+    const reader = new FakeReader([sign(alice, 1, about, 'Mine'), sign(bob, 1, about, 'Theirs')]);
+    const query = reader.query.bind(reader);
+    // Signed in, with relays set, as the comments came.
+    reader.query = (relays, filters, options) => { if (!filters.some((f) => f.kinds?.includes(0))) signedIn = true; return query(relays, filters, options); };
+    const list = await fetchList(target, {
+      relays: ['wss://fallback.example.com', 'wss://relay.fountain.fm'], reader, now: NOW,
+      profileRelays: () => (signedIn ? ['wss://mine.example.com'] : ['wss://fallback.example.com']),
+      own: () => (signedIn ? { pubkey: me, author: { name: 'Me', picture: '' } } : null),
+    });
+    const profiles = reader.asked.filter((q) => q.filters.some((f) => f.kinds?.includes(0)));
+    expect(profiles.map((q) => q.relays)).toEqual([['wss://mine.example.com']]);
+    expect(JSON.stringify(profiles[0]!.filters)).not.toContain(me);
+    expect(list.find((c) => c.text === 'Mine')!.author.name).toBe('Me');
   });
 
   it('a profile from the future is not believed', async () => {
@@ -655,6 +673,22 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     const [notes, profiles] = reader.asked;
     expect(notes!.relays).toEqual(['wss://relay.example.com', 'wss://relay.fountain.fm']);
     expect(profiles!.relays).toEqual(['wss://relay.example.com']);
+    expect(profiles!.filters[0]!.authors).toEqual([getPublicKey(bob)]);
+  });
+
+  it('signed in with no relays set when the read began, relays and account set before the comments came: your key goes nowhere, the profiles to your relays', async () => {
+    const me = getPublicKey(alice);
+    let relays: string[] = [], signedIn = false;
+    const reader = new FakeReader([sign(alice, 1, about, 'Mine'), sign(bob, 1, about, 'Theirs')]);
+    const query = reader.query.bind(reader);
+    reader.query = (r, filters, options) => { if (!filters.some((f) => f.kinds?.includes(0))) { signedIn = true; relays = ['wss://mine.example.com']; } return query(r, filters, options); };
+    const c = new Comments({ storage, relays: () => relays, reader, own: () => (signedIn ? { pubkey: me, author: { name: 'Me', picture: '' } } : null) });
+    c.markListed(SHOW.key, 'podcastindex');
+    c.open(ep(), SHOW);
+    await settle();
+    const [notes, profiles] = reader.asked;
+    expect(notes!.relays).toEqual([...FALLBACK_RELAYS, 'wss://relay.fountain.fm']);
+    expect(profiles!.relays).toEqual(['wss://mine.example.com']);
     expect(profiles!.filters[0]!.authors).toEqual([getPublicKey(bob)]);
   });
 

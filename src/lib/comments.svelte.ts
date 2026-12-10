@@ -483,8 +483,9 @@ export class Comments {
     try {
       const { comments, complete } = await fetchComments(target, {
         relays: readRelays(this.#deps.relays()),
-        profileRelays: profileRelays(this.#deps.relays()),
-        own: this.#deps.own?.() ?? null,
+        // Read as the profile question is put: who is signed in, and the relays, then.
+        profileRelays: () => profileRelays(this.#deps.relays()),
+        own: () => this.#deps.own?.() ?? null,
         reader: this.#deps.reader,
         profiles: this.#profiles,
         now: Math.floor(this.#now() / 1000),
