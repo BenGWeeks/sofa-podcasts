@@ -73,7 +73,7 @@ describe('who may call the API', () => {
     }
     expect(await ask('GET', '/api/qr/paid?id=x')).toBe(200);
     expect(await ask('GET', '/api/qr/invoice')).toBe(405); // there: POST only
-    expect(await ask('GET', '/api/qr/zap-target')).toBe(404); // ZAPS off: not there at all
+    expect(await ask('GET', '/api/qr/zap-target')).toBe(405); // ZAPS on: there, POST only
     expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '9000' })).toMatchObject({ walletPairingPort: undefined });
     expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '9000' }, true)).toMatchObject({ walletPairingPort: 9000 });
     expect(loadEnv('/nonexistent', { WALLET_PAIRING_PORT: '80' }, true)).toMatchObject({ walletPairingPort: undefined });

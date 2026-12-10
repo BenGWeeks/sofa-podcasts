@@ -5,7 +5,8 @@ import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent, type Event
 import { NostrCancelled, NostrClient, NostrNotReady, type NostrSettings, type NostrStorage, localNostrStorage } from '../src/lib/nostr/client.ts';
 import { boostNote, shareNote } from '../src/lib/nostr/notes.ts';
 import { MockPublisher } from '../src/lib/nostr/publisher.ts';
-import { PERMISSIONS, connectBunker, looksLikePrivateKey, pairingUri, startPairing, type SavedSession, type Signer } from '../src/lib/nostr/signer.ts';
+import { FakePool, codeParts, deliver, fakePool, phoneAnswer } from './pairing-fakes.ts';
+import { PERMISSIONS, pinnedSigner, connectBunker, looksLikePrivateKey, pairingUri, startPairing, type SavedSession, type Signer } from '../src/lib/nostr/signer.ts';
 import { MAX_STATUS_TTL, StatusController, clearedStatus, listeningStatus } from '../src/lib/nostr/status.ts';
 
 const item = { title: 'Episode 7', by: 'The Example Hour', remainingSeconds: 600 };
@@ -246,6 +247,7 @@ describe('NostrClient posting rules', () => {
     expect(onSending).not.toHaveBeenCalled();
     expect(pub.sent).toHaveLength(0);
     client.adopt(fakeSigner(), saved);
+    client.approve(); // a new pairing is allowed again
     const late = new AbortController();
     await client.publish(shareNote(shared, 1), { signal: late.signal, onSending: () => { expect(pub.sent).toHaveLength(0); late.abort(); } });
     expect(pub.sent).toHaveLength(1);
@@ -313,8 +315,9 @@ describe('NostrClient posting rules', () => {
     const close = vi.fn(async () => {});
     let answer = (_key: string) => {}, connected = () => {};
     const fake = () => ({ bp: { ...pointer }, close, connect: () => new Promise<void>((r) => { connected = r; }), getPublicKey: () => new Promise<string>((r) => { answer = r; }) }) as unknown as BunkerSigner;
-    const fromBunker = vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(fake), fromURI = vi.spyOn(BunkerSigner, 'fromURI').mockImplementation(async () => fake());
-    const scanned = startPairing({ relays: pointer.relays, appName: 'x' });
+    const fromBunker = vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(fake);
+    const scanned = startPairing({ relays: pointer.relays, appName: 'x', discoveryPool: fakePool, signerPool: fakePool });
+    deliver(phoneAnswer(scanned.uri));
     await flush();
     scanned.cancel();
     await expect(scanned.session).rejects.toThrow(/cancelled/);
@@ -331,7 +334,24 @@ describe('NostrClient posting rules', () => {
       expect(close).toHaveBeenCalledTimes(at + 2);
     }
     fromBunker.mockRestore();
-    fromURI.mockRestore();
+  });
+
+  it('a new pairing replaces the old one: its signer closed, its connections gone, posting to be allowed again', async () => {
+    const pool = new FakePool();
+    const old = pinnedSigner(generateSecretKey(), { pubkey: getPublicKey(generateSecretKey()), relays: ['wss://relay.example.com'], secret: null }, () => pool as never);
+    const client = new NostrClient(memoryStorage(), new MockPublisher(), () => ['wss://r.example']);
+    client.adopt(old as Signer, saved);
+    client.approve();
+    expect(pool.open).toBe(1);
+    const next = { ...fakeSigner(), close: vi.fn(async () => {}) };
+    client.adopt(next, { ...saved, userPubkey: getPublicKey(generateSecretKey()) });
+    await flush();
+    expect(pool.subs[0]!.closed).toBe(1);
+    expect(pool.destroyed).toBe(1);
+    expect(client.approved).toBe(false);
+    expect(next.close).not.toHaveBeenCalled();
+    // A pairing whose account key isn't one is never taken.
+    expect(() => client.adopt(next, { ...saved, userPubkey: 'nsec1xyz' })).toThrow(/account key/);
   });
 
   it('unpairing is immediate; the status is cleared afterwards with the old signer, and nothing else is posted', async () => {
@@ -373,17 +393,19 @@ describe('NostrClient posting rules', () => {
     const connect = vi.fn(async () => {});
     const fake = () => ({ bp: { ...pointer }, connect, getPublicKey: async () => userPubkey }) as unknown as BunkerSigner;
     const fromBunker = vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(fake);
-    const fromURI = vi.spyOn(BunkerSigner, 'fromURI').mockImplementation(async () => fake());
     const typed = await connectBunker(`bunker://${pointer.pubkey}?relay=wss%3A%2F%2Frelay.example.com&secret=hush`);
     expect(fromBunker.mock.calls[0]![1].secret).toBe('hush'); // needed to connect
     expect(connect).toHaveBeenCalled();
-    const scanned = await startPairing({ relays: pointer.relays, appName: 'x' }).session;
-    for (const { saved: s, signer } of [typed, scanned]) {
-      expect(s.bunker).toEqual({ ...pointer, secret: null });
-      expect((signer as unknown as BunkerSigner).bp).toEqual({ ...pointer, secret: null });
-    }
+    expect(typed.saved.bunker).toEqual({ ...pointer, secret: null });
+    expect((typed.signer as unknown as BunkerSigner).bp).toEqual({ ...pointer, secret: null });
+    // Scanned: the secret was only ever ours to check; the signer never had it.
+    const scanning = startPairing({ relays: pointer.relays, appName: 'x', discoveryPool: fakePool, signerPool: fakePool });
+    deliver(phoneAnswer(scanning.uri));
+    const scanned = await scanning.session;
+    expect(fromBunker.mock.calls[1]![1].secret).toBeNull();
+    expect(scanned.saved.bunker.secret).toBeNull();
+    expect(JSON.stringify(scanned.saved)).not.toContain(codeParts(scanning.uri).secret);
     fromBunker.mockRestore();
-    fromURI.mockRestore();
   });
 
   it('a secret saved by an earlier version is removed, and the pairing still works', () => {

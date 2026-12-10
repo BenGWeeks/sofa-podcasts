@@ -123,13 +123,8 @@
   // goes if the account does: paired as someone else, or signed out, here or in another window.
   $effect(() => {
     const pairing = app.pairing;
-    // The confirmation on top made this change itself (Sign out): it closes itself, and has said so.
-    const top = router.dialogs.length - 1;
-    const own = (i: number) => {
-      const d = router.dialogs[i]!.dialog;
-      return i === top && d.kind === 'confirm' && app.confirmingFor !== undefined && d.pairing === app.confirmingFor;
-    };
-    const index = router.dialogs.findIndex(({ dialog }, i) => 'pairing' in dialog && dialog.pairing !== undefined && dialog.pairing !== pairing && !own(i));
+    // The dialog that made this change itself (Sign out, a new pairing) closes itself, and says so.
+    const index = router.dialogs.findIndex(({ dialog }) => 'pairing' in dialog && dialog.pairing !== undefined && dialog.pairing !== pairing && dialog !== app.acting);
     if (index < 0) return;
     untrack(() => { router.closeDialogsFrom(index); app.toast('Signed-in account changed'); });
   });
@@ -231,7 +226,7 @@
   {:else if WALLET && dialog.kind === 'add-wallet'}<WalletDialog />
   {:else if dialog.kind === 'listen'}<ListenDialog {dialog} />
   {:else if dialog.kind === 'share'}<ShareDialog {dialog} />
-  {:else if dialog.kind === 'pair'}<PairDialog />
+  {:else if dialog.kind === 'pair'}<PairDialog {dialog} />
   {:else if dialog.kind === 'account'}<AccountMenu {dialog} />
   {:else if dialog.kind === 'episode'}<EpisodeDialog {dialog} />
   {/if}

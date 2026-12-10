@@ -253,7 +253,7 @@
         {#if app.nostrPaired}
           <button class="btn danger" data-focusable data-key="n-unpair" onclick={unpair}>Unpair</button>
         {:else}
-          <button class="btn primary" data-focusable data-key="n-pair" onclick={() => router.openDialog({ kind: 'pair' })}>Pair signer</button>
+          <button class="btn primary" data-focusable data-key="n-pair" onclick={() => router.openDialog({ kind: 'pair', pairing: app.pairing })}>Pair signer</button>
         {/if}
       </div>
     </div>

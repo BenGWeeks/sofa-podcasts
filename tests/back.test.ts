@@ -1,13 +1,21 @@
 // The whole app, driven as the remote drives it. Sofa sends Back as Alt+Left: the browser goes
 // back, but only if nothing in the app cancels the key. No server, signer, relay or microphone.
 import { flushSync, mount, unmount } from 'svelte';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Signer } from '../src/lib/nostr/index.ts';
 
 vi.mock('../src/lib/kv.ts', async (original) => {
   const kv = await original<{ memoryKV: () => unknown }>();
   return { ...kv, idbKV: () => kv.memoryKV() };
 });
+// No relay: pools only note what they are asked; the pairing codes shown are kept, to answer.
+const codes = vi.hoisted(() => [] as string[]);
+vi.mock('nostr-tools/pool', async (original) => ({ ...await original<object>(), SimplePool: (await import('./pairing-fakes.ts')).FakePool }));
+vi.mock('nostr-tools/nip46', async (original) => {
+  const real = await original<typeof import('nostr-tools/nip46')>();
+  return { ...real, createNostrConnectURI: (p: Parameters<typeof real.createNostrConnectURI>[0]) => { const uri = real.createNostrConnectURI(p); codes.push(uri); return uri; } };
+});
+const { deliver, phoneAnswer } = await import('./pairing-fakes.ts');
 
 const FEED = 'https://example.com/feed';
 const item = (n: number) => `<item><title>Episode ${n}</title><guid>${n}</guid><pubDate>${new Date(Date.now() - n * 3_600_000).toUTCString()}</pubDate><description>Notes</description><podcast:chapters url="https://example.com/${n}.json"/><podcast:transcript url="https://example.com/${n}.vtt" type="text/vtt"/><enclosure url="https://example.com/${n}.mp3" type="audio/mpeg" length="1"/></item>`;
@@ -43,6 +51,8 @@ const App = (await import('../src/ui/App.svelte')).default;
 let component: Record<string, unknown>;
 
 const settle = async (ms = 80) => { await new Promise((r) => setTimeout(r, ms)); flushSync(); };
+/** Settle until `check` holds (the browser's history steps land late on a busy machine), up to 5 s. */
+const until = async (check: () => boolean) => { for (let i = 0; i < 100 && !check(); i++) await settle(50); };
 const focused = () => (document.activeElement as HTMLElement | null)?.dataset.key ?? document.activeElement?.tagName;
 const byKey = (key: string) => document.querySelector<HTMLElement>(`[data-key="${key}"]`)!;
 function keydown(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
@@ -296,20 +306,27 @@ describe('Share and Back', () => {
 });
 
 describe('Pairing and Back', () => {
+  // Pairing listens on a relay (faked: the pool only notes it); the rest of the app reads none.
+  beforeEach(() => { app.config.nostrRelays = ['wss://relay.example.com']; });
+  afterEach(() => { app.config.nostrRelays = []; });
   const saved = { clientSecret: '1'.repeat(64), bunker: { pubkey: '2'.repeat(64), relays: ['wss://relay.example.com'], secret: null }, userPubkey: '3'.repeat(64) };
   it('once Back is pressed, a phone that answers late pairs nothing and closes nothing; before, it does', async () => {
     const { BunkerSigner } = await import('nostr-tools/nip46');
     const answers: (() => void)[] = [], close = vi.fn(async () => {});
     const fake = () => ({ bp: { ...saved.bunker }, close, connect: async () => undefined, getPublicKey: () => new Promise<string>((r) => { answers.push(() => r(saved.userPubkey)); }) }) as never;
-    const spies = [vi.spyOn(BunkerSigner, 'fromURI').mockImplementation(async () => fake()), vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(fake)];
+    const spies = [vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(fake)];
     app.router.openTab({ name: 'settings' });
     await settle();
-    const pair = async () => { app.router.openDialog({ kind: 'pair' }); await settle(); };
+    // The QR code shown, and the phone's answer to it: then only its account key is awaited.
+    const pair = async () => { app.router.openDialog({ kind: 'pair', pairing: app.pairing }); await settle(); deliver(phoneAnswer(codes.at(-1)!)); await settle(); };
     const useBunker = async () => {
       Array.from(document.querySelectorAll<HTMLElement>('[role=dialog] button')).find((b) => b.textContent!.includes('bunker'))!.click();
       await settle();
-      const { dialog } = app.router.dialogs.at(-1)!;
-      if (dialog.kind === 'keyboard') void dialog.onSubmit(`bunker://${saved.bunker.pubkey}?relay=wss%3A%2F%2Frelay.example.com`);
+      // Pasted into the keyboard, then its Connect key: as on the TV.
+      const paste = Object.assign(new Event('paste', { cancelable: true }), { clipboardData: { getData: () => `bunker://${saved.bunker.pubkey}?relay=wss%3A%2F%2Frelay.example.com` } });
+      window.dispatchEvent(paste);
+      await settle();
+      document.querySelector<HTMLElement>('[data-key="dlg-submit"]')!.click();
       await settle();
     };
     // The QR code, then Back, then something else is open when the phone answers.
@@ -337,11 +354,210 @@ describe('Pairing and Back', () => {
     expect(where()).toEqual(['settings', 1]);
     expect(app.toasts).toHaveLength(0);
     answers.at(-2)!(); // the QR code's
-    await settle();
+    await until(() => app.router.dialogs.length === 0); // adopted, then closed (after the app has seen it)
     expect(app.nostrPaired).toBe(true);
     expect(where()).toEqual(['settings', 0]);
     app.unpairNostr();
     for (const spy of spies) spy.mockRestore();
+  });
+});
+
+describe('A pairing started under one account', () => {
+  // Pairing listens on a relay (faked: the pool only notes it); the rest of the app reads none.
+  beforeEach(() => { app.config.nostrRelays = ['wss://relay.example.com']; });
+  afterEach(() => { app.config.nostrRelays = []; });
+  const OTHER = { clientSecret: 'f'.repeat(64), bunker: { pubkey: 'e'.repeat(64), relays: ['wss://relay.example.com'], secret: null }, userPubkey: 'd'.repeat(64) };
+  it('another window paired meanwhile (its storage event not here yet): the phone’s answer is dropped, its signer closed, said once', async () => {
+    const { BunkerSigner } = await import('nostr-tools/nip46');
+    const { NOSTR_KEY } = await import('../src/lib/nostr/index.ts');
+    let answer = () => {};
+    const close = vi.fn(async () => {});
+    const spy = vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(() => ({ bp: { ...OTHER.bunker }, close, connect: async () => undefined, getPublicKey: () => new Promise<string>((r) => { answer = () => r('c'.repeat(64)); }) }) as never);
+    app.router.openTab({ name: 'settings' });
+    await settle();
+    app.toasts = [];
+    app.router.openDialog({ kind: 'pair', pairing: app.pairing });
+    await settle();
+    deliver(phoneAnswer(codes.at(-1)!));
+    await settle();
+    localStorage.setItem(NOSTR_KEY, JSON.stringify({ session: OTHER, settings: { approvedAt: null, shareStatus: false } }));
+    answer();
+    await until(() => app.router.dialogs.length === 0);
+    expect(app.nostr.session?.userPubkey).toBe(OTHER.userPubkey); // theirs, kept
+    expect(close).toHaveBeenCalledTimes(1); // ours, dropped
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(app.toasts.map((t) => t.text)).toEqual(['Signed-in account changed']);
+    app.unpairNostr();
+    spy.mockRestore();
+  });
+
+  it('paired here: one toast (Signer paired), the dialog closed once, posting to be allowed again', async () => {
+    const { BunkerSigner } = await import('nostr-tools/nip46');
+    let answer = () => {};
+    const spy = vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(() => ({ bp: { ...OTHER.bunker }, close: async () => {}, connect: async () => undefined, getPublicKey: () => new Promise<string>((r) => { answer = () => r('c'.repeat(64)); }) }) as never);
+    app.router.openTab({ name: 'settings' });
+    await settle();
+    app.toasts = [];
+    const backs = vi.spyOn(history, 'back'), goes = vi.spyOn(history, 'go');
+    app.router.openDialog({ kind: 'pair', pairing: app.pairing });
+    await settle();
+    deliver(phoneAnswer(codes.at(-1)!));
+    await settle();
+    answer();
+    await settle();
+    expect(app.nostr.session?.userPubkey).toBe('c'.repeat(64));
+    expect(app.nostr.approved).toBe(false);
+    expect(app.toasts.map((t) => t.text)).toEqual(['Signer paired']);
+    expect(backs.mock.calls.length + goes.mock.calls.length).toBe(1);
+    backs.mockRestore(); goes.mockRestore();
+    app.unpairNostr();
+    spy.mockRestore();
+  });
+});
+
+describe('The pairing screen', () => {
+  // Pairing listens on a relay (faked: the pool only notes it); the rest of the app reads none.
+  beforeEach(() => { app.config.nostrRelays = ['wss://relay.example.com']; });
+  afterEach(() => { app.config.nostrRelays = []; });
+  const POINTER = { pubkey: '2'.repeat(64), relays: ['wss://relay.example.com'], secret: null };
+  type Captured = { onauth?: (url: string) => void; answer: () => void; fail: (e: Error) => void; close: ReturnType<typeof vi.fn> };
+  async function withFakeSigners(run: (made: Captured[]) => Promise<void>) {
+    const { BunkerSigner } = await import('nostr-tools/nip46');
+    const made: Captured[] = [];
+    const spy = vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation((_sk, _bp, params) => {
+      const c: Captured = { onauth: params?.onauth, answer: () => {}, fail: () => {}, close: vi.fn(async () => {}) };
+      made.push(c);
+      return { bp: { ...POINTER }, close: c.close, connect: async () => undefined, getPublicKey: () => new Promise<string>((r, j) => { c.answer = () => r('c'.repeat(64)); c.fail = j; }) } as never;
+    });
+    app.router.openTab({ name: 'settings' });
+    await settle();
+    app.toasts = [];
+    try { await run(made); } finally {
+      while (app.router.dialogs.length) { history.back(); await settle(); }
+      if (app.nostrPaired) app.unpairNostr();
+      spy.mockRestore();
+    }
+  }
+  const text = () => document.querySelector('[role=dialog]')?.textContent ?? '';
+
+  it('the browser’s own Back from the bunker keyboard gives that attempt up: its signer closed, nothing paired', async () => {
+    await withFakeSigners(async (made) => {
+      app.router.openDialog({ kind: 'pair', pairing: app.pairing });
+      await settle();
+      Array.from(document.querySelectorAll<HTMLElement>('[role=dialog] button')).find((b) => b.textContent!.includes('bunker'))!.click();
+      await settle();
+      window.dispatchEvent(Object.assign(new Event('paste', { cancelable: true }), { clipboardData: { getData: () => `bunker://${POINTER.pubkey}?relay=wss%3A%2F%2Frelay.example.com` } }));
+      await settle();
+      document.querySelector<HTMLElement>('[data-key="dlg-submit"]')!.click();
+      await settle();
+      expect(made).toHaveLength(1);
+      history.back(); // no key: the browser's Back alone
+      await until(() => app.router.dialogs.length === 1);
+      expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['pair']);
+      expect(made[0]!.close).toHaveBeenCalledTimes(1);
+      made[0]!.answer();
+      await settle();
+      expect(app.nostrPaired).toBe(false);
+      expect(app.toasts).toEqual([]);
+    });
+  });
+
+  it('every relay closed: Try again shows at once', async () => {
+    await withFakeSigners(async () => {
+      const { FakePool } = await import('./pairing-fakes.ts');
+      app.router.openDialog({ kind: 'pair', pairing: app.pairing });
+      await settle();
+      expect(text()).not.toContain('Try again');
+      const sub = FakePool.made.at(-1)!.subs.at(-1)!;
+      sub.params.onclose!(sub.relays.map((url) => ({ url, reason: 'connection failed' })));
+      await settle();
+      expect(text()).toContain('Try again');
+    });
+  });
+
+  it('says what it asks to sign: notes, zap requests only with zaps, never statuses (Now listening is locked off)', async () => {
+    const { ZAPS } = await import('../shared/features.ts');
+    await withFakeSigners(async () => {
+      app.router.openDialog({ kind: 'pair', pairing: app.pairing });
+      await settle();
+      expect(text()).toContain(ZAPS ? 'asks only to sign notes and zap requests.' : 'asks only to sign notes.');
+      expect(text().toLowerCase()).not.toContain('now listening');
+    });
+  });
+
+  it('Try again starts over: the scan instructions back, the failure gone', async () => {
+    await withFakeSigners(async () => {
+      const { FakePool } = await import('./pairing-fakes.ts');
+      app.router.openDialog({ kind: 'pair', pairing: app.pairing });
+      await settle();
+      const sub = FakePool.made.at(-1)!.subs.at(-1)!;
+      sub.params.onclose!(sub.relays.map((url) => ({ url, reason: 'connection failed' })));
+      await settle();
+      expect(text()).toContain('No answer from a signer');
+      Array.from(document.querySelectorAll<HTMLElement>('[role=dialog] button')).find((b) => b.textContent === 'Try again')!.click();
+      await settle();
+      expect(text()).toContain('Scan this with your signer app');
+      expect(text()).not.toContain('No answer from a signer');
+      expect(text()).not.toContain('Try again');
+    });
+  });
+
+  it('a pasted bunker’s approval page is shown on its keyboard (the dialog on top), and goes when that attempt does', async () => {
+    await withFakeSigners(async (made) => {
+      const top = () => [...document.querySelectorAll('[role=dialog]')].at(-1)!;
+      const under = () => [...document.querySelectorAll('[role=dialog]')].at(-2);
+      const paste = async () => {
+        Array.from(document.querySelectorAll<HTMLElement>('[role=dialog] button')).find((b) => b.textContent!.includes('bunker'))!.click();
+        await settle();
+        window.dispatchEvent(Object.assign(new Event('paste', { cancelable: true }), { clipboardData: { getData: () => `bunker://${POINTER.pubkey}?relay=wss%3A%2F%2Frelay.example.com` } }));
+        await settle();
+        document.querySelector<HTMLElement>('[data-key="dlg-submit"]')!.click();
+        await settle();
+      };
+      app.router.openDialog({ kind: 'pair', pairing: app.pairing });
+      await settle();
+      await paste();
+      made.at(-1)!.onauth!('https://nsec.app/approve?token=abc');
+      await settle();
+      expect(top().textContent).toContain('Approve on your phone');
+      expect(top().querySelectorAll('svg[aria-label="QR code"]')).toHaveLength(1);
+      expect(under()!.textContent).not.toContain('Approve on your phone');
+      // Back (the browser's own): the attempt ends, and nothing is left asking for approval.
+      history.back();
+      await until(() => app.router.dialogs.length === 1);
+      expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['pair']);
+      expect(top().textContent).not.toContain('Approve on your phone');
+      // Again, and the attempt fails: the keyboard's approval goes with it.
+      await paste();
+      made.at(-1)!.onauth!('https://nsec.app/approve?token=def');
+      await settle();
+      expect(top().textContent).toContain('Approve on your phone');
+      made.at(-1)!.fail(new Error('The signer said no'));
+      await settle();
+      expect(top().textContent).not.toContain('Approve on your phone');
+      expect(app.toasts.map((t) => t.text)).toContain('The signer said no');
+    });
+  });
+
+  it('a signer that asks for approval on its page: its address as a QR code, and Approve on your phone; https only', async () => {
+    await withFakeSigners(async (made) => {
+      app.router.openDialog({ kind: 'pair', pairing: app.pairing });
+      await settle();
+      deliver(phoneAnswer(codes.at(-1)!));
+      await settle();
+      expect(made[0]!.onauth).toBeTypeOf('function');
+      made[0]!.onauth!('http://nsec.app/approve'); // not https: not shown
+      await settle();
+      expect(text()).not.toContain('Approve on your phone');
+      made[0]!.onauth!('https://nsec.app/approve?token=abc');
+      await settle();
+      expect(text()).toContain('Approve on your phone');
+      expect(text()).toContain('nsec.app');
+      expect(document.querySelectorAll('[role=dialog] svg[aria-label="QR code"]')).toHaveLength(1);
+      made[0]!.answer();
+      await settle();
+      expect(app.nostrPaired).toBe(true);
+    });
   });
 });
 
