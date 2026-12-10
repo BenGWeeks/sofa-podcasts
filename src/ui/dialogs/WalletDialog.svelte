@@ -74,6 +74,8 @@
   async function conclude() {
     if (concluding) return;
     concluding = true;
+    // That code is finished from now on, whatever the clocks say next: only New code shows one.
+    ended = true;
     outcome = 'checking';
     const closing = session;
     try {

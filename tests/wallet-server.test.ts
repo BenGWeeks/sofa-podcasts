@@ -641,10 +641,14 @@ describe('boost by QR code (paid on the phone)', () => {
   });
 
   it('the code is never shown longer than the invoice’s whole signed life (a PC clock behind thinks it has longer)', async () => {
-    // Dated 50 s ahead (the PC is slow), signed for 60 s: the PC thinks 110 s are left; shown for at most 60.
-    const ahead = lnurl([params(), { pr: inv('1u', at + 50, 60) }]);
-    expect(await ahead.qr.invoice({ sats: 100, value: shared })).toMatchObject({ expiresInMs: 110_000, showForMs: 60_000 });
-    // More than a minute ahead: the clocks can't be squared, so it isn't used.
+    // Dated 4 s ahead (the PC a little slow), signed for 60 s: the PC thinks 64 s are left; shown for at most 60.
+    const ahead = lnurl([params(), { pr: inv('1u', at + 4, 60) }]);
+    expect(await ahead.qr.invoice({ sats: 100, value: shared })).toMatchObject({ expiresInMs: 64_000, showForMs: 60_000 });
+    // The reviewer's case: the PC 50 s slow, a 60 s invoice already 40 s old (so dated 10 s ahead
+    // here, with 20 s really left): refused, not shown for a minute.
+    const old = lnurl([params(), { pr: inv('1u', at + 10, 60) }]);
+    await expect(old.qr.invoice({ sats: 100, value: shared })).rejects.toThrow(/dated in the future/);
+    // Further ahead: the same.
     const far = lnurl([params(), { pr: inv('1u', at + 120, 600) }]);
     await expect(far.qr.invoice({ sats: 100, value: shared })).rejects.toThrow(/dated in the future/);
   });

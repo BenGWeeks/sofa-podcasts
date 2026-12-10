@@ -15,7 +15,7 @@
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost } from '../../../shared/payments.ts';
   import { loadFeedViaServer } from '../../lib/library/library.svelte.ts';
-  import { effectiveValue, needsFreshParse, qrRecipient, UNUSABLE_MESSAGE } from '../../lib/value.ts';
+  import { effectiveValue, qrRecipient, UNUSABLE_MESSAGE, type ValueBlock } from '../../lib/value.ts';
   import { sats } from '../actions.ts';
   import Icon from '../parts/Icon.svelte';
   import QrCode from '../parts/QrCode.svelte';
@@ -24,11 +24,17 @@
   let { dialog }: { dialog: Extract<Dialog, { kind: 'boost' }> } = $props();
   // A dialog is made for one episode and never re-targeted.
   const { episode, show } = untrack(() => dialog);
-  // Read again from the feed before a wallet pays it, if it was saved by an older version.
-  let value = $state(effectiveValue(show?.value, episode.value));
+  /**
+   * Who to pay comes only from the feed, read and parsed afresh (by this version) when the dialog
+   * opens: never from saved data (the library, the queue, history), whichever version saved it.
+   * Until that is done there is nothing to choose; if it can't be done, nothing can be paid.
+   */
+  let check = $state<'checking' | 'failed' | 'done'>('checking');
+  let value = $state<ValueBlock | undefined>(undefined);
+  let checks = 0;
   // Each way to pay only when it is unlocked in the build. The QR choice is named from the same
-  // value block the QR request sends (it can change when the feed is read again).
-  const recipient = $derived(QR_BOOSTS ? qrRecipient(value) : null);
+  // value block the QR request sends.
+  const recipient = $derived(QR_BOOSTS && check === 'done' ? qrRecipient(value) : null);
   const AMOUNTS = [100, 500, 1000, 2100, 5000, 10000];
 
   let amount = $state(1000);
@@ -96,6 +102,7 @@
   async function showCode() {
     error = '';
     busy = true;
+    if (check !== 'done' || !value || value.unusable) { busy = false; return; }
     const asked = { amount, message, address: recipient?.address };
     // Timed from when it was asked for, not when the answer came: time on the way only shortens it.
     const askedAt = performance.now(), askedAtWall = Date.now();
@@ -131,20 +138,25 @@
   }
 
   /**
-   * A value block saved by an older version (its keysend routing may be lost): the feed, read
-   * again. Only this exact episode will do, and an episode's own block is never swapped for the
-   * show's: if either can't be found, the payment details can't be checked, and nothing is paid.
+   * The feed, read again and parsed now, for this dialog. Only this exact episode in it will do:
+   * its own block (even an unusable one: then nothing is paid), else the show's. If the feed
+   * can't be read or parsed, or hasn't got this episode, there is nothing to pay.
    */
-  async function freshValue() {
-    const unchecked = new Error('This episode’s payment details can’t be checked now');
-    let feed;
-    try { feed = await loadFeedViaServer(show?.feedUrl ?? episode.showKey); } catch { throw unchecked; }
-    const fresh = feed.episodes.find((e) => e.id === episode.id);
-    if (!fresh) throw unchecked;
-    const block = episode.value ? fresh.value : effectiveValue(feed.show.value, fresh.value);
-    if (block?.unusable) throw new Error(UNUSABLE_MESSAGE);
-    if (!block || needsFreshParse(block)) throw unchecked;
-    return block;
+  async function checkDetails() {
+    const mine = ++checks;
+    check = 'checking';
+    value = undefined;
+    error = '';
+    try {
+      const feed = await loadFeedViaServer(episode.showKey);
+      if (gone || mine !== checks) return;
+      const fresh = feed.episodes.find((e) => e.id === episode.id);
+      if (!fresh) { check = 'failed'; return; }
+      value = effectiveValue(feed.show.value, fresh.value);
+      check = 'done';
+    } catch {
+      if (!gone && mine === checks) check = 'failed';
+    }
   }
 
   async function review() {
@@ -152,11 +164,8 @@
     busy = true;
     const asked = { amount, message };
     try {
-      if (needsFreshParse(value)) value = await freshValue();
-      if (value?.unusable) { error = UNUSABLE_MESSAGE; return; }
-      if (!value) return;
-      if (gone) return;
-      const got = await app.prepareBoost({ sats: amount, message, value: value!, meta: app.meta(episode, show) });
+      if (check !== 'done' || !value || value.unusable || gone) return;
+      const got = await app.prepareBoost({ sats: amount, message, value, meta: app.meta(episode, show) });
       if (gone || asked.amount !== amount || asked.message !== message || got.totalSats > amount) { void payApi.cancelBoost(got.confirmId).catch(() => undefined); return; }
       prepared = got;
       recent = got.recent ?? [];
@@ -214,12 +223,14 @@
 
   onMount(() => {
     app.router.whenLeaving(leave);
+    void checkDetails();
     if (WALLET) void app.refreshWallet().then(() => { if (step === 'choose' && !busy && app.wallet.unresolved?.length) step = 'unresolved'; });
     if (WALLET && app.wallet.configured) void payApi.recentBoosts(app.meta(episode, show)).then((r) => { if (!gone && !prepared) recent = r.attempts; }).catch(() => undefined);
     // Home on the remote hides the app: the code goes with it.
     const hidden = () => { if (document.visibilityState === 'hidden' && !gone) close(); };
     document.addEventListener('visibilitychange', hidden);
-    let asking = false;
+    /** The invoices being asked about now (one check at a time each; a hidden code's doesn't hold up the next). */
+    const asking = new Set<string>();
     /** The code's time up (its deadline, the cap on either clock, or the clocks disagreeing)? Then it goes. */
     const timeUp = () => {
       now = performance.now();
@@ -238,10 +249,10 @@
     const timer = setInterval(async () => {
       if (timeUp() || !invoice) return;
       // The recipient can say when it is paid (LUD-21): ask every few seconds.
-      if (!invoice.verifiable || asking || Math.floor(now / 1000) % 3) return;
-      asking = true;
+      if (!invoice.verifiable || asking.has(invoice.id) || Math.floor(now / 1000) % 3) return;
       const id = invoice.id;
-      try { if ((await payApi.qrPaid(id)).paid && invoice?.id === id) hideCode('paid'); } catch { /* ask again */ } finally { asking = false; }
+      asking.add(id);
+      try { if ((await payApi.qrPaid(id)).paid && invoice?.id === id) hideCode('paid'); } catch { /* ask again */ } finally { asking.delete(id); }
     }, 1000);
     return () => {
       clearInterval(timer);
@@ -272,6 +283,15 @@
     </ul>
     {#if error}<p class="err">{error}</p>{/if}
     <button class="btn primary" data-focusable data-autofocus data-key="ur-later" onclick={() => (step = 'choose')}>Decide later</button>
+  {:else if check === 'checking'}
+    <p class="muted" aria-busy="true">Checking payment details…</p>
+    <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
+  {:else if check === 'failed'}
+    <p>Couldn’t check this episode’s payment details. Try again.</p>
+    <div class="row">
+      <button class="btn primary" data-focusable data-autofocus data-key="boost-recheck" onclick={checkDetails}>Try again</button>
+      <button class="btn" data-focusable onclick={close}>Close</button>
+    </div>
   {:else if value?.unusable}
     <!-- The episode names who to pay, but none can be: nothing is paid (not even to the show's recipients). -->
     <p>{UNUSABLE_MESSAGE}.</p>

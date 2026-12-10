@@ -69,6 +69,18 @@ describe('an episode block with no usable recipient', () => {
     expect(effectiveValue(show.value, p.value)?.recipients.map((r) => r.name)).toEqual(['Host']);
   });
 
+  it('any episode block is its own, whatever its type or method: one with no type, or another kind, that can’t be paid stops it', () => {
+    const untyped = `<podcast:value method="keysend"><podcast:valueRecipient name="Guest" type="node" address="${NODE}" split="100"/></podcast:value>`;
+    const other = `<podcast:value type="hive" method="direct"><podcast:valueRecipient name="Guest" address="guest" split="100"/></podcast:value>`;
+    const bare = `<podcast:value/>`;
+    for (const block of [untyped, other, bare]) {
+      const { show, episodes } = parseFeed(feed(block), 'https://example.com/feed.xml');
+      const g = episodes.find((e) => e.guid === 'g')!;
+      expect(g.value).toMatchObject({ unusable: true, recipients: [] });
+      expect(effectiveValue(show.value, g.value)?.recipients).toEqual([]);
+    }
+  });
+
   it('a usable block after the unusable one is used', () => {
     const both = guest + `<podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Guest" type="lnaddress" address="guest@pay.example.com" split="100"/></podcast:value>`;
     const g = parseFeed(feed(both), 'https://example.com/feed.xml').episodes.find((e) => e.guid === 'g')!;

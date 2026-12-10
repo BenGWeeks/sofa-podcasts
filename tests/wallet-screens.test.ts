@@ -4,6 +4,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Episode, Show } from '../src/lib/types.ts';
 import { VALUE_FORMAT, type ValueBlock } from '../src/lib/value.ts';
+import { EPISODE_ID, feedXml, xmlOf } from './value-feed.ts';
 
 vi.mock('../shared/features.ts', () => ({ QR_BOOSTS: true, WALLET: true, AUTO_STATUS: false }));
 vi.mock('../src/lib/kv.ts', async (original) => {
@@ -28,14 +29,13 @@ vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
 const { app } = await import('../src/lib/app.svelte.ts');
 const BoostDialog = (await import('../src/ui/dialogs/BoostDialog.svelte')).default;
 const WalletDialog = (await import('../src/ui/dialogs/WalletDialog.svelte')).default;
-const { parseFeed } = await import('../src/lib/feed/parse.ts');
 
 const lnaddress: ValueBlock = { type: 'lightning', method: 'lnaddress', recipients: [
   { name: 'Alice', type: 'lnaddress', address: 'alice@pay.example.com', split: 70, fee: false },
   { name: 'Bob', type: 'lnaddress', address: 'bob@pay.example.com', split: 30, fee: false },
 ] };
 const keysendOnly: ValueBlock = { type: 'lightning', method: 'keysend', format: VALUE_FORMAT, recipients: [{ name: 'Host', type: 'node', address: `02${'a'.repeat(64)}`, split: 100, fee: false }] };
-const episode = (value: ValueBlock) => ({ id: 'e', showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value }) as Episode;
+const episode = (value: ValueBlock | undefined) => ({ id: EPISODE_ID, showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false, value }) as Episode;
 const NOT_ADDED = { configured: false, walletLabel: null, keptIn: null, enabled: false, dailyBudgetSats: 1000, spentSats: 0, maxPaymentSats: 500 };
 
 const settle = async (ms = 20) => { await new Promise((r) => setTimeout(r, ms)); flushSync(); };
@@ -44,11 +44,32 @@ const byKey = (key: string) => document.querySelector<HTMLElement>(`[data-key="$
 const qr = () => document.querySelector('svg[aria-label="QR code"]');
 let component: Record<string, unknown> | null = null;
 
-function open(kind: 'boost' | 'add-wallet', value = lnaddress) {
+/** Waits until the boost dialog has read the feed again (or failed to). */
+async function checked() {
+  await vi.waitFor(() => { flushSync(); if (text().includes('Checking payment details')) throw new Error('still checking'); });
+}
+
+/**
+ * Boost (or Add wallet). The dialog pays only from the feed read again when it opens: unless the
+ * test says otherwise, the feed has `value` as this episode's block (the saved episode has it too).
+ */
+async function open(kind: 'boost' | 'add-wallet', value = lnaddress) {
+  if (kind === 'boost') replies['GET /api/fetch'] ??= () => ({ raw: feedXml(value) });
   const dialog = kind === 'boost' ? { kind, episode: episode(value), show: undefined as Show | undefined } : { kind };
   app.router.openDialog(dialog as never);
   component = kind === 'boost' ? mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } }) : mount(WalletDialog, { target: document.body });
   flushSync();
+  if (kind === 'boost') await checked();
+}
+
+/** Boost an episode as saved (`saved`, with the show as saved), while the feed now says `feed`. */
+async function openSaved(saved: Episode, show: Show | undefined, feed: string) {
+  replies['GET /api/fetch'] = () => ({ raw: feed });
+  const dialog = { kind: 'boost', episode: saved, show };
+  app.router.openDialog(dialog as never);
+  component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
+  flushSync();
+  await checked();
 }
 
 beforeEach(() => {
@@ -56,7 +77,8 @@ beforeEach(() => {
   asked.length = 0;
   app.toasts = [];
   app.wallet = { ...NOT_ADDED };
-  replies = { 'GET /api/wallet': () => NOT_ADDED, 'POST /api/wallet/pairing/renew': () => ({ ...NOT_ADDED, pairing: true }) };
+  // The wallet as the page has it (a test that sets app.wallet sets what the server says too).
+  replies = { 'GET /api/wallet': () => app.wallet, 'POST /api/wallet/pairing/renew': () => ({ ...NOT_ADDED, pairing: true }) };
   statuses = {};
 });
 afterEach(async () => {
@@ -72,7 +94,7 @@ describe('boost by QR code', () => {
 
   it('is the default: it names who it goes to and where, shows the code, and hides it when its time is up', async () => {
     replies['POST /api/qr/invoice'] = invoice(600_000, false, 1200);
-    open('boost');
+    await open('boost');
     expect(text()).toContain('Boost to Alice (alice@pay.example.com)');
     expect(byKey('boost-wallet')).toBeNull(); // no wallet: QR only
     byKey('boost-qr')!.click();
@@ -94,7 +116,7 @@ describe('boost by QR code', () => {
 
   it('a code with a second or less to show is not shown: "too little time left"', async () => {
     replies['POST /api/qr/invoice'] = invoice(900);
-    open('boost');
+    await open('boost');
     byKey('boost-qr')!.click();
     await settle();
     expect(qr()).toBeNull();
@@ -104,7 +126,7 @@ describe('boost by QR code', () => {
 
   it('time spent on the way counts: an answer that took long is shown for less, or not at all', async () => {
     replies['POST /api/qr/invoice'] = () => new Promise((ok) => setTimeout(() => ok(invoice(1500)()), 1000));
-    open('boost');
+    await open('boost');
     byKey('boost-qr')!.click();
     await settle(1100);
     expect(qr()).toBeNull();
@@ -121,11 +143,11 @@ describe('boost by QR code', () => {
 
     it('an 8 s request with 60 s left: hidden on the conservative deadline, never called expired', async () => {
       replies['POST /api/qr/invoice'] = () => new Promise((ok) => setTimeout(() => ok(invoice(60_000)()), 8000));
-      open('boost');
+      await open('boost');
       byKey('boost-qr')!.click();
       await tick(8000);
       expect(qr()).not.toBeNull();
-      await tick(52_500);
+      await tick(53_000); // its deadline (60 s from asking), at the next once-a-second check
       expect(qr()).toBeNull();
       expect(text()).toContain(HIDDEN);
       await tick(30_000); // well past the invoice's own expiry: still no claim
@@ -134,7 +156,7 @@ describe('boost by QR code', () => {
 
     it('the PC clock stepped forward two minutes, one second in (59 s still payable on the phone): hidden, no claim', async () => {
       replies['POST /api/qr/invoice'] = invoice(60_000);
-      open('boost');
+      await open('boost');
       byKey('boost-qr')!.click();
       await tick(1000);
       expect(qr()).not.toBeNull();
@@ -147,7 +169,7 @@ describe('boost by QR code', () => {
 
     it('the clock stepped and the window focused: hidden at once, before the next tick', async () => {
       replies['POST /api/qr/invoice'] = invoice(60_000);
-      open('boost');
+      await open('boost');
       byKey('boost-qr')!.click();
       await tick(10);
       vi.setSystemTime(Date.now() + 120_000);
@@ -161,7 +183,7 @@ describe('boost by QR code', () => {
     it('a PC two minutes slow asks for a 60 s invoice: shown no longer than its deadline, and never called expired', async () => {
       // The server shares the slow clock: it thinks the invoice has three minutes left.
       replies['POST /api/qr/invoice'] = invoice(180_000);
-      open('boost');
+      await open('boost');
       byKey('boost-qr')!.click();
       await tick(10);
       expect(qr()).not.toBeNull();
@@ -174,7 +196,7 @@ describe('boost by QR code', () => {
     it('a 15-minute sleep with a one-hour invoice (monotonic clock frozen): hidden on resume and on the next tick, past the ten-minute cap', async () => {
       for (const wake of ['focus', 'tick'] as const) {
         replies['POST /api/qr/invoice'] = invoice(3600_000);
-        open('boost');
+        await open('boost');
         byKey('boost-qr')!.click();
         await tick(10);
         expect(qr()).not.toBeNull();
@@ -196,7 +218,7 @@ describe('boost by QR code', () => {
         vi.setSystemTime(Date.now() + 2100); // wall: 600.1 s; monotonic: 598 s (within the 5 s tolerance)
         ok(invoice(3600_000)());
       }, 598_000));
-      open('boost');
+      await open('boost');
       byKey('boost-qr')!.click();
       await tick(598_000);
       await tick(10);
@@ -207,7 +229,7 @@ describe('boost by QR code', () => {
 
     it('the ten-minute cap holds on the wall clock too (a monotonic clock that runs slow)', async () => {
       replies['POST /api/qr/invoice'] = invoice(3600_000);
-      open('boost');
+      await open('boost');
       byKey('boost-qr')!.click();
       await tick(10);
       // Each second, the wall clock moves 1 s but the monotonic clock only 0.996 s: never 5 s apart in one step.
@@ -223,7 +245,7 @@ describe('boost by QR code', () => {
   it('the server refuses an invoice with 20 s left (its minimum): "too little time left", never "expired"', async () => {
     replies['POST /api/qr/invoice'] = () => ({ error: 'That code had too little time left. Make a new one.' });
     statuses['POST /api/qr/invoice'] = 400;
-    open('boost');
+    await open('boost');
     byKey('boost-qr')!.click();
     await settle();
     expect(qr()).toBeNull();
@@ -234,7 +256,7 @@ describe('boost by QR code', () => {
   it('the amount and message can’t change while the code is being made', async () => {
     let release!: () => void;
     replies['POST /api/qr/invoice'] = () => new Promise((ok) => { release = () => ok(invoice(600_000)()); });
-    open('boost');
+    await open('boost');
     byKey('boost-qr')!.click();
     flushSync();
     const amounts = [...document.querySelectorAll<HTMLButtonElement>('button.amount')];
@@ -248,7 +270,7 @@ describe('boost by QR code', () => {
 
   it('a code that comes back for another amount than the one now chosen is not shown', async () => {
     replies['POST /api/qr/invoice'] = () => ({ ...invoice(600_000)(), sats: 21 });
-    open('boost');
+    await open('boost');
     byKey('boost-qr')!.click();
     await settle();
     expect(qr()).toBeNull();
@@ -256,7 +278,7 @@ describe('boost by QR code', () => {
 
   it('“Hide code” hides it and says to check the phone: it cancels nothing (a scanned code may still be paid)', async () => {
     replies['POST /api/qr/invoice'] = invoice(600_000, true);
-    open('boost');
+    await open('boost');
     byKey('boost-qr')!.click();
     await settle();
     expect(byKey('boost-qr-done')!.textContent).toBe('Hide code');
@@ -271,7 +293,7 @@ describe('boost by QR code', () => {
 
   it('is hidden at once on Back', async () => {
     replies['POST /api/qr/invoice'] = invoice(600_000);
-    open('boost');
+    await open('boost');
     byKey('boost-qr')!.click();
     await settle();
     expect(qr()).not.toBeNull();
@@ -283,7 +305,7 @@ describe('boost by QR code', () => {
   it('is hidden at once on Home (the app is hidden)', async () => {
     replies['POST /api/qr/invoice'] = invoice(600_000);
     const close = vi.spyOn(app.router, 'closeDialog').mockImplementation(() => undefined);
-    open('boost');
+    await open('boost');
     byKey('boost-qr')!.click();
     await settle();
     expect(qr()).not.toBeNull();
@@ -297,7 +319,7 @@ describe('boost by QR code', () => {
   it('says it is paid only when the server has the recipient’s proof', async () => {
     replies['POST /api/qr/invoice'] = invoice(600_000, true);
     replies['GET /api/qr/paid'] = () => ({ paid: null });
-    open('boost');
+    await open('boost');
     byKey('boost-qr')!.click();
     await settle(3200);
     expect(qr()).not.toBeNull();
@@ -308,10 +330,29 @@ describe('boost by QR code', () => {
     asked.length = 0;
     replies['POST /api/qr/invoice'] = invoice(600_000, true);
     replies['GET /api/qr/paid'] = () => ({ paid: true });
-    open('boost');
+    await open('boost');
     byKey('boost-qr')!.click();
     await settle(3200);
     expect(qr()).toBeNull();
+    expect(text()).toContain('Paid. Thank you');
+  });
+
+  it('a hidden code’s check that is slow to answer doesn’t hold up the next code’s', async () => {
+    let made = 0;
+    replies['POST /api/qr/invoice'] = () => ({ ...invoice(600_000, true)(), id: `q${++made}` });
+    let paidAsks = 0;
+    // The first code's check never answers; the next code's says paid.
+    replies['GET /api/qr/paid'] = () => (++paidAsks === 1 ? new Promise(() => undefined) : { paid: true });
+    await open('boost');
+    byKey('boost-qr')!.click();
+    await settle(3200); // its first check is under way, and stuck
+    expect(paidAsks).toBe(1);
+    byKey('boost-qr-done')!.click();
+    flushSync();
+    byKey('boost-qr')!.click();
+    await settle(3500);
+    expect(made).toBe(2);
+    expect(paidAsks).toBeGreaterThan(1);
     expect(text()).toContain('Paid. Thank you');
   });
 
@@ -319,7 +360,7 @@ describe('boost by QR code', () => {
     app.wallet = { ...NOT_ADDED, configured: true, enabled: false, walletLabel: 'abcd…' };
     const tabs: unknown[] = [];
     const dialogs: unknown[] = [];
-    open('boost', keysendOnly);
+    await open('boost', keysendOnly);
     vi.spyOn(app.router, 'closeDialog').mockImplementation((then?: () => void) => then?.());
     vi.spyOn(app.router, 'openTab').mockImplementation((t) => { tabs.push(t); });
     vi.spyOn(app.router, 'openDialog').mockImplementation((d) => { dialogs.push(d); });
@@ -330,7 +371,7 @@ describe('boost by QR code', () => {
   });
 
   it('a show with only keysend recipients needs a connected wallet, and points to Add wallet', async () => {
-    open('boost', keysendOnly);
+    await open('boost', keysendOnly);
     expect(text()).toContain('This show needs a connected wallet');
     expect(byKey('boost-qr')).toBeNull();
     expect(byKey('boost-add-wallet')!.textContent).toBe('Add wallet');
@@ -339,7 +380,7 @@ describe('boost by QR code', () => {
   it('with a wallet switched on, both: the code, or one press from the wallet (after a review)', async () => {
     app.wallet = { ...NOT_ADDED, configured: true, enabled: true, walletLabel: 'abcd…' };
     replies['POST /api/boost/prepare'] = () => ({ confirmId: 'c1', totalSats: 1000, splits: [{ name: 'Alice', address: 'alice@pay.example.com', sats: 700, type: 'lnaddress' }, { name: 'Bob', address: 'bob@pay.example.com', sats: 300, type: 'lnaddress' }], budgetLeftSats: 1000 });
-    open('boost');
+    await open('boost');
     expect(byKey('boost-qr')).not.toBeNull();
     byKey('boost-wallet')!.click();
     await settle();
@@ -354,7 +395,7 @@ describe('boost by QR code', () => {
       { name: 'Alice', address: 'alice@pay.example.com', sats: 700, status: 'unknown', note: 'Not sure this went through: check your wallet before trying again' },
       { name: 'Bob', address: 'bob@pay.example.com', sats: 300, status: 'unpaid', note: 'Not paid: not enough in the wallet' },
     ] });
-    open('boost');
+    await open('boost');
     byKey('boost-wallet')!.click();
     await settle();
     [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith('Send'))!.click();
@@ -369,7 +410,7 @@ describe('boost by QR code', () => {
     replies['POST /api/boost/prepare'] = () => ({ confirmId: 'c1', totalSats: 1000, splits: [{ name: 'Alice', address: 'alice@pay.example.com', sats: 1000, type: 'lnaddress' }], budgetLeftSats: 1000 });
     replies['POST /api/boost/confirm'] = () => ({ error: 'That did not work' });
     statuses['POST /api/boost/confirm'] = 502;
-    open('boost');
+    await open('boost');
     byKey('boost-wallet')!.click();
     await settle();
     [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith('Send'))!.click();
@@ -388,7 +429,7 @@ describe('add wallet', () => {
   it('shows the phone page’s code, and closes that page when the dialog is left', async () => {
     replies['POST /api/wallet/pairing'] = opened;
     replies['DELETE /api/wallet/pairing'] = () => NOT_ADDED;
-    open('add-wallet');
+    await open('add-wallet');
     await settle();
     expect(qr()).not.toBeNull();
     expect(text()).toContain('/pair/');
@@ -402,7 +443,7 @@ describe('add wallet', () => {
     replies['POST /api/wallet/pairing'] = opened;
     replies['DELETE /api/wallet/pairing'] = () => NOT_ADDED;
     const close = vi.spyOn(app.router, 'closeDialog').mockImplementation(() => undefined);
-    open('add-wallet');
+    await open('add-wallet');
     await settle();
     replies['POST /api/wallet/pairing/renew'] = () => ({ ...NOT_ADDED, configured: true, walletLabel: 'abcd…', keptIn: 'keyring' });
     await settle(1200);
@@ -419,7 +460,7 @@ describe('add wallet', () => {
     const closed: string[] = [];
     const realFetch = globalThis.fetch;
     vi.stubGlobal('fetch', (path: string, init?: RequestInit) => { if (init?.method === 'DELETE') closed.push(path); return realFetch(path, init); });
-    open('add-wallet');
+    await open('add-wallet');
     await settle(1100);
     expect(renewedFor).toEqual(['s1']);
     expect(qr()).not.toBeNull();
@@ -441,7 +482,7 @@ describe('add wallet', () => {
     if (closeCode !== 200) statuses['DELETE /api/wallet/pairing'] = closeCode;
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
     try {
-      open('add-wallet');
+      await open('add-wallet');
       await vi.advanceTimersByTimeAsync(50);
       flushSync();
       expect(qr()).not.toBeNull();
@@ -465,6 +506,40 @@ describe('add wallet', () => {
     const closedAt = asked.lastIndexOf('DELETE /api/wallet/pairing');
     expect(closedAt).toBeGreaterThan(-1);
     expect(asked.lastIndexOf('GET /api/wallet')).toBeGreaterThan(closedAt);
+  });
+
+  it('a code that has gone never comes back (the clock set back while a renewal is under way): only New code shows one', async () => {
+    let session = 0;
+    replies['POST /api/wallet/pairing'] = () => ({ ...opened(), session: `s${++session}` });
+    let answer: (v: unknown) => void = () => undefined;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+    try {
+      await open('add-wallet');
+      await vi.advanceTimersByTimeAsync(50);
+      flushSync();
+      expect(qr()).not.toBeNull();
+      replies['POST /api/wallet/pairing/renew'] = () => new Promise((ok) => { answer = ok; }); // a renewal that is slow to answer
+      await vi.advanceTimersByTimeAsync(1000);
+      vi.setSystemTime(Date.now() + 301_000); // the clock stepped past the code's expiry
+      await vi.advanceTimersByTimeAsync(1000);
+      flushSync();
+      expect(qr()).toBeNull();
+      vi.setSystemTime(Date.now() - 301_000); // and set right again, before the renewal answers
+      await vi.advanceTimersByTimeAsync(1000);
+      flushSync();
+      expect(qr()).toBeNull();
+      answer({ ...NOT_ADDED, pairing: true });
+      await vi.advanceTimersByTimeAsync(1000);
+      flushSync();
+      expect(qr()).toBeNull();
+      expect(text()).toContain('Nothing was added.');
+      replies['POST /api/wallet/pairing/renew'] = () => ({ ...NOT_ADDED, pairing: true });
+      byKey('aw-again')!.click();
+      await vi.advanceTimersByTimeAsync(50);
+      flushSync();
+      expect(qr()).not.toBeNull(); // a new session
+      expect(session).toBe(2);
+    } finally { vi.useRealTimers(); }
   });
 
   it('the lease runs out and the session can’t be closed: it doesn’t guess (and doesn’t ask the status)', async () => {
@@ -491,7 +566,7 @@ describe('add wallet', () => {
 
   it('says when the code has expired (after asking the server), and offers a new one', async () => {
     replies['POST /api/wallet/pairing'] = () => ({ ...opened(), expiresAt: Date.now() + 500 });
-    open('add-wallet');
+    await open('add-wallet');
     await settle(1300);
     expect(qr()).toBeNull();
     expect(text()).toMatch(/That code has expired\.\s+Nothing was added\./);
@@ -507,7 +582,7 @@ describe('payments that may or may not have gone', () => {
     replies['GET /api/wallet'] = () => app.wallet;
     const resolved: unknown[] = [];
     replies['POST /api/boost/resolve'] = (init) => { resolved.push(JSON.parse(String(init?.body))); return { ...app.wallet, spentSats: 0, unresolved: [] }; };
-    open('boost');
+    await open('boost');
     await settle();
     expect(text()).toContain('Not sure this payment from your wallet went through');
     expect(text()).toContain('Alice');
@@ -519,7 +594,7 @@ describe('payments that may or may not have gone', () => {
     expect(resolved).toEqual([]);
     // Reopened: shown again.
     await unmount(component!);
-    open('boost');
+    await open('boost');
     await settle();
     byKey('ur-not-u1')!.click();
     await settle();
@@ -537,7 +612,7 @@ describe('boosts from the wallet: what came before', () => {
     replies['POST /api/boost/recent'] = () => ({ attempts: [{ active: false, minutesAgo: 3, totalSats: 1000, paidSats: 700, unknownSats: 300, unpaidSats: 0 }] });
     replies['POST /api/boost/prepare'] = () => ({ confirmId: 'c1', totalSats: 1000, splits: [{ name: 'Alice', address: 'alice@pay.example.com', sats: 1000, type: 'lnaddress' }], budgetLeftSats: 1000,
       recent: [{ active: false, minutesAgo: 3, totalSats: 1000, paidSats: 700, unknownSats: 300, unpaidSats: 0 }] });
-    open('boost');
+    await open('boost');
     await settle();
     expect(text()).toContain('You boosted this episode 3 min ago: 700 sats sent, 300 sats not sure.');
     byKey('boost-wallet')!.click();
@@ -550,109 +625,125 @@ describe('boosts from the wallet: what came before', () => {
     app.wallet = ON;
     replies['GET /api/wallet'] = () => ON;
     replies['POST /api/boost/recent'] = () => ({ attempts: [{ active: true, minutesAgo: 0, totalSats: 500, paidSats: 0, unknownSats: 500, unpaidSats: 0 }] });
-    open('boost');
+    await open('boost');
     await settle();
     expect(text()).toContain('A boost of 500 sats to this episode is being sent now.');
   });
 
-  it('a keysend show saved by an older version is read again from the feed before the review', async () => {
+  const NODE = `02${'a'.repeat(64)}`;
+  const HOST: ValueBlock = { type: 'lightning', method: 'lnaddress', format: VALUE_FORMAT, recipients: [{ name: 'Host', type: 'lnaddress', address: 'host@pay.example.com', split: 100, fee: false }] };
+  /** The reviewer's guest: its own node, with a routing key but no account value (can't be paid as written). */
+  const GUEST = `<podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Guest" type="node" address="${NODE}" customKey="696969" split="100"/></podcast:value>`;
+  const showOf = (value?: ValueBlock) => ({ key: 'https://example.com/feed', feedUrl: 'https://example.com/feed', title: 'Show', value }) as Show;
+  /** No way to pay offered, and nothing asked for. */
+  const nothingOffered = () => {
+    expect(byKey('boost-wallet')).toBeNull();
+    expect(byKey('boost-qr')).toBeNull();
+    expect(asked).not.toContain('POST /api/boost/prepare');
+    expect(asked).not.toContain('POST /api/qr/invoice');
+  };
+
+  it('saved payment details are never used: the wallet pays from the feed read again when Boost opens', async () => {
     app.wallet = ON;
     replies['GET /api/wallet'] = () => ON;
     replies['POST /api/boost/recent'] = () => ({ attempts: [] });
-    const NODE = `02${'a'.repeat(64)}`;
-    replies['GET /api/fetch'] = () => ({ raw: `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Show</title>
-      <item><title>One</title><guid>e</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/>
-      <podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Host" type="node" address="${NODE}" customKey="696969" customValue="acct" split="100"/></podcast:value></item></channel></rss>` });
     const sent: unknown[] = [];
     replies['POST /api/boost/prepare'] = (init) => { sent.push(JSON.parse(String(init?.body)).value); return { confirmId: 'c1', totalSats: 1000, splits: [{ name: 'Host', address: NODE, sats: 1000, type: 'node', account: 'acct' }], budgetLeftSats: 1000 }; };
     // Saved before routing records were kept: the account was lost, and there is no format.
     const old: ValueBlock = { type: 'lightning', method: 'keysend', recipients: [{ name: 'Host', type: 'node', address: NODE, split: 100, fee: false }] };
-    const ep = { ...episode(old), id: 'https://example.com/feed\u0001e' };
-    const dialog = { kind: 'boost', episode: ep, show: undefined };
-    app.router.openDialog(dialog as never);
-    component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
-    flushSync();
+    await openSaved(episode(old), undefined, feedXml(`<podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Host" type="node" address="${NODE}" customKey="696969" customValue="acct" split="100"/></podcast:value>`));
+    expect(asked).toContain('GET /api/fetch');
     byKey('boost-wallet')!.click();
     await settle(50);
-    expect(asked).toContain('GET /api/fetch');
     expect(sent).toEqual([expect.objectContaining({ format: VALUE_FORMAT, recipients: [expect.objectContaining({ customKey: '696969', customValue: 'acct' })] })]);
     expect(text()).toContain('account acct');
   });
 
-  it('a guest episode whose own block can’t be used stops the wallet boost: never the show’s recipients instead', async () => {
+  it('while the feed is read again it says so, and offers no way to pay', async () => {
     app.wallet = ON;
     replies['GET /api/wallet'] = () => ON;
-    replies['POST /api/boost/recent'] = () => ({ attempts: [] });
-    // The reviewer's case: the guest's node has a routing key but no account value.
-    const { show, episodes } = parseFeed(`<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Show</title>
-    <podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Host" type="lnaddress" address="host@pay.example.com" split="100"/></podcast:value>
-    <item><title>Guest</title><guid>g</guid><enclosure url="https://example.com/g.mp3" type="audio/mpeg"/>
-    <podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Guest" type="node" address="02${'a'.repeat(64)}" customKey="696969" split="100"/></podcast:value></item></channel></rss>`, 'https://example.com/feed');
-    const dialog = { kind: 'boost', episode: episodes[0]!, show };
+    let answer: (v: unknown) => void = () => undefined;
+    replies['GET /api/fetch'] = () => new Promise((ok) => { answer = ok; });
+    const dialog = { kind: 'boost', episode: episode(lnaddress), show: undefined };
     app.router.openDialog(dialog as never);
     component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
     flushSync();
     await settle();
+    expect(text()).toContain('Checking payment details…');
+    nothingOffered();
+    answer({ raw: feedXml(lnaddress) });
+    await checked();
+    expect(byKey('boost-qr')).not.toBeNull();
+  });
+
+  it('the feed can’t be read: no way to pay, “Try again” reads it again', async () => {
+    app.wallet = ON;
+    replies['GET /api/wallet'] = () => ON;
+    statuses['GET /api/fetch'] = 502; // the feed's server is down
+    await openSaved(episode(lnaddress), undefined, '');
+    expect(text()).toContain('Couldn’t check this episode’s payment details. Try again.');
+    nothingOffered();
+    delete statuses['GET /api/fetch'];
+    replies['GET /api/fetch'] = () => ({ raw: feedXml(lnaddress) });
+    byKey('boost-recheck')!.click();
+    await checked();
+    expect(text()).toContain('Boost to Alice (alice@pay.example.com)');
+  });
+
+  it('the feed isn’t a feed, or hasn’t got this episode: no way to pay', async () => {
+    app.wallet = ON;
+    replies['GET /api/wallet'] = () => ON;
+    await openSaved(episode(lnaddress), undefined, 'not a feed');
+    expect(text()).toContain('Couldn’t check this episode’s payment details. Try again.');
+    nothingOffered();
+    await unmount(component!);
+    component = null;
+    await openSaved(episode(lnaddress), undefined, feedXml(lnaddress, '', 'another-episode'));
+    expect(text()).toContain('Couldn’t check this episode’s payment details. Try again.');
+    nothingOffered();
+  });
+
+  // The reviewer's three cases: a guest episode's own block that can't be used must stop the boost.
+  it('saved by an older version (no mark on the episode, the show’s block current): the feed read again stops it', async () => {
+    app.wallet = ON;
+    replies['GET /api/wallet'] = () => ON;
+    replies['POST /api/boost/recent'] = () => ({ attempts: [] });
+    // As an older parser saved it: the guest's block dropped, the show's kept (in this version's format).
+    await openSaved(episode(undefined), showOf(HOST), feedXml(GUEST, HOST));
     expect(text()).toContain('This episode’s payment details can’t be used');
-    expect(byKey('boost-wallet')).toBeNull();
-    expect(byKey('boost-qr')).toBeNull();
     expect(text()).not.toContain('host@pay.example.com');
-    expect(asked).not.toContain('POST /api/boost/prepare');
+    nothingOffered();
   });
 
-  const FEED = (items: string, show = '') => ({ raw: `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Show</title>${show}${items}</channel></rss>` });
-  const ITEM = (guid: string, value = '') => `<item><title>One</title><guid>${guid}</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/>${value}</item>`;
-  const NODE = `02${'a'.repeat(64)}`;
-  const oldKeysend: ValueBlock = { type: 'lightning', method: 'keysend', recipients: [{ name: 'Host', type: 'node', address: NODE, split: 100, fee: false }] };
-  function openOld(value: ValueBlock, ownBlock = true) {
-    const ep = { ...episode(value), id: 'https://example.com/feed\u0001e', value: ownBlock ? value : undefined };
-    const dialog = { kind: 'boost', episode: ep, show: ownBlock ? undefined : { key: 'https://example.com/feed', feedUrl: 'https://example.com/feed', title: 'Show', value } };
-    app.router.openDialog(dialog as never);
-    component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
-    flushSync();
-  }
-
-  it('the refreshed feed hasn’t got this episode: the wallet review stops, nothing is prepared', async () => {
+  it('a guest block with method="keysend" and no type stops it too (in both ways to pay)', async () => {
     app.wallet = ON;
     replies['GET /api/wallet'] = () => ON;
-    replies['GET /api/fetch'] = () => FEED(ITEM('another-episode', `<podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Host" type="node" address="${NODE}" split="100"/></podcast:value>`));
-    openOld(oldKeysend);
-    byKey('boost-wallet')!.click();
-    await settle(50);
-    expect(text()).toContain('This episode’s payment details can’t be checked now');
-    expect(asked).not.toContain('POST /api/boost/prepare');
+    replies['POST /api/boost/recent'] = () => ({ attempts: [] });
+    const untyped = `<podcast:value method="keysend"><podcast:valueRecipient name="Guest" type="node" address="${NODE}" split="100"/></podcast:value>`;
+    await openSaved(episode(undefined), showOf(HOST), feedXml(untyped, HOST));
+    expect(text()).toContain('This episode’s payment details can’t be used');
+    nothingOffered();
   });
 
-  it('an episode’s own block is never swapped for the show’s (the episode is there, but without its block)', async () => {
+  it('both ways to pay, saved with a payable address: the feed read again finds the guest’s unusable block, and nothing is offered (not even the QR code)', async () => {
     app.wallet = ON;
     replies['GET /api/wallet'] = () => ON;
-    replies['GET /api/fetch'] = () => FEED(ITEM('e'), `<podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Show host" type="node" address="02${'b'.repeat(64)}" split="100"/></podcast:value>`);
-    openOld(oldKeysend);
-    byKey('boost-wallet')!.click();
-    await settle(50);
-    expect(text()).toContain('This episode’s payment details can’t be checked now');
-    expect(asked).not.toContain('POST /api/boost/prepare');
+    replies['POST /api/boost/recent'] = () => ({ attempts: [] });
+    replies['POST /api/qr/invoice'] = () => ({ id: 'q1', invoice: 'lnbc1u1pfake', recipient: 'Host', address: 'host@pay.example.com', sats: 1000, expiresAt: Date.now() + 600_000, expiresInMs: 600_000, showForMs: 600_000, verifiable: false });
+    await openSaved(episode(HOST), showOf(HOST), feedXml(GUEST, HOST));
+    expect(text()).toContain('This episode’s payment details can’t be used');
+    expect(text()).not.toContain('host@pay.example.com');
+    nothingOffered();
   });
 
-  it('after a refresh the QR choice names the recipient the QR request now uses, and a code for anyone else is not shown', async () => {
+  it('the QR choice names the recipient from the feed read again, never the saved one, and a code for anyone else is not shown', async () => {
     app.wallet = ON;
     replies['GET /api/wallet'] = () => ON;
-    // Saved: Alice by Lightning address, and a keysend node from an older version.
-    const old: ValueBlock = { type: 'lightning', method: 'lnaddress', recipients: [
-      { name: 'Alice', type: 'lnaddress', address: 'alice@pay.example.com', split: 60, fee: false },
-      { name: 'Host', type: 'node', address: NODE, split: 40, fee: false },
-    ] };
-    // The feed now: Bob instead of Alice.
-    replies['GET /api/fetch'] = () => FEED(ITEM('e', `<podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Bob" type="lnaddress" address="bob@pay.example.com" split="60"/><podcast:valueRecipient name="Host" type="node" address="${NODE}" split="40"/></podcast:value>`));
-    replies['POST /api/boost/prepare'] = () => ({ confirmId: 'c1', totalSats: 1000, splits: [], budgetLeftSats: 1000 });
-    replies['POST /api/boost/cancel'] = () => ({ ok: true });
-    openOld(old);
-    expect(text()).toContain('Boost to Alice');
-    byKey('boost-wallet')!.click();
-    await settle(50);
-    [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Back')!.click();
-    flushSync();
+    // Saved: Alice. The feed now: Bob instead.
+    const bob: ValueBlock = { type: 'lightning', method: 'lnaddress', recipients: [{ name: 'Bob', type: 'lnaddress', address: 'bob@pay.example.com', split: 60, fee: false }, { name: 'Host', type: 'node', address: NODE, split: 40, fee: false }] };
+    await openSaved(episode(lnaddress), undefined, feedXml(xmlOf(bob)));
     expect(text()).toContain('Boost to Bob (bob@pay.example.com)');
+    expect(text()).not.toContain('Alice');
     // A code that comes back for someone else than the one named is not shown.
     replies['POST /api/qr/invoice'] = () => ({ id: 'q1', invoice: 'lnbc1u1pfake', recipient: 'Alice', address: 'alice@pay.example.com', sats: 1000, expiresAt: Date.now() + 600_000, expiresInMs: 600_000, showForMs: 600_000, verifiable: false });
     byKey('boost-qr')!.click();
@@ -664,7 +755,7 @@ describe('boosts from the wallet: what came before', () => {
   it('unresolved splits are listed by recipient, with the account and the episode', async () => {
     app.wallet = { ...ON, unresolved: [{ id: 'a/1', name: 'Host', address: `02${'a'.repeat(64)}`, account: 'acct', sats: 300, title: 'A Show: One', ref: 'cd'.repeat(32), minutesAgo: 90 }] };
     replies['GET /api/wallet'] = () => app.wallet;
-    open('boost');
+    await open('boost');
     await settle();
     expect(text()).toContain('Host');
     expect(text()).toContain('account acct');

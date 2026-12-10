@@ -84,17 +84,17 @@ function parseValue(el: Element | undefined): ValueBlock | undefined {
 
 /**
  * The first usable lightning value block among an element's podcast:value children. An episode
- * (`own`) that has lightning blocks but none usable gets an unusable block, never nothing: "no
- * episode block" would pay the show's recipients instead.
+ * (`own`) with any podcast:value block of its own (whatever its type or method, even with none
+ * given) has overridden the show's: if none of its blocks is usable, it gets an unusable block,
+ * never nothing, since "no episode block" would pay the show's recipients instead.
  */
 function lightningValue(el: Element, own = false): ValueBlock | undefined {
-  let lightning: string | null = null;
-  for (const v of children(el, 'podcast', 'value')) {
-    if (attr(v, 'type').toLowerCase() === 'lightning') lightning ??= attr(v, 'method').toLowerCase() || 'keysend';
+  const blocks = children(el, 'podcast', 'value');
+  for (const v of blocks) {
     const block = parseValue(v);
     if (block) return block;
   }
-  return own && lightning !== null ? unusableValue(lightning) : undefined;
+  return own && blocks.length ? unusableValue(attr(blocks[0]!, 'method').toLowerCase().slice(0, 40) || 'unknown') : undefined;
 }
 
 function image(el: Element, base: string): string {

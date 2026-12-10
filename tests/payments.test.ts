@@ -491,9 +491,9 @@ describe('Lightning addresses: the invoice is checked in full', () => {
     const got = await ask({ expiry: null });
     expect(got.expiresAt).toBe(Math.floor(WALL / 1000) * 1000 + 3600_000);
     await expect(ask({ expiry: null, invoice: (g) => ({ ...g, timestamp: g.timestamp - 3590 }) })).rejects.toThrow(/too little time left/);
-    // Dated more than a minute ahead of this PC: refused; a little ahead is fine.
-    await expect(ask({ invoice: (g) => ({ ...g, timestamp: g.timestamp + 61 }) })).rejects.toThrow(/dated in the future/);
-    await expect(ask({ invoice: (g) => ({ ...g, timestamp: g.timestamp + 30 }) })).resolves.toBeTruthy();
+    // Dated more than five seconds ahead of this PC: refused; up to five is fine.
+    await expect(ask({ invoice: (g) => ({ ...g, timestamp: g.timestamp + 6 }) })).rejects.toThrow(/dated in the future/);
+    await expect(ask({ invoice: (g) => ({ ...g, timestamp: g.timestamp + 5 }) })).resolves.toBeTruthy();
     await expect(ask({ expiry: 20 })).rejects.toThrow(/too little time left/);
     await expect(ask({ invoice: (g) => ({ ...g, timestamp: g.timestamp - 3600 }) })).rejects.toThrow(/too little time left/);
   });

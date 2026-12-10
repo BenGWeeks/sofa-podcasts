@@ -94,10 +94,17 @@ there is no budget for this: every payment is approved on the phone.
   The screen says who and where, next to the amount: "Boost to Alice (alice@example.com)". A
   show whose recipients are all keysend nodes can't be paid this way: the screen says "This
   show needs a connected wallet" and offers Add wallet.
-- An episode with its own payment details pays only those. If none of its recipients can be paid
-  as written (a guest's node with half a routing record, say), the TV says "This episode's
-  payment details can't be used" and nothing is paid, by QR or wallet: the show's recipients are
-  never paid instead. An episode with no block of its own uses the show's.
+- **Who to pay comes only from the feed, read again when Boost opens.** The TV fetches the feed
+  and parses it there and then, and both the QR code and the wallet use only that: payment
+  details saved earlier (in the library, the queue or history, by any version) are never used to
+  pay. Meanwhile it says "Checking payment details…" and offers no way to pay. If the feed can't
+  be fetched or read, or hasn't got this episode, it says "Couldn't check this episode's payment
+  details. Try again." and offers Try again.
+- An episode with its own payment details pays only those. Any `podcast:value` block on the
+  episode counts, whatever its type or method (even with none given). If none of its blocks can
+  be paid as written (a guest's node with half a routing record, say, or no `type`), the TV says
+  "This episode's payment details can't be used" and nothing is paid, by QR or wallet: the
+  show's recipients are never paid instead. An episode with no block of its own uses the show's.
 - The Lightning address's metadata must name that address and no other: every
   `text/identifier` (LUD-16) or `text/email` entry in it must be the address shown, exactly
   (case aside), and there must be at least one. Metadata that names someone else, or no one, is
@@ -106,15 +113,16 @@ there is no budget for this: every payment is approved on the phone.
   checksum and the node's signature; its amount must be exactly the one asked for; its
   description hash must be the SHA-256 of that exact metadata, so it is the invoice for this
   address and this request; and it must not have expired (an invoice without an expiry field
-  lasts an hour, BOLT 11's default). An invoice dated more than a minute after the PC's clock is
-  refused too (one of the two clocks is wrong). Anything that can't be decoded is refused. The amount must
+  lasts an hour, BOLT 11's default). An invoice dated more than five seconds after the PC's clock
+  is refused too (one of the two clocks is wrong, so how long it has left can't be known). Anything that can't be decoded is refused. The amount must
   be one the recipient takes (its `minSendable`/`maxSendable`). Every request is https, each
   redirect included: an http hop is refused before it is made. The address's own server is
   still trusted to issue the invoice. A message goes only
   in the invoice's comment (LUD-12), cut to the length the recipient allows. The amount and
   message can't be changed while the code is being made.
 - The TV says "Paid" only with proof: the recipient's verify address (LUD-21, https only)
-  returns a preimage that hashes to this invoice's payment hash. Otherwise it says "Paid on
+  returns a preimage that hashes to this invoice's payment hash (asked every few seconds, each
+  code on its own: a slow answer about a hidden code doesn't hold up the next). Otherwise it says "Paid on
   your phone? Thanks!".
 - The code is shown for ten minutes at most (on both the PC's clocks, checked again before it is
   first shown), never past the invoice's expiry as the server worked it out, and never longer
@@ -140,8 +148,9 @@ there is no budget for this: every payment is approved on the phone.
    paste the `nostr+walletconnect://…` string and press Add. The TV closes the page as soon as
    the wallet is added, or when you leave the screen. If the page closes early (the TV's screen
    stalled for a few seconds, say), or the TV hears nothing from the server for longer than it
-   keeps the page (it restarted, say), the TV hides the code and offers a new one at once. Before
-   saying what happened it closes that session (so nothing can be added after), then asks the
+   keeps the page (it restarted, say), the TV hides the code and offers a new one at once. That code is
+   finished from then on (setting the clock back doesn't bring it back; only New code shows
+   one). Before saying what happened it closes that session (so nothing can be added after), then asks the
    server: added, nothing added, or (if either can't be confirmed) "Couldn't confirm whether the
    wallet was added." Each code is its own
    session: a screen keeps open and closes only the one it shows.
@@ -389,14 +398,10 @@ screens:
   review above Send, so a reply lost with the screen doesn't lead to a second tip by mistake.
   Each review remembers the episode's boosts on record: if another began after it (another
   screen, say), Send asks for a new review. An old boost dropped from the record doesn't count.
-- **Payment details read by an older version are read again.** Value blocks are saved with the
-  version that read them. A keysend recipient saved before routing records were kept exactly
-  (from the queue, history or library) is not paid as it is: the feed is read again first, and
-  the server refuses an unversioned keysend block. Only the same episode in the refreshed feed
-  will do, and an episode's own block is never replaced by the show's: otherwise the TV says
-  "This episode's payment details can't be checked now" and nothing is prepared. The QR choice
-  is named from the same block the QR request sends, and a code that comes back for anyone else
-  is not shown.
+- **Saved payment details are never paid.** The wallet, like the QR code, pays only from the feed
+  read again when Boost opens (above). The server also refuses a keysend block not marked as
+  read by this version. The QR choice is named from the same block the QR request sends, and a
+  code that comes back for anyone else is not shown.
 - **A file it doesn't recognise stops payments.** `wallet.json` is read strictly: anything
   missing, extra or malformed blocks adding, removing and paying (Settings says the settings
   could not be read) and the file is left as it was, rather than being emptied. No earlier
