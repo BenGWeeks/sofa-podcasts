@@ -19,7 +19,8 @@ import { fileKeys, keyringKeys, type KeyStore, type ToolResult } from '../server
 import { MockWallet } from '../server/payments/mock-wallet.ts';
 import { hexBytes, type NwcConnection } from '../server/payments/nwc-uri.ts';
 import { PAIRING_FIELD } from '../server/payments/pairing.ts';
-import { MAX_QR_MS, QrBoosts, QrRefused } from '../server/payments/qr.ts';
+import { CLOCK_NOT_SET, MAX_QR_MS, QrBoosts, QrRefused } from '../server/payments/qr.ts';
+import { CLOCK_SYNC_CACHE_MS, clockSynced } from '../server/payments/clock-sync.ts';
 import { PaymentService } from '../server/payments/service.ts';
 import { WalletFile, walletLockName, type WalletFileOptions } from '../server/payments/wallet-file.ts';
 import type { FetchedText } from '../server/safe-fetch.ts';
@@ -80,7 +81,7 @@ const mode = (path: string) => statSync(path).mode & 0o777;
 
 interface Harness { call: (method: string, path: string, body?: unknown) => Promise<{ status: number; text: string; json: any }>; server: Server; keyring: ReturnType<typeof memoryKeyring>; wallet: MockWallet; opened: NwcConnection[]; close: () => void }
 
-async function startApi(opts: { keyring?: ReturnType<typeof memoryKeyring>; wallet?: MockWallet; budget?: number; lnurl?: Record<string, unknown>; fetched?: string[] } = {}): Promise<Harness> {
+async function startApi(opts: { keyring?: ReturnType<typeof memoryKeyring>; wallet?: MockWallet; budget?: number; lnurl?: Record<string, unknown>; fetched?: string[]; clockSynced?: () => Promise<boolean> } = {}): Promise<Harness> {
   const env: Env = { port: 0, country: 'gb', dailyBudgetSats: opts.budget ?? 1000, nostrRelays: [], dataDir: dir, sofaSocket: null };
   const keyring = opts.keyring ?? memoryKeyring();
   const wallet = opts.wallet ?? new MockWallet();
@@ -95,7 +96,7 @@ async function startApi(opts: { keyring?: ReturnType<typeof memoryKeyring>; wall
   };
   const api = createApi({
     env, version: 't', allowedHosts: () => hosts, features: { qrBoosts: true, wallet: true }, fetchText,
-    paymentFakes: { keyring, newWallet: (conn) => { opened.push(conn); return wallet; }, lanAddress: () => '127.0.0.1', pairingPort: 0 },
+    paymentFakes: { keyring, newWallet: (conn) => { opened.push(conn); return wallet; }, lanAddress: () => '127.0.0.1', pairingPort: 0, clockSynced: opts.clockSynced ?? (async () => true) },
   });
   const server = createServer((req, res) => { void api(req, res).then((handled) => { if (!handled) { res.statusCode = 404; res.end(); } }); });
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
@@ -569,7 +570,7 @@ describe('boost by QR code (paid on the phone)', () => {
   function lnurl(answers: unknown[]) {
     const asked: string[] = [];
     const getJson = vi.fn(async (url: string) => { asked.push(url); return answers.shift(); });
-    return { qr: new QrBoosts(getJson, () => now), asked, getJson };
+    return { qr: new QrBoosts(getJson, () => now, async () => true), asked, getJson };
   }
 
   it('pays the Lightning address with the largest split (never a fee), and says who and where', async () => {
@@ -691,6 +692,42 @@ describe('boost by QR code (paid on the phone)', () => {
       expect(h.opened).toHaveLength(0);
       expect(h.keyring.calls).toEqual([]);
       expect(fetched.every((u) => u.startsWith('https://'))).toBe(true);
+    } finally { h.close(); }
+  });
+  it('no code unless this PC’s clock is set automatically: nothing is asked of the recipient', async () => {
+    const h = lnurl([params(), { pr: inv('1u') }]);
+    const unset = new QrBoosts(h.getJson, () => now, async () => false);
+    await expect(unset.invoice({ sats: 100, value: shared })).rejects.toThrow(CLOCK_NOT_SET);
+    expect(h.asked).toEqual([]);
+    // With the clock set automatically, the small skew that is left is accepted.
+    const synced = new QrBoosts(h.getJson, () => now, async () => true);
+    expect(await synced.invoice({ sats: 100, value: shared })).toMatchObject({ address: 'alice@pay.example.com' });
+  });
+
+  it('the clock check asks timedatectl for "yes" only, with any failure as no, and remembers it for a minute', async () => {
+    let t = 0;
+    const answers: Array<() => Promise<string>> = [async () => 'yes\n', async () => 'no\n', async () => { throw new Error('timed out'); }, async () => ''];
+    const run = vi.fn(() => answers.shift()!());
+    const synced = clockSynced(run, () => t);
+    expect(await synced()).toBe(true);
+    t += CLOCK_SYNC_CACHE_MS - 1;
+    expect(await synced()).toBe(true); // remembered
+    expect(run).toHaveBeenCalledTimes(1);
+    t += 1;
+    expect(await synced()).toBe(false); // "no"
+    t += CLOCK_SYNC_CACHE_MS;
+    expect(await synced()).toBe(false); // it failed (a timeout)
+    t += CLOCK_SYNC_CACHE_MS;
+    expect(await synced()).toBe(false); // nothing said
+    expect(run).toHaveBeenCalledTimes(4);
+  });
+
+  it('through the server: an unsynchronised clock refuses the code with that message', async () => {
+    const h = await startApi({ clockSynced: async () => false, lnurl: { 'https://pay.example.com/.well-known/lnurlp/alice': params() } });
+    try {
+      const got = await h.call('POST', '/api/qr/invoice', { sats: 100, value: shared });
+      expect(got.status).toBe(400);
+      expect(got.json).toMatchObject({ error: CLOCK_NOT_SET });
     } finally { h.close(); }
   });
 });

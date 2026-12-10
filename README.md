@@ -95,11 +95,17 @@ there is no budget for this: every payment is approved on the phone.
   show whose recipients are all keysend nodes can't be paid this way: the screen says "This
   show needs a connected wallet" and offers Add wallet.
 - **Who to pay comes only from the feed, read again when Boost opens.** The TV fetches the feed
-  and parses it there and then, and both the QR code and the wallet use only that: payment
-  details saved earlier (in the library, the queue or history, by any version) are never used to
-  pay. Meanwhile it says "Checking payment details…" and offers no way to pay. If the feed can't
-  be fetched or read, or hasn't got this episode, it says "Couldn't check this episode's payment
-  details. Try again." and offers Try again.
+  through its own route (`/api/payment-details`: https on every hop, a redirect to http refused
+  before it is followed) and reads it there and then, and both the QR code and the wallet use
+  only that: payment details saved earlier (in the library, the queue or history, by any
+  version) are never used to pay. That read is stricter than the library's: the feed must be
+  well-formed XML (no HTML recovery; an undeclared namespace prefix is declared, nothing more),
+  and the episode is found by its whole guid (or its audio address, if it has none) among all
+  the feed's items, not only the 300 the library shows. Exactly one item must match, and a
+  saved guid as long as the library keeps (1,000 characters, so possibly cut short) never picks
+  one. Meanwhile it says "Checking payment details…" and offers no way to pay. If any of that
+  fails, it says "Couldn't check this episode's payment details. Try again." and offers Try
+  again.
 - An episode with its own payment details pays only those. Any `podcast:value` block on the
   episode counts, whatever its type or method (even with none given). If none of its blocks can
   be paid as written (a guest's node with half a routing record, say, or no `type`), the TV says
@@ -113,8 +119,11 @@ there is no budget for this: every payment is approved on the phone.
   checksum and the node's signature; its amount must be exactly the one asked for; its
   description hash must be the SHA-256 of that exact metadata, so it is the invoice for this
   address and this request; and it must not have expired (an invoice without an expiry field
-  lasts an hour, BOLT 11's default). An invoice dated more than five seconds after the PC's clock
-  is refused too (one of the two clocks is wrong, so how long it has left can't be known). Anything that can't be decoded is refused. The amount must
+  lasts an hour, BOLT 11's default). No code is made unless this PC's clock is set automatically
+  (`timedatectl` says `NTPSynchronized=yes`; asked with a timeout and remembered for a minute):
+  otherwise the TV says "This PC's clock isn't set automatically, so a code can't be timed." An
+  invoice dated more than five seconds after the PC's clock is refused too (one of the two
+  clocks is wrong, so how long it has left can't be known). Anything that can't be decoded is refused. The amount must
   be one the recipient takes (its `minSendable`/`maxSendable`). Every request is https, each
   redirect included: an http hop is refused before it is made. The address's own server is
   still trusted to issue the invoice. A message goes only
@@ -516,7 +525,11 @@ API for the page, on 127.0.0.1 only:
   including IPv4 hidden inside IPv6, and `.local` names), connects only to the addresses it
   checked, checks every redirect the same way, and has size and time limits. Feeds in other
   character sets are converted to UTF-8. Text is
-  passed back as text, never as HTML.
+  passed back as text, never as HTML. A fetch that fails is logged by kind only (timed out,
+  certificate, name not found...), never with the address or host name, which can hold a
+  private feed's token.
+- `/api/payment-details?feed=`: the same, for reading who to pay before a boost, but https on
+  every hop. Only there while QR codes or the wallet are unlocked.
 - `/api/opml/local`: OPML files in `~/.config/sofa-podcasts/import/`, up to 5 MB each. Links,
   folders and anything outside it are refused.
 - `/api/dictate` (POST): asks Sofa to listen for a search ([Voice search](#voice-search)).

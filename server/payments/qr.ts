@@ -8,11 +8,14 @@
 import { createHash } from 'node:crypto';
 import type { QrBoostRequest, QrInvoice } from '../../shared/payments.ts';
 import { cleanValueBlock, isUnusable, qrRecipient, UNUSABLE_MESSAGE, type ValueRecipient } from '../../src/lib/value.ts';
+import { clockSynced as systemClockSynced, type ClockSynced } from './clock-sync.ts';
 import { DEFAULT_EXPIRY_SECONDS, requestInvoice, type JsonFetch } from './lnurl.ts';
 
 export const MAX_QR_SATS = 1_000_000;
 /** A code is shown for this long at most, even if its invoice lasts longer. */
 export const MAX_QR_MS = 10 * 60_000;
+
+export const CLOCK_NOT_SET = 'This PC’s clock isn’t set automatically, so a code can’t be timed.';
 
 export class QrRefused extends Error {
   readonly needsWallet: boolean;
@@ -24,10 +27,12 @@ interface Open { invoice: string; paymentHash: string; verify?: string; expiresA
 export class QrBoosts {
   #getJson: JsonFetch;
   #now: () => number;
+  #clockSynced: ClockSynced;
   #open = new Map<string, Open>();
 
-  constructor(getJson: JsonFetch, now: () => number = Date.now) {
+  constructor(getJson: JsonFetch, now: () => number = Date.now, synced: ClockSynced = systemClockSynced()) {
     this.#getJson = getJson;
+    this.#clockSynced = synced;
     this.#now = now;
   }
 
@@ -47,6 +52,8 @@ export class QrBoosts {
     if (typeof sats !== 'number' || !Number.isInteger(sats) || sats < 1 || sats > MAX_QR_SATS) throw new QrRefused('Choose a whole number of sats');
     const recipient = QrBoosts.recipient(req?.value);
     const message = typeof req.message === 'string' ? req.message.replace(/\p{Cc}/gu, ' ').trim().slice(0, 500) : '';
+    // A code is timed by this PC's clock: only when it is set automatically (NTP) is that trusted.
+    if (!await this.#clockSynced()) throw new QrRefused(CLOCK_NOT_SET);
     const got = await requestInvoice(recipient.address, sats * 1000, message || undefined, this.#getJson, this.#now);
     const now = this.#now();
     this.#sweep();

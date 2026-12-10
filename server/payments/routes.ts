@@ -8,6 +8,7 @@
  * and the 24-hour budget before paying.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { ClockSynced } from './clock-sync.ts';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { WalletStatus } from '../../shared/payments.ts';
@@ -38,6 +39,8 @@ export interface PaymentRoutesOptions {
   clock?: ClockSources;
   lanAddress?: () => string | null;
   pairingPort?: number;
+  /** Tests: whether this PC's clock is set automatically (else timedatectl is asked). */
+  clockSynced?: ClockSynced;
 }
 
 export class HttpError extends Error {
@@ -68,7 +71,7 @@ export const WALLET_ROUTES: ReadonlyArray<readonly [string, string]> = [
 const routesFor = (f: PaymentFeatures) => [...(f.qrBoosts ? QR_ROUTES : []), ...(f.wallet ? WALLET_ROUTES : [])];
 
 export function paymentRoutes(opts: PaymentRoutesOptions) {
-  const qr = opts.features.qrBoosts ? new QrBoosts(opts.getJson) : null;
+  const qr = opts.features.qrBoosts ? new QrBoosts(opts.getJson, Date.now, opts.clockSynced) : null;
   // Not even made without WALLET: no wallet file is read, no keyring asked, no pairing page.
   const wallet = opts.features.wallet ? walletRoutes(opts) : null;
   const prefix = new RegExp(`^/api/(${[...(qr ? ['qr'] : []), ...(wallet ? ['wallet', 'boost'] : [])].join('|') || '(?!)'})(/|$)`);

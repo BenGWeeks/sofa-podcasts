@@ -14,8 +14,8 @@
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import type { PaymentResult, PreparedPayment, QrInvoice, RecentBoost } from '../../../shared/payments.ts';
-  import { loadFeedViaServer } from '../../lib/library/library.svelte.ts';
-  import { effectiveValue, qrRecipient, UNUSABLE_MESSAGE, type ValueBlock } from '../../lib/value.ts';
+  import { paymentDetails } from '../../lib/feed/payment-details.ts';
+  import { qrRecipient, UNUSABLE_MESSAGE, type ValueBlock } from '../../lib/value.ts';
   import { sats } from '../actions.ts';
   import Icon from '../parts/Icon.svelte';
   import QrCode from '../parts/QrCode.svelte';
@@ -138,9 +138,10 @@
   }
 
   /**
-   * The feed, read again and parsed now, for this dialog. Only this exact episode in it will do:
-   * its own block (even an unusable one: then nothing is paid), else the show's. If the feed
-   * can't be read or parsed, or hasn't got this episode, there is nothing to pay.
+   * The feed, read again (https on every hop) and parsed strictly now, for this dialog. Only this
+   * exact episode in it will do, found by its whole guid: its own block (even an unusable one:
+   * then nothing is paid), else the show's. If the feed can't be read, isn't well-formed XML, or
+   * hasn't got exactly one such episode, there is nothing to pay.
    */
   async function checkDetails() {
     const mine = ++checks;
@@ -148,11 +149,11 @@
     value = undefined;
     error = '';
     try {
-      const feed = await loadFeedViaServer(episode.showKey);
+      const xml = await payApi.paymentFeed(episode.showKey);
       if (gone || mine !== checks) return;
-      const fresh = feed.episodes.find((e) => e.id === episode.id);
-      if (!fresh) { check = 'failed'; return; }
-      value = effectiveValue(feed.show.value, fresh.value);
+      const found = paymentDetails(xml, episode.showKey, episode.guid);
+      if (!found.found) { check = 'failed'; return; }
+      value = found.value;
       check = 'done';
     } catch {
       if (!gone && mine === checks) check = 'failed';

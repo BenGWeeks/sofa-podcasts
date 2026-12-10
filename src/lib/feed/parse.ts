@@ -12,7 +12,7 @@ export const MAX_EPISODES = 300;
 /** Parsing happens on the page: more than this would freeze it for seconds. Plenty for MAX_EPISODES. */
 export const MAX_FEED_CHARS = 5_000_000;
 const MAX_TITLE = 300;
-const MAX_GUID = 1000;
+export const MAX_GUID = 1000;
 /** Episodes looked at, at each end of a very large feed, to see which end has the newest. */
 const SAMPLE = 5;
 
@@ -88,7 +88,7 @@ function parseValue(el: Element | undefined): ValueBlock | undefined {
  * given) has overridden the show's: if none of its blocks is usable, it gets an unusable block,
  * never nothing, since "no episode block" would pay the show's recipients instead.
  */
-function lightningValue(el: Element, own = false): ValueBlock | undefined {
+export function lightningValue(el: Element, own = false): ValueBlock | undefined {
   const blocks = children(el, 'podcast', 'value');
   for (const v of blocks) {
     const block = parseValue(v);

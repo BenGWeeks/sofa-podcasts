@@ -54,7 +54,7 @@ async function checked() {
  * test says otherwise, the feed has `value` as this episode's block (the saved episode has it too).
  */
 async function open(kind: 'boost' | 'add-wallet', value = lnaddress) {
-  if (kind === 'boost') replies['GET /api/fetch'] ??= () => ({ raw: feedXml(value) });
+  if (kind === 'boost') replies['GET /api/payment-details'] ??= () => ({ raw: feedXml(value) });
   const dialog = kind === 'boost' ? { kind, episode: episode(value), show: undefined as Show | undefined } : { kind };
   app.router.openDialog(dialog as never);
   component = kind === 'boost' ? mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } }) : mount(WalletDialog, { target: document.body });
@@ -64,7 +64,7 @@ async function open(kind: 'boost' | 'add-wallet', value = lnaddress) {
 
 /** Boost an episode as saved (`saved`, with the show as saved), while the feed now says `feed`. */
 async function openSaved(saved: Episode, show: Show | undefined, feed: string) {
-  replies['GET /api/fetch'] = () => ({ raw: feed });
+  replies['GET /api/payment-details'] = () => ({ raw: feed });
   const dialog = { kind: 'boost', episode: saved, show };
   app.router.openDialog(dialog as never);
   component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
@@ -289,6 +289,16 @@ describe('boost by QR code', () => {
     expect(text()).toContain(HIDDEN);
     claimsNothing();
     expect(asked.filter((a) => a.includes('cancel'))).toEqual([]);
+  });
+
+  it('a PC whose clock isn’t set automatically: the server’s reason is shown, and no code', async () => {
+    replies['POST /api/qr/invoice'] = () => ({ error: 'This PC’s clock isn’t set automatically, so a code can’t be timed.' });
+    statuses['POST /api/qr/invoice'] = 400;
+    await open('boost');
+    byKey('boost-qr')!.click();
+    await settle();
+    expect(qr()).toBeNull();
+    expect(text()).toContain('This PC’s clock isn’t set automatically, so a code can’t be timed.');
   });
 
   it('is hidden at once on Back', async () => {
@@ -652,7 +662,7 @@ describe('boosts from the wallet: what came before', () => {
     // Saved before routing records were kept: the account was lost, and there is no format.
     const old: ValueBlock = { type: 'lightning', method: 'keysend', recipients: [{ name: 'Host', type: 'node', address: NODE, split: 100, fee: false }] };
     await openSaved(episode(old), undefined, feedXml(`<podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="Host" type="node" address="${NODE}" customKey="696969" customValue="acct" split="100"/></podcast:value>`));
-    expect(asked).toContain('GET /api/fetch');
+    expect(asked).toContain('GET /api/payment-details');
     byKey('boost-wallet')!.click();
     await settle(50);
     expect(sent).toEqual([expect.objectContaining({ format: VALUE_FORMAT, recipients: [expect.objectContaining({ customKey: '696969', customValue: 'acct' })] })]);
@@ -663,7 +673,7 @@ describe('boosts from the wallet: what came before', () => {
     app.wallet = ON;
     replies['GET /api/wallet'] = () => ON;
     let answer: (v: unknown) => void = () => undefined;
-    replies['GET /api/fetch'] = () => new Promise((ok) => { answer = ok; });
+    replies['GET /api/payment-details'] = () => new Promise((ok) => { answer = ok; });
     const dialog = { kind: 'boost', episode: episode(lnaddress), show: undefined };
     app.router.openDialog(dialog as never);
     component = mount(BoostDialog, { target: document.body, props: { dialog: dialog as never } });
@@ -679,15 +689,35 @@ describe('boosts from the wallet: what came before', () => {
   it('the feed can’t be read: no way to pay, “Try again” reads it again', async () => {
     app.wallet = ON;
     replies['GET /api/wallet'] = () => ON;
-    statuses['GET /api/fetch'] = 502; // the feed's server is down
+    statuses['GET /api/payment-details'] = 502; // the feed's server is down
     await openSaved(episode(lnaddress), undefined, '');
     expect(text()).toContain('Couldn’t check this episode’s payment details. Try again.');
     nothingOffered();
-    delete statuses['GET /api/fetch'];
-    replies['GET /api/fetch'] = () => ({ raw: feedXml(lnaddress) });
+    delete statuses['GET /api/payment-details'];
+    replies['GET /api/payment-details'] = () => ({ raw: feedXml(lnaddress) });
     byKey('boost-recheck')!.click();
     await checked();
     expect(text()).toContain('Boost to Alice (alice@pay.example.com)');
+  });
+
+  it('who to pay is read only through the payment-details route (https only), never the general feed proxy', async () => {
+    app.wallet = ON;
+    await openSaved(episode(lnaddress), undefined, feedXml(lnaddress));
+    expect(asked).toContain('GET /api/payment-details');
+    expect(asked).not.toContain('GET /api/fetch');
+  });
+
+  it('an unescaped & in the show title (not well-formed XML): no way to pay, even with the guest’s block there', async () => {
+    app.wallet = ON;
+    replies['POST /api/boost/recent'] = () => ({ attempts: [] });
+    for (const guest of [GUEST, `<podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Guest" type="lnaddress" address="guest@pay.example.com" split="100"/></podcast:value>`]) {
+      await openSaved(episode(undefined), showOf(HOST), feedXml(guest, HOST).replace('<title>Show</title>', '<title>Tom & Jerry</title>'));
+      expect(text()).toContain('Couldn’t check this episode’s payment details. Try again.');
+      expect(text()).not.toContain('host@pay.example.com');
+      nothingOffered();
+      await unmount(component!);
+      component = null;
+    }
   });
 
   it('the feed isn’t a feed, or hasn’t got this episode: no way to pay', async () => {

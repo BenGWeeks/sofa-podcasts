@@ -60,5 +60,7 @@ export const payApi = {
   confirmBoost: (confirmId: string) => call<PaymentResult>('POST', '/api/boost/confirm', { confirmId }),
   cancelBoost: (confirmId: string) => call<{ ok: true }>('POST', '/api/boost/cancel', { confirmId }),
   qrInvoice: (req: QrBoostRequest) => call<QrInvoice>('POST', '/api/qr/invoice', req),
+  /** A feed's XML for reading who to pay (https on every hop, never cached). */
+  paymentFeed: async (feedUrl: string): Promise<string> => (await get(`/api/payment-details?feed=${encodeURIComponent(feedUrl)}`)).text(),
   qrPaid: (id: string) => call<{ paid: boolean | null }>('GET', `/api/qr/paid?id=${encodeURIComponent(id)}`),
 };

@@ -17,7 +17,7 @@ const asked: string[] = [];
 let feed = '';
 vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
   asked.push(`${init?.method ?? 'GET'} ${path.split('?')[0]}`);
-  if (path.startsWith('/api/fetch')) return new Response(feed);
+  if (path.startsWith('/api/payment-details')) return new Response(feed);
   return new Response(JSON.stringify({ configured: true, enabled: true, walletLabel: 'x', keptIn: 'file', dailyBudgetSats: 1000, spentSats: 0, maxPaymentSats: 500 }));
 });
 
@@ -82,6 +82,13 @@ describe('QR boosts unlocked, the wallet locked', () => {
   it('a guest block with method="keysend" and no type stops it too', async () => {
     await boost(undefined, feedXml(`<podcast:value method="keysend"><podcast:valueRecipient name="Guest" type="node" address="${NODE}" split="100"/></podcast:value>`, HOST), SHOW);
     await noCode();
+  });
+
+  it('an unescaped & in the show title: no code at all (the guest’s block can’t be read for sure)', async () => {
+    await boost(undefined, feedXml(GUEST, HOST).replace('<title>Show</title>', '<title>Tom & Jerry</title>'), SHOW);
+    expect(text()).toContain('Couldn’t check this episode’s payment details. Try again.');
+    expect(document.querySelector('[data-key="boost-qr"]')).toBeNull();
+    expect(asked.filter((x) => x.includes('/api/qr'))).toEqual([]);
   });
 
   it('a keysend-only show says it can’t be boosted by QR, with no way to add a wallet', async () => {

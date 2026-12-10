@@ -33,7 +33,7 @@ export interface ApiDeps {
   /** Tests only: shared/features.ts decides. */
   features?: PaymentFeatures;
   /** Tests only: fakes for the keyring, wallet, clock and LAN address. */
-  paymentFakes?: Pick<PaymentRoutesOptions, 'keyring' | 'newWallet' | 'clock' | 'lanAddress' | 'pairingPort'>;
+  paymentFakes?: Pick<PaymentRoutesOptions, 'keyring' | 'newWallet' | 'clock' | 'lanAddress' | 'pairingPort' | 'clockSynced'>;
   dictateTimeoutMs?: number;
 }
 
@@ -52,6 +52,19 @@ export function isOwnRequest(req: Pick<IncomingMessage, 'headers' | 'method'>, a
   const origin = req.headers.origin;
   if (origin && !allowedHosts.some((h) => origin === `http://${h}`)) return false;
   return req.headers[CLIENT_HEADER] === '1';
+}
+
+const FEED_PATHS = new Set(['/api/fetch', '/api/payment-details']);
+
+/** What kind of failure a fetch had, in fixed words: nothing from the error's own text. */
+export function fetchFailure(e: unknown): string {
+  const code = String((e as { code?: unknown })?.code ?? (e as { cause?: { code?: unknown } })?.cause?.code ?? '');
+  const name = String((e as { name?: unknown })?.name ?? '');
+  if (name === 'AbortError' || name === 'TimeoutError' || /TIMEDOUT|TIMEOUT/.test(code)) return 'timed out';
+  if (/^(ENOTFOUND|EAI_AGAIN|EAI_NONAME|EAI_FAIL)$/.test(code)) return 'name not found';
+  if (/CERT|TLS|SSL|ALTNAME|SELF_SIGNED|UNABLE_TO_VERIFY|DEPTH_ZERO/.test(code)) return 'certificate or TLS error';
+  if (/^(ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|EPIPE)$/.test(code)) return 'connection failed';
+  return 'fetch failed';
 }
 
 export function createApi(deps: ApiDeps) {
@@ -145,6 +158,17 @@ export function createApi(deps: ApiDeps) {
           send(res, got.status >= 200 && got.status < 300 ? 200 : 502, got.body, type);
           return true;
         }
+        case '/api/payment-details': {
+          // The feed, for the boost dialog to read who to pay from: only while a way to pay is
+          // unlocked, and https on every hop (an http one could be read or changed on the way).
+          if (!pay) { send(res, 404, { error: 'Unknown' }); return true; }
+          const target = url.searchParams.get('feed') ?? '';
+          if (!target.startsWith('https://')) { send(res, 400, { error: 'The feed is not https' }); return true; }
+          const got = await fetchText(target, { httpsOnly: true, accept: 'application/rss+xml, application/xml;q=0.9, */*;q=0.5' });
+          if (!got.finalUrl.startsWith('https://')) { send(res, 400, { error: 'The feed is not https' }); return true; }
+          send(res, got.status >= 200 && got.status < 300 ? 200 : 502, got.status >= 200 && got.status < 300 ? got.body : { error: 'Could not fetch that' }, 'application/xml; charset=utf-8');
+          return true;
+        }
         case '/api/opml/local': {
           const name = url.searchParams.get('name');
           if (!name) send(res, 200, { folder: importDir, files: listOpmlFiles(importDir) });
@@ -158,7 +182,9 @@ export function createApi(deps: ApiDeps) {
     } catch (e) {
       if (e instanceof OpmlFileError) { send(res, e.status, { error: e.message }); return true; }
       const refused = e instanceof FetchRefused;
-      if (!refused) log.warn(`${url.pathname} failed:`, e);
+      // A feed's address (even its host name) can hold a subscriber's token, and a fetch error can
+      // name it: for those, only what kind of failure it was.
+      if (!refused) log.warn(`${url.pathname} failed:`, FEED_PATHS.has(url.pathname) ? fetchFailure(e) : e);
       send(res, refused ? 400 : 502, { error: refused ? (e as Error).message : 'Could not fetch that' });
       return true;
     }
