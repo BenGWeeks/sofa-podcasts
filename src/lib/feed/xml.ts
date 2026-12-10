@@ -1,7 +1,9 @@
 /** Small helpers for reading feeds whatever prefix or namespace URI they use. */
+import { isPodcastNamespace, PODCAST_NAMESPACES } from './namespace.ts';
 
 export const NS = {
-  podcast: ['https://podcastindex.org/namespace/1.0', 'https://github.com/podcastindex-org/podcast-namespace/blob/main/docs/1.0.md'],
+  /** The one list Boost's strict reader uses too (namespace.ts), compared exactly. */
+  podcast: PODCAST_NAMESPACES,
   itunes: ['http://www.itunes.com/dtds/podcast-1.0.dtd', 'https://www.itunes.com/dtds/podcast-1.0.dtd'],
   content: ['http://purl.org/rss/1.0/modules/content/'],
   media: ['http://search.yahoo.com/mrss/'],
@@ -14,7 +16,7 @@ export function isNamed(el: Element, prefix: Prefix, name: string): boolean {
   const local = (el.localName || '').toLowerCase();
   const nodeName = el.nodeName.toLowerCase();
   if (!prefix) return !el.namespaceURI || el.namespaceURI === 'http://www.w3.org/1999/xhtml' ? nodeName === name.toLowerCase() : false;
-  if (local === name.toLowerCase() && el.namespaceURI && NS[prefix].some((ns) => ns.toLowerCase() === el.namespaceURI!.toLowerCase())) return true;
+  if (local === name.toLowerCase() && el.namespaceURI && (prefix === 'podcast' ? isPodcastNamespace(el.namespaceURI) : NS[prefix].some((ns) => ns.toLowerCase() === el.namespaceURI!.toLowerCase()))) return true;
   // Feeds that use the prefix without declaring it (parsed leniently).
   return nodeName === `${prefix}:${name}`.toLowerCase();
 }
@@ -52,7 +54,7 @@ export function declareMissingPrefixes(source: string): string {
     if (missing.size >= MAX_MISSING_PREFIXES) break; // no real feed; the lenient parser can have it
   }
   if (!missing.size) return source;
-  const decls = [...missing].map((p) => ` xmlns:${p}="${(NS as Record<string, string[]>)[p]?.[0] ?? `urn:undeclared:${p}`}"`).join('');
+  const decls = [...missing].map((p) => ` xmlns:${p}="${(NS as Record<string, readonly string[]>)[p]?.[0] ?? `urn:undeclared:${p}`}"`).join('');
   return source.replace(/<(rss|opml|feed|rdf:RDF)\b/, (m) => m + decls);
 }
 
