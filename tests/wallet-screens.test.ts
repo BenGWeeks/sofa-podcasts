@@ -828,6 +828,46 @@ describe('boost by QR code', () => {
         });
       }
 
+      describe('hidden because the confirmed feed changed (the reviewer’s replays)', () => {
+        async function hiddenByChange() {
+          replies['POST /api/qr/invoice'] = () => INVOICE;
+          await open('boost');
+          byKey('boost-qr')!.click();
+          await settle();
+          expect(qr()).not.toBeNull();
+          return async () => {
+            await app.tipFeeds.confirm(FEED_URL, { finalUrl: B }, await app.tipFeeds.get(FEED_URL));
+            await settle(1300);
+            expect(qr()).toBeNull();
+            expect(byKey('boost-phone')!.textContent).toContain('check your phone');
+          };
+        }
+
+        it('the feed reread fails: no “try again”, and the button says “Check feed again”', async () => {
+          const change = await hiddenByChange();
+          statuses['GET /api/payment-details'] = 502;
+          await change();
+          await settle();
+          expect(byKey('boost-failed')!.textContent).toBe('Couldn’t check this episode’s payment details.');
+          expect(byKey('boost-recheck')!.textContent).toBe('Check feed again');
+          expect(text()).not.toMatch(/try again/i);
+          expect(asked.filter((k) => k === 'POST /api/qr/invoice').length).toBe(1);
+        });
+
+        it('the new confirmation can’t be saved: “Couldn’t save the new tip feed.”, never “nothing was paid”', async () => {
+          const change = await hiddenByChange();
+          await change();
+          await settle();
+          vi.spyOn(app.tipFeeds, 'confirm').mockRejectedValue(new Error('quota'));
+          byKey('boost-confirm-feed')!.click();
+          await settle();
+          expect(byKey('boost-not-saved')!.textContent).toBe('Couldn’t save the new tip feed.');
+          expect(byKey('boost-recheck')!.textContent).toBe('Check feed again');
+          expect(text()).not.toMatch(/nothing was paid|try again/i);
+          expect(asked.filter((k) => k === 'POST /api/qr/invoice').length).toBe(1);
+        });
+      });
+
       it('storage back briefly: a second code is asked for, withheld when storage fails as it arrives; the warning stays, no “try again”', async () => {
         const { get, later } = await hiddenByStorage();
         get.mockRestore();

@@ -484,9 +484,10 @@
       <button class="btn" data-focusable data-key="boost-confirm-cancel" onclick={close}>Cancel</button>
     </div>
   {:else if check === 'not-saved'}
-    <p data-key="boost-not-saved">Couldn’t save that, nothing was paid.</p>
+    <!-- With a code hidden, the phone may have paid it: never say nothing was paid. -->
+    <p data-key="boost-not-saved">{phoneWarning ? 'Couldn’t save the new tip feed.' : 'Couldn’t save that, nothing was paid.'}</p>
     <div class="row">
-      <button class="btn primary" data-focusable data-autofocus data-key="boost-recheck" onclick={checkDetails}>Try again</button>
+      <button class="btn primary" data-focusable data-autofocus data-key="boost-recheck" onclick={checkDetails}>{phoneWarning ? 'Check feed again' : 'Try again'}</button>
       <button class="btn" data-focusable onclick={close}>Close</button>
     </div>
   {:else if check === 'untippable'}
@@ -495,10 +496,10 @@
     {#if error}<p class="err">{noRetry(error)}</p>{/if}
     <button class="btn" data-focusable data-autofocus onclick={close}>Close</button>
   {:else if check === 'failed'}
-    <p>Couldn’t check this episode’s payment details. Try again.</p>
+    <p data-key="boost-failed">{noRetry('Couldn’t check this episode’s payment details. Try again.')}</p>
     {#if error}<p class="err">{noRetry(error)}</p>{/if}
     <div class="row">
-      <button class="btn primary" data-focusable data-autofocus data-key="boost-recheck" onclick={checkDetails}>Try again</button>
+      <button class="btn primary" data-focusable data-autofocus data-key="boost-recheck" onclick={checkDetails}>{phoneWarning ? 'Check feed again' : 'Try again'}</button>
       <button class="btn" data-focusable onclick={close}>Close</button>
     </div>
   {:else if value?.unusable}
