@@ -1,10 +1,12 @@
 /**
- * Which wallet payments use right now, in order:
+ * Which wallet payments use right now (none at all while payments are locked off in the build,
+ * shared/features.ts), in order:
  *   1. the fake wallet, when the server says NWC_MOCK=true (moves no money);
  *   2. a connection entered on the Settings screen (kept in this app's browser profile);
  *   3. NWC_URL from the server's .env, fetched once and held in memory only.
  * The connection string never leaves this module except to the NWC wallet itself.
  */
+import { PAYMENTS } from '../../../shared/features.ts';
 import { MockWallet } from './mock-wallet.ts';
 import { NwcWallet } from './nwc-wallet.ts';
 import { parseNwcUri, walletLabel, type NwcConnection } from './nwc-uri.ts';
@@ -17,8 +19,11 @@ export class WalletSource {
   #mock: MockWallet | null = null;
   #cache: { url: string; wallet: NwcWallet; label: string } | null = null;
 
-  constructor(state: StateStore) {
+  #unlocked: boolean;
+
+  constructor(state: StateStore, unlocked = PAYMENTS) {
     this.#state = state;
+    this.#unlocked = unlocked;
   }
 
   useMock(on: boolean): void {
@@ -43,6 +48,7 @@ export class WalletSource {
   }
 
   current = (): WalletInfo => {
+    if (!this.#unlocked) return { wallet: null, source: null, label: null };
     if (this.#mock) return { wallet: this.#mock, source: 'mock', label: 'Pretend wallet (no real money)' };
     const saved = this.#state.get().nwcUrl;
     const url = saved ?? this.#envUrl;

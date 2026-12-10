@@ -11,6 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { CLIENT_HEADER, type ServerConfig } from '../shared/api.ts';
+import { PAYMENTS } from '../shared/features.ts';
 import { Discovery } from './discovery.ts';
 import type { Env } from './env.ts';
 import { log } from './log.ts';
@@ -22,6 +23,8 @@ export interface ApiDeps {
   /** host:port values this server answers to. */
   allowedHosts: () => string[];
   fetchText?: typeof safeFetchText;
+  /** Tests only: shared/features.ts decides. */
+  payments?: boolean;
 }
 
 function send(res: ServerResponse, status: number, body: unknown, contentType = 'application/json; charset=utf-8'): void {
@@ -44,6 +47,7 @@ export function isOwnRequest(req: Pick<IncomingMessage, 'headers' | 'method'>, a
 const OPML_NAME = /^[A-Za-z0-9 _.-]{1,100}\.(opml|xml)$/;
 
 export function createApi(deps: ApiDeps) {
+  const payments = deps.payments ?? PAYMENTS;
   const fetchText = deps.fetchText ?? safeFetchText;
   const getJson = async (url: string, headers?: Record<string, string>) => {
     const res = await fetch(url, { headers: headers ?? {}, signal: AbortSignal.timeout(15_000) });
@@ -65,8 +69,8 @@ export function createApi(deps: ApiDeps) {
           const config: ServerConfig = {
             discovery: discovery.mode,
             nostrRelays: deps.env.nostrRelays,
-            envWallet: Boolean(deps.env.nwcUrl),
-            mockWallet: deps.env.nwcMock,
+            envWallet: payments && Boolean(deps.env.nwcUrl),
+            mockWallet: payments && deps.env.nwcMock,
             defaultDailyBudgetSats: deps.env.dailyBudgetSats,
             version: deps.version,
           };
@@ -100,11 +104,12 @@ export function createApi(deps: ApiDeps) {
           send(res, 200, readFileSync(join(importDir, name), 'utf8'), 'application/xml; charset=utf-8');
           return true;
         }
-        case '/api/wallet/env':
-          // The .env wallet connection, for this app's own page only (checked above). Never logged.
-          send(res, 200, { url: deps.env.nwcUrl ?? null });
-          return true;
         default:
+          if (payments && url.pathname === '/api/wallet/env') {
+            // The .env wallet connection, for this app's own page only (checked above). Never logged.
+            send(res, 200, { url: deps.env.nwcUrl ?? null });
+            return true;
+          }
           send(res, 404, { error: 'Unknown' });
           return true;
       }

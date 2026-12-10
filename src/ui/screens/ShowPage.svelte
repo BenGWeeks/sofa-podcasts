@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { PAYMENTS } from '../../../shared/features.ts';
   import { app } from '../../lib/app.svelte.ts';
   import type { ParsedFeed } from '../../lib/feed/parse.ts';
   import { suggestedSatsPerMinute } from '../../lib/value.ts';
@@ -81,7 +82,7 @@
       <p class="muted">{show?.author ?? ''}</p>
       <h1>{show?.title || title || 'Loading…'}</h1>
       {#if show?.description}<p class="desc clamp3 muted">{show.description}</p>{/if}
-      {#if show?.value}
+      {#if PAYMENTS && show?.value}
         <p class="v4v"><span class="pill v4v">⚡ Value for value</span> {show.value.recipients.length} recipient{show.value.recipients.length === 1 ? '' : 's'}{#if suggested} · suggests {sats(suggested)}/min{/if}</p>
       {/if}
       {#if error}
@@ -95,7 +96,7 @@
           {#if episodes[0]}
             <button class="btn" class:primary={subscribed} data-focusable data-autofocus={subscribed ? '' : undefined} data-key="show-latest" onclick={() => playEpisode(episodes[0]!, show)}><Icon name="play" />Play latest</button>
           {/if}
-          {#if show.value}
+          {#if PAYMENTS && show.value}
             <button class="btn" class:on={streaming} data-focusable data-key="show-stream" onclick={toggleStreaming}><Icon name="stream" />Streaming sats: {streaming ? 'On' : 'Off'}</button>
           {/if}
         </div>

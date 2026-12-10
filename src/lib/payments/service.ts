@@ -1,5 +1,6 @@
 /**
- * The only code that makes a payment. Every path checks, in order:
+ * The only code that makes a payment. Nothing is paid while payments are locked off in the build
+ * (shared/features.ts), whatever is saved in the browser. Otherwise every path checks, in order:
  *   1. payments are switched on (only ever from the Settings screen; off by default);
  *   2. a wallet is configured;
  *   3. the request is well formed (amount, value block, recipients);
@@ -10,6 +11,7 @@
  *   - streaming needs the listener's opt-in for that show, and is capped by the real time
  *     since the last stream payment for it.
  */
+import { PAYMENTS } from '../../../shared/features.ts';
 import type { BoostRequest, PaymentOutcome, PaymentResult, PreparedPayment, StreamRequest, StreamResult, WalletStatus, WalletSettingsUpdate, PaymentMeta } from './types.ts';
 import { cleanValueBlock, computeSplits, type SplitPayment, type ValueBlock } from '../value.ts';
 import type { StateStore } from './state.ts';
@@ -41,6 +43,8 @@ export interface PaymentServiceDeps {
   appVersion: string;
   now?: () => number;
   newId?: () => string;
+  /** Tests only: shared/features.ts decides. */
+  unlocked?: boolean;
 }
 
 interface Pending {
@@ -78,6 +82,7 @@ function cleanMeta(input: unknown): PaymentMeta {
 export class PaymentService {
   #deps: PaymentServiceDeps;
   #budget: Budget;
+  #unlocked: boolean;
   #now: () => number;
   #newId: () => string;
   #pending = new Map<string, Pending>();
@@ -85,6 +90,7 @@ export class PaymentService {
 
   constructor(deps: PaymentServiceDeps) {
     this.#deps = deps;
+    this.#unlocked = deps.unlocked ?? PAYMENTS;
     this.#now = deps.now ?? Date.now;
     this.#newId = deps.newId ?? (() => crypto.randomUUID());
     this.#budget = new Budget(deps.state, deps.defaultDailyBudget, this.#now);
@@ -97,16 +103,17 @@ export class PaymentService {
       configured: w.wallet !== null,
       source: w.source,
       walletLabel: w.label,
-      enabled: s.paymentsEnabled,
+      enabled: this.#unlocked && s.paymentsEnabled,
       mock: w.wallet?.kind === 'mock',
       dailyBudgetSats: this.#budget.cap(),
       spentTodaySats: this.#budget.spentToday(),
       satsPerMinute: s.satsPerMinute,
-      streamingShows: s.streamingShows,
+      streamingShows: this.#unlocked ? s.streamingShows : [],
     };
   }
 
   updateSettings(update: WalletSettingsUpdate): WalletStatus {
+    this.#checkLock();
     this.#deps.state.update((s) => {
       if (typeof update.enabled === 'boolean') s.paymentsEnabled = update.enabled;
       if (typeof update.dailyBudgetSats === 'number' && Number.isInteger(update.dailyBudgetSats) && update.dailyBudgetSats >= 0 && update.dailyBudgetSats <= MAX_BOOST_SATS) s.dailyBudgetSats = update.dailyBudgetSats;
@@ -118,6 +125,7 @@ export class PaymentService {
   }
 
   setStreaming(showKey: string, on: boolean): WalletStatus {
+    this.#checkLock();
     if (typeof showKey !== 'string' || !showKey || showKey.length > 2048) throw new PaymentRefused('Unknown show');
     this.#deps.state.update((s) => {
       const set = new Set(s.streamingShows);
@@ -129,10 +137,15 @@ export class PaymentService {
   }
 
   #ready(): Wallet {
+    this.#checkLock();
     if (!this.#deps.state.get().paymentsEnabled) throw new PaymentRefused('Payments are switched off (Settings → Value for value)');
     const { wallet } = this.#deps.wallet();
     if (!wallet) throw new PaymentRefused('No wallet is connected');
     return wallet;
+  }
+
+  #checkLock(): void {
+    if (!this.#unlocked) throw new PaymentRefused('This version of Sofa Podcasts cannot make payments');
   }
 
   #splits(totalSats: number, valueInput: unknown): SplitPayment[] {
@@ -203,6 +216,7 @@ export class PaymentService {
   }
 
   async #pay(wallet: Wallet, action: 'boost' | 'stream', splits: SplitPayment[], totalSats: number, meta: PaymentMeta, message?: string, senderName?: string): Promise<PaymentResult> {
+    this.#checkLock();
     try { this.#budget.reserve(totalSats); } catch (e) {
       throw new PaymentRefused(e instanceof BudgetError ? e.message : 'Budget check failed');
     }

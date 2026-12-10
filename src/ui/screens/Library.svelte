@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAYMENTS } from '../../../shared/features.ts';
   import { app } from '../../lib/app.svelte.ts';
   import { openShow } from '../actions.ts';
   import Grid from '../parts/Grid.svelte';
@@ -24,7 +25,7 @@
       <Grid>
         {#each lib.subscribedKeys as key (key)}
           {@const show = lib.shows[key]!}
-          <Tile key="lib-{key}" title={show.title} subtitle={`${unplayed(key)} unplayed`} image={show.image} badge={show.value ? '⚡' : ''} onclick={() => openShow(key, show.title, show.image)} />
+          <Tile key="lib-{key}" title={show.title} subtitle={`${unplayed(key)} unplayed`} image={show.image} badge={PAYMENTS && show.value ? '⚡' : ''} onclick={() => openShow(key, show.title, show.image)} />
         {/each}
       </Grid>
     </div>

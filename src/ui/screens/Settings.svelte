@@ -1,5 +1,6 @@
 <script lang="ts">
   import { nip19 } from 'nostr-tools';
+  import { PAYMENTS } from '../../../shared/features.ts';
   import { api } from '../../lib/api.ts';
   import { app, VERSION } from '../../lib/app.svelte.ts';
   import { parseOpml } from '../../lib/feed/opml.ts';
@@ -111,7 +112,7 @@
     router.openDialog({
       kind: 'confirm',
       title: 'Allow posting to Nostr?',
-      body: 'Posts on Nostr are public and permanent: they cannot really be deleted. Sofa Podcasts only posts when you choose Share, add a boost to Nostr, or switch on “Now listening”, and your signer app signs each one.',
+      body: `Posts on Nostr are public and permanent: they cannot really be deleted. Sofa Podcasts only posts when you choose Share${PAYMENTS ? ', add a boost to Nostr,' : ''} or switch on “Now listening”, and your signer app signs each one.`,
       confirmLabel: 'Allow posting',
       onConfirm: () => { app.nostr.approve(); app.nostrChanged(); app.toast('Posting allowed', 'ok'); },
     });
@@ -158,6 +159,7 @@
     </div>
   </div>
 
+  {#if PAYMENTS}
   <div class="group">
     <h2>Value for value <span class="pill v4v">Lightning</span></h2>
     <div class="item">
@@ -194,6 +196,7 @@
       </div>
     </div>
   </div>
+  {/if}
 
   <div class="group">
     <h2>Nostr</h2>

@@ -43,6 +43,7 @@ function setup(state: Partial<PaymentState> = { paymentsEnabled: true }, opts: {
     appVersion: 'test',
     now: () => now,
     newId: () => `id-${++n}`,
+    unlocked: true, // these are the rules for when payments are unlocked; the lock is in payments-lock.test.ts
   });
   return { service, wallet: wallet!, store, getJson, advance: (ms: number) => { now += ms; } };
 }
@@ -285,7 +286,7 @@ describe('Nostr Wallet Connect', () => {
   it('the wallet source never exposes the connection string', () => {
     const storage = new Map<string, string>();
     const store = storageStateStore({ getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => { storage.set(k, v); } });
-    const source = new WalletSource(store);
+    const source = new WalletSource(store, true);
     expect(source.current().wallet).toBeNull();
     source.setEnvConnection(uri);
     const info = source.current();

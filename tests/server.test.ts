@@ -45,9 +45,26 @@ describe('who may call the API', () => {
     const api = createApi({ env: { ...env, podcastIndexKey: 'KEY12345', podcastIndexSecret: 'SECRET12345' }, version: '1', allowedHosts: () => HOSTS });
     const { res, out } = fakeRes();
     expect(await api(req({ host: '127.0.0.1:5177', 'x-sofa-podcasts': '1' }), res)).toBe(true);
-    expect(JSON.parse(out.body)).toMatchObject({ discovery: 'podcastindex', envWallet: true, defaultDailyBudgetSats: 1000 });
+    expect(JSON.parse(out.body)).toMatchObject({ discovery: 'podcastindex', envWallet: false, mockWallet: false, defaultDailyBudgetSats: 1000 });
     expect(out.body).not.toContain('SECRET12345');
     expect(out.body).not.toContain('walletconnect');
+  });
+
+  it('has no wallet endpoint while payments are locked off', async () => {
+    const own = req({ host: '127.0.0.1:5177', 'x-sofa-podcasts': '1' }, 'GET', '/api/wallet/env');
+    const locked = fakeRes();
+    await createApi({ env, version: 't', allowedHosts: () => HOSTS })(own, locked.res);
+    expect(locked.out.status).toBe(404);
+    expect(locked.out.body).not.toContain('walletconnect');
+    const unlocked = fakeRes();
+    await createApi({ env, version: 't', allowedHosts: () => HOSTS, payments: true })(own, unlocked.res);
+    expect(unlocked.out.status).toBe(200);
+  });
+
+  it('does not even read the wallet secret while payments are locked off', () => {
+    const vars = { NWC_URL: 'nostr+walletconnect://abc?secret=def', NWC_MOCK: 'true' };
+    expect(loadEnv('/nonexistent', vars)).toMatchObject({ nwcUrl: undefined, nwcMock: false });
+    expect(loadEnv('/nonexistent', vars, true)).toMatchObject({ nwcUrl: vars.NWC_URL, nwcMock: true });
   });
 
   it('passes fetched text on, never as HTML', async () => {

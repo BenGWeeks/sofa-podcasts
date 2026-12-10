@@ -3,6 +3,7 @@
  * Components import `app` and read its reactive state.
  */
 import type { ServerConfig } from '../../shared/api.ts';
+import { PAYMENTS } from '../../shared/features.ts';
 import { api } from './api.ts';
 import { idbKV } from './kv.ts';
 import { Library } from './library/library.svelte.ts';
@@ -88,8 +89,8 @@ class App {
         getJson: (url) => api.fetchJson(url),
         appVersion: VERSION,
       });
-      this.walletSource.useMock(this.config.mockWallet);
-      if (this.config.envWallet) this.walletSource.setEnvConnection(await api.envWallet());
+      if (PAYMENTS) this.walletSource.useMock(this.config.mockWallet);
+      if (PAYMENTS && this.config.envWallet) this.walletSource.setEnvConnection(await api.envWallet());
     } catch {
       this.serverOk = false;
     }
@@ -152,7 +153,7 @@ class App {
   }
 
   #streamable(episode: Episode | null, show: Show | undefined): boolean {
-    return !!episode && this.wallet.enabled && this.wallet.streamingShows.includes(episode.showKey) && !!effectiveValue(show?.value, episode.value);
+    return PAYMENTS && !!episode && this.wallet.enabled && this.wallet.streamingShows.includes(episode.showKey) && !!effectiveValue(show?.value, episode.value);
   }
 
   #flushStream(episode: Episode | null, show: Show | undefined): void {

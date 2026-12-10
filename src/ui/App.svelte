@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { PAYMENTS } from '../../shared/features.ts';
   import { app } from '../lib/app.svelte.ts';
   import { focusContent, focusEl, focusInitial, focusables, moveFocus, topScope } from '../lib/nav/focus.ts';
   import type { Tab } from '../lib/nav/router.svelte.ts';
@@ -171,7 +172,7 @@
 {#each router.dialogs as { dialog }, i (i)}
   {#if dialog.kind === 'confirm'}<ConfirmDialog {dialog} />
   {:else if dialog.kind === 'keyboard'}<KeyboardDialog {dialog} />
-  {:else if dialog.kind === 'boost'}<BoostDialog {dialog} />
+  {:else if PAYMENTS && dialog.kind === 'boost'}<BoostDialog {dialog} />
   {:else if dialog.kind === 'share'}<ShareDialog {dialog} />
   {:else if dialog.kind === 'pair'}<PairDialog />
   {:else if dialog.kind === 'episode'}<EpisodeDialog {dialog} />

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { PAYMENTS } from '../../../shared/features.ts';
   import { app } from '../../lib/app.svelte.ts';
   import { formatDate, formatDuration } from '../../lib/library/core.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
@@ -9,7 +10,7 @@
   import Frame from './Frame.svelte';
   let { dialog }: { dialog: Extract<Dialog, { kind: 'episode' }> } = $props();
   const { episode, show } = untrack(() => dialog);
-  const value = effectiveValue(show?.value, episode.value);
+  const value = PAYMENTS ? effectiveValue(show?.value, episode.value) : undefined;
   const lib = app.library;
 
   let notes: HTMLElement;
