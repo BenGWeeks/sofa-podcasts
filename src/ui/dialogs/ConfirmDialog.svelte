@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import Frame from './Frame.svelte';
@@ -8,7 +9,16 @@
     busy = true;
     // Opened for one signed-in account, and it has changed: acts for nobody. App closes it, and says so.
     if (dialog.pairing !== undefined && !app.stillSignedIn(dialog.pairing)) return;
-    try { await dialog.onConfirm(); } catch (e) { app.toast((e as Error).message, 'error'); }
+    // What it changes (signing out) is its own doing: it says so and closes itself, not App too.
+    if (dialog.pairing !== undefined) app.confirmingFor = dialog.pairing;
+    try {
+      await dialog.onConfirm();
+      await tick(); // App's pairing effect has run, knowing this
+    } catch (e) {
+      app.toast((e as Error).message, 'error');
+    } finally {
+      app.confirmingFor = undefined;
+    }
     app.router.closeDialog();
   }
 </script>

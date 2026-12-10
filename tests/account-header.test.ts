@@ -426,6 +426,57 @@ describe('a dialog for the signed-in account, when the account changes', () => {
       publish.mockRestore();
     });
 
+    it('Sign out, confirmed: one toast (Signed out), one Back', async () => {
+      await signIn();
+      await openSignOut();
+      const backs = vi.spyOn(history, 'back'), goes = vi.spyOn(history, 'go');
+      press('Sign out');
+      await settle();
+      expect(app.nostrPaired).toBe(false);
+      expect(app.toasts.map((t) => t.text)).toEqual(['Signed out']);
+      expect(backs.mock.calls.length + goes.mock.calls.length).toBe(1);
+      expect(app.router.dialogs).toHaveLength(0);
+      backs.mockRestore(); goes.mockRestore();
+    });
+
+    it('Share waiting for the signer, and the other window’s storage event comes: one toast', async () => {
+      await signIn();
+      app.nostr.approve(); app.nostrChanged();
+      let signed!: () => void;
+      const publish = vi.spyOn(app.nostr, 'publish').mockImplementation(async (_t, o) => {
+        await new Promise<void>((resolve, reject) => { signed = resolve; o?.signal?.addEventListener('abort', () => reject(new NostrCancelled('Not posted')), { once: true }); });
+        return { event: {} as never, result: { ok: ['a'], failed: [] } };
+      });
+      const episode = { id: 'e', showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false };
+      app.router.openDialog({ kind: 'share', episode, pairing: app.pairing });
+      await settle();
+      press('Post');
+      await settle();
+      quietly(OTHER, 1);
+      dispatchEvent(new StorageEvent('storage', { key: NOSTR_KEY, newValue: localStorage.getItem(NOSTR_KEY) }));
+      await settle();
+      signed?.();
+      await settle();
+      expect(app.router.dialogs).toHaveLength(0);
+      expect(app.toasts.map((t) => t.text)).toEqual(['Signed-in account changed']);
+      publish.mockRestore();
+    });
+
+    it('Share left with Back while the signer is asked: says Not posted', async () => {
+      await signIn();
+      app.nostr.approve(); app.nostrChanged();
+      const publish = vi.spyOn(app.nostr, 'publish').mockImplementation((_t, o) => new Promise((_r, reject) => o?.signal?.addEventListener('abort', () => reject(new NostrCancelled('Not posted')), { once: true })));
+      const episode = { id: 'e', showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false };
+      app.router.openDialog({ kind: 'share', episode, pairing: app.pairing });
+      await settle();
+      press('Post');
+      await settle();
+      await back();
+      await settle();
+      expect(app.toasts.map((t) => t.text)).toEqual(['Not posted']);
+      publish.mockRestore();
+    });
+
     it('Share posts nothing', async () => {
       await signIn();
       app.nostr.approve(); app.nostrChanged();

@@ -123,7 +123,13 @@
   // goes if the account does: paired as someone else, or signed out, here or in another window.
   $effect(() => {
     const pairing = app.pairing;
-    const index = router.dialogs.findIndex(({ dialog }) => 'pairing' in dialog && dialog.pairing !== undefined && dialog.pairing !== pairing);
+    // The confirmation on top made this change itself (Sign out): it closes itself, and has said so.
+    const top = router.dialogs.length - 1;
+    const own = (i: number) => {
+      const d = router.dialogs[i]!.dialog;
+      return i === top && d.kind === 'confirm' && app.confirmingFor !== undefined && d.pairing === app.confirmingFor;
+    };
+    const index = router.dialogs.findIndex(({ dialog }, i) => 'pairing' in dialog && dialog.pairing !== undefined && dialog.pairing !== pairing && !own(i));
     if (index < 0) return;
     untrack(() => { router.closeDialogsFrom(index); app.toast('Signed-in account changed'); });
   });

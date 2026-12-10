@@ -323,6 +323,13 @@ class App {
   }
 
   /**
+   * The pairing a confirmation is acting for right now (Sign out, Unpair): the change it makes is
+   * its own, so App's pairing effect leaves that dialog to close itself (one toast, one Back).
+   * Not reactive: set just before its action, cleared once that has settled.
+   */
+  confirmingFor: string | null | undefined = undefined;
+
+  /**
    * Is this still the pairing a dialog was opened with? Read from storage now, just before acting
    * (another window may have saved another pairing, and its storage event not come yet). If not,
    * the dialog acts for nobody and writes nothing over the other window's pairing. Saying so, and
