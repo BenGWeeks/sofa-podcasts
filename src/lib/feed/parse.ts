@@ -121,14 +121,14 @@ function number(value: string): number | undefined {
 const commentsDisabled = (els: Element[]): boolean => els.some((el) => attr(el, 'protocol').toLowerCase() === 'disabled');
 
 /**
- * The episode's podcast:socialInteract. `thread`: the uri of its Nostr comment thread (protocol
- * "nostr", the lowest priority number first); only the episode's own, as a show-wide thread is
- * not about it. `off`: the publisher turned comments off (protocol "disabled") for the episode,
- * or for the whole show (`showOff`, read once per feed) and the episode says nothing of its own.
+ * The episode's own podcast:socialInteract. `thread`: the uri of its Nostr comment thread
+ * (protocol "nostr", the lowest priority number first); only the episode's own, as a show-wide
+ * thread is not about it. `off`: the publisher turned comments off (protocol "disabled") for this
+ * episode. The whole show's no is on the show (show.commentsOff), not copied to each episode.
  */
-function socialInteract(item: Element, showOff: boolean): { thread?: string; off: boolean } {
+function socialInteract(item: Element): { thread?: string; off: boolean } {
   const own = children(item, 'podcast', 'socialInteract');
-  const off = own.length ? commentsDisabled(own) : showOff;
+  const off = commentsDisabled(own);
   const order = (el: Element) => { const n = Number(attr(el, 'priority')); return Number.isFinite(n) && attr(el, 'priority') !== '' ? n : Infinity; };
   const uri = own
     .filter((el) => attr(el, 'protocol').toLowerCase() === 'nostr' && attr(el, 'uri'))
@@ -139,7 +139,7 @@ function socialInteract(item: Element, showOff: boolean): { thread?: string; off
 
 const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv)(\?|$)/i;
 
-function parseItem(item: Element, show: Show, base: string, commentsOff = false): Episode | null {
+function parseItem(item: Element, show: Show, base: string): Episode | null {
   const enclosureEl = child(item, '', 'enclosure');
   const enclosureUrl = safeUrl(attr(enclosureEl, 'url'), base);
   if (!enclosureUrl) return null;
@@ -170,7 +170,7 @@ function parseItem(item: Element, show: Show, base: string, commentsOff = false)
   const ep = number(text(child(item, 'itunes', 'episode')) || text(child(item, 'podcast', 'episode')));
   if (season !== undefined) episode.season = season;
   if (ep !== undefined) episode.episode = ep;
-  const social = socialInteract(item, commentsOff);
+  const social = socialInteract(item);
   if (social.thread) episode.nostrThread = social.thread;
   if (social.off) episode.commentsOff = true;
   return episode;
@@ -202,10 +202,9 @@ export function parseFeed(xml: string, feedUrl: string): ParsedFeed {
   const value = lightningValue(channel);
   if (value) show.value = value;
   const seen = new Set<string>();
-  const commentsOff = commentsDisabled(children(channel, 'podcast', 'socialInteract'));
-  if (commentsOff) show.commentsOff = true;
+  if (commentsDisabled(children(channel, 'podcast', 'socialInteract'))) show.commentsOff = true;
   const episodes = children(channel, '', 'item')
-    .map((item) => parseItem(item, show, feedUrl, commentsOff))
+    .map((item) => parseItem(item, show, feedUrl))
     .filter((e): e is Episode => {
       if (!e || seen.has(e.id)) return false;
       seen.add(e.id);

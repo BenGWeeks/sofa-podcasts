@@ -29,6 +29,8 @@ export const COMMENTS_DEADLINE_MS = 12_000;
 export const RETRY_AFTER_MS = 60_000;
 /** Directory shows remembered (the longest unopened are forgotten first). */
 const MAX_LISTED = 2000;
+/** Publishers' no, remembered per show: kept apart from (and far longer than) the listed shows. */
+const MAX_DENIALS = 10_000;
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 /** Storage keys: each written on its own. */
@@ -152,13 +154,15 @@ export class Comments {
   #deps: CommentsDeps;
   #lookups = new Map<string, Lookup>();
   #profiles = new Map<string, Author | null>();
+  /** Publishers' no that couldn't be saved: held for the session (see notePublisher). */
+  #heldDenials = new Set<string>();
 
   constructor(deps: CommentsDeps) {
     this.#deps = deps;
     if (this.#read(OLD_KEY) !== null) this.#write(OLD_KEY, null);
     this.enabled = this.#storedEnabled();
-    this.#evict(LISTED_KEY);
-    this.#evict(PUBLISHER_OFF_KEY);
+    this.#evict(LISTED_KEY, MAX_LISTED);
+    this.#evict(PUBLISHER_OFF_KEY, MAX_DENIALS);
     const listed: Record<string, Directory> = {};
     const allowed: Record<string, true> = {};
     const publisherOff: Record<string, true> = {};
@@ -201,25 +205,25 @@ export class Comments {
   }
 
   /**
-   * Keep at most MAX_LISTED records under `prefix`, by the times stored with them (so every tab
+   * Keep at most `max` records under `prefix`, by the times stored with them (so every tab
    * writing to the same storage keeps to the one cap): the oldest go. The show keys let go.
    */
-  #evict(prefix: string): string[] {
+  #evict(prefix: string, max: number): string[] {
     const keys = this.#keys().filter((k) => k.startsWith(prefix));
-    if (keys.length <= MAX_LISTED) return []; // the usual case: nothing read or parsed
+    if (keys.length <= max) return []; // the usual case: nothing read or parsed
     const records = keys.map((k) => [k, writtenAt(this.#read(k))] as const);
     records.sort((a, b) => a[1] - b[1]);
-    const gone = records.slice(0, records.length - MAX_LISTED).map(([k]) => k);
+    const gone = records.slice(0, records.length - max).map(([k]) => k);
     for (const k of gone) this.#write(k, null);
     return gone.map((k) => k.slice(prefix.length));
   }
 
   /** Without storage, this session's own records are capped: the first written go. */
-  #capped<T>(record: Record<string, T>, key: string, value: T): Record<string, T> {
+  #capped<T>(record: Record<string, T>, key: string, value: T, max: number): Record<string, T> {
     const { [key]: _, ...rest } = record;
     const next: Record<string, T> = { ...rest, [key]: value };
     const keys = Object.keys(next);
-    for (const k of keys.slice(0, Math.max(0, keys.length - MAX_LISTED))) delete next[k];
+    for (const k of keys.slice(0, Math.max(0, keys.length - max))) delete next[k];
     return next;
   }
 
@@ -256,38 +260,44 @@ export class Comments {
   markListed(showKey: string, from: Directory): void {
     if (!showKey) return;
     if (!this.#write(LISTED_KEY + showKey, JSON.stringify({ from, at: this.#now() }))) {
-      this.listed = this.#capped(this.listed, showKey, from);
+      this.listed = this.#capped(this.listed, showKey, from, MAX_LISTED);
       return;
     }
     const next = { ...this.listed, [showKey]: from };
-    for (const gone of this.#evict(LISTED_KEY)) delete next[gone];
+    for (const gone of this.#evict(LISTED_KEY, MAX_LISTED)) delete next[gone];
     this.listed = next;
   }
 
   /**
-   * A read of the show's feed: does its channel say protocol="disabled"? Remembered until a
-   * later read no longer says so. Every read of a feed comes here (Library.onRead).
+   * A read of the show's feed from the network: does its channel say protocol="disabled"? This
+   * record is the one word on it: kept until a later read no longer says so. Library.onRead
+   * calls this as each fetch completes; a saved read handed back (Subscribe) never does.
    */
   notePublisher(showKey: string, off: boolean): void {
     if (!showKey) return;
     if (off) {
       if (this.#write(PUBLISHER_OFF_KEY + showKey, JSON.stringify({ at: this.#now() }))) {
         const next = { ...this.publisherOff, [showKey]: true as const };
-        for (const gone of this.#evict(PUBLISHER_OFF_KEY)) delete next[gone];
+        for (const gone of this.#evict(PUBLISHER_OFF_KEY, MAX_DENIALS)) delete next[gone];
         this.publisherOff = next;
       } else {
-        this.publisherOff = this.#capped(this.publisherOff, showKey, true as const);
+        // Not saved (storage full or refused): held for this session whatever storage says
+        // later. A fresh start loses it until the feed is read again (an accepted residual).
+        this.#heldDenials.add(showKey);
+        this.publisherOff = this.#capped(this.publisherOff, showKey, true as const, MAX_DENIALS);
       }
       this.#stopAll((l) => l.showKey === showKey);
-    } else if (this.publisherOff[showKey] || this.#read(PUBLISHER_OFF_KEY + showKey) !== null) {
+    } else if (this.publisherOff[showKey] || this.#heldDenials.has(showKey) || this.#read(PUBLISHER_OFF_KEY + showKey) !== null) {
+      // If the removal can't be saved, the stored no still holds (it fails closed).
       this.#write(PUBLISHER_OFF_KEY + showKey, null);
+      this.#heldDenials.delete(showKey);
       const { [showKey]: _, ...rest } = this.publisherOff;
       this.publisherOff = rest;
     }
   }
 
   #isPublisherOff(showKey: string): boolean {
-    return !!this.publisherOff[showKey] || this.#read(PUBLISHER_OFF_KEY + showKey) !== null;
+    return !!this.publisherOff[showKey] || this.#heldDenials.has(showKey) || this.#read(PUBLISHER_OFF_KEY + showKey) !== null;
   }
 
   isListed(showKey: string): boolean {
@@ -351,9 +361,10 @@ export class Comments {
     const showKey = show?.key ?? episode.showKey;
     // The reactive copies, so a screen follows changes; then storage itself decides.
     if (!this.enabled || !this.#storedEnabled()) return fixed('off');
-    // The episode's own no, or the show's: on the show copy given, or from any read of its feed
-    // (remembered here, so it holds for any copy of any of its episodes). Nothing outweighs it.
-    if (episode.commentsOff || show?.commentsOff || this.#isPublisherOff(showKey) || this.#isPublisherOff(episode.showKey)) return fixed('publisher-off');
+    // The episode's own no (its item said "disabled"), or the show's. For the show, the record
+    // from the latest read of its feed is the one word: never a show copy, which may be old
+    // (and could bring back a no since lifted, or miss a newer one). Nothing outweighs it.
+    if (episode.commentsOff || this.#isPublisherOff(showKey) || this.#isPublisherOff(episode.showKey)) return fixed('publisher-off');
     if (!this.showAllowed(showKey) || !this.#storedAllowed(showKey)) return fixed('show-off');
     const target = commentTarget(episode, show);
     if (!target) return fixed('unavailable');

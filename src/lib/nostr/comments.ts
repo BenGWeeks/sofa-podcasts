@@ -281,14 +281,14 @@ export function matchesTarget(event: Event, target: CommentTarget, nowSeconds = 
   const shows = external.filter((v) => v.toLowerCase().startsWith(SHOW)).map((v) => v.toLowerCase());
   // With no show id (a root-only target) a show named can't be told apart: only root replies count.
   if (ours.size && shows.some((v) => !ours.has(v))) return false;
-  // Another episode named rules it out: kind 1111 always; any reply, for a root-only target. With
-  // no ids at all, the root check alone decides.
+  // Naming another episode rules out a kind 1111, and any reply to the root (a root reused across
+  // episodes). With no episode id known at all, the root check alone decides.
   const known = ids.size ? ids : new Set(target.localIds ?? []);
-  const checked = event.kind === 1111 || !ids.size;
-  if (checked && known.size && external.some((v) => v.startsWith(ITEM) && !known.has(v))) return false;
+  const otherEpisode = known.size > 0 && external.some((v) => v.startsWith(ITEM) && !known.has(v));
+  if (event.kind === 1111 && otherEpisode) return false;
   const episode = (event.kind === 1111 ? roots : parents).some((v) => ids.has(v));
   if (episode && ours.size > 0 && shows.length > 0) return true;
-  return !!target.rootId && repliesTo(event, target.rootId);
+  return !!target.rootId && !otherEpisode && repliesTo(event, target.rootId);
 }
 
 /** matchesTarget, and signed. */

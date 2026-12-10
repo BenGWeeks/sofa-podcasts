@@ -174,24 +174,23 @@ export class Library {
     return this.shows[key] ?? this.#browsed.get(key) ?? Object.values(this.#started).find((s) => s.episode.showKey === key)?.show;
   }
 
+  /** Told of every read of a feed from the network as it completes (not of a saved one handed back). */
+  onRead?: (parsed: ParsedFeed) => void;
+
   #fetch(feedUrl: string): Promise<ParsedFeed> {
     let fetching = this.#fetching.get(feedUrl);
     if (!fetching) {
-      fetching = this.#load(feedUrl).finally(() => this.#fetching.delete(feedUrl));
+      fetching = this.#load(feedUrl).then((parsed) => (this.onRead?.(parsed), parsed)).finally(() => this.#fetching.delete(feedUrl));
       this.#fetching.set(feedUrl, fetching);
     }
     return fetching;
   }
-
-  /** Told of every read of a feed as it lands: a show page, a refresh, an import. */
-  onRead?: (parsed: ParsedFeed) => void;
 
   /** Fetch a feed (for a show page), and keep it fresh if subscribed. */
   async openShow(feedUrl: string): Promise<ParsedFeed> {
     const parsed = await this.#fetch(feedUrl);
     if (this.isSubscribed(parsed.show.key)) await this.#store(parsed);
     else {
-      this.onRead?.(parsed);
       this.#browsed.set(parsed.show.key, parsed.show);
       this.#follow(parsed.show.key, parsed.episodes);
       this.episodes = { ...this.episodes, [parsed.show.key]: parsed.episodes };
@@ -220,7 +219,6 @@ export class Library {
   /** `saveShows`: false when the caller saves the list of shows itself, once for many. */
   async #store(parsed: ParsedFeed, saveShows = true): Promise<void> {
     const key = parsed.show.key, subscribed = this.isSubscribed(key);
-    this.onRead?.(parsed);
     this.#follow(key, parsed.episodes);
     this.episodes = { ...this.episodes, [key]: parsed.episodes };
     if (subscribed) this.shows = { ...this.shows, [key]: parsed.show };

@@ -191,6 +191,15 @@ describe('which events count (only this episode)', () => {
     expect(yes([['e', ROOT, '', 'root'], ['i', OTHER_SHOW]])).toBe(false); // a root reply naming another show
   });
 
+  it('a root reused across episodes: a reply naming another episode of the show is not this one’s', () => {
+    const full: CommentTarget = { ids: [ITEM], showIds: [FEED], rootId: ROOT };
+    const b = 'podcast:item:guid:episode-b-of-this-show';
+    expect(isCommentOn(sign(alice, 1, [['e', ROOT, '', 'root'], ['i', b], ['i', FEED]], 'About B'), full, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 1111, [['E', ROOT], ['K', '1'], ['e', ROOT], ['k', '1'], ['i', b]], 'About B'), full, NOW)).toBe(false);
+    expect(isCommentOn(sign(alice, 1, [['e', ROOT, '', 'root'], ['i', ITEM]], 'About A'), full, NOW)).toBe(true);
+    expect(isCommentOn(sign(alice, 1, [['e', ROOT, '', 'root']], 'Plain reply'), full, NOW)).toBe(true);
+  });
+
   it('asks the relays for the episode ids only: no author, no pubkey of the listener', () => {
     const filters = commentFilters({ ids: [ITEM], showIds: [FEED], rootId: ROOT });
     expect(filters).toEqual([
@@ -274,15 +283,15 @@ describe('socialInteract', () => {
     expect(eps.One!.commentsOff).toBeUndefined();
   });
 
-  it('protocol="disabled" turns comments off, for an episode or the whole show', () => {
+  it('protocol="disabled" turns comments off: an item for itself, the channel on the show only', () => {
     const one = parsed(feed('', item('One', '<podcast:socialInteract protocol="disabled" />') + item('Two')));
     expect(one.One!.commentsOff).toBe(true);
     expect(one.Two!.commentsOff).toBeUndefined();
+    // The channel's no is on the show, not copied to each episode (an old copy can't bring it back).
     const all = parsed(feed('<podcast:socialInteract protocol="disabled" />', item('One') + item('Two', '<podcast:socialInteract protocol="nostr" uri="nostr:own" />')));
-    expect(all.One!.commentsOff).toBe(true);
-    expect(all.Two!.commentsOff).toBeUndefined(); // the episode's own says otherwise
+    expect(all.One!.commentsOff).toBeUndefined();
+    expect(all.Two!.commentsOff).toBeUndefined();
     expect(all.Two!.nostrThread).toBe('nostr:own');
-    // Kept on the show too: it holds for an episode the feed no longer lists.
     const xml = (channel: string) => feed(channel, item('One'));
     expect(parseFeed(xml('<podcast:socialInteract protocol="disabled" />'), 'https://example.com/feed.xml').show.commentsOff).toBe(true);
     expect(parseFeed(xml(''), 'https://example.com/feed.xml').show.commentsOff).toBeUndefined();
@@ -291,9 +300,10 @@ describe('socialInteract', () => {
   it('a 500-episode feed: the show-wide setting is read once, not once an episode', () => {
     const many = Array.from({ length: 500 }, (_, i) => item(`E${i}`)).join('');
     scans.channel = 0;
-    const eps = parsed(feed('<podcast:socialInteract protocol="disabled" />', many));
+    const read = parseFeed(feed('<podcast:socialInteract protocol="disabled" />', many), 'https://example.com/feed.xml');
     expect(scans.channel).toBe(1);
-    expect(Object.values(eps).every((e) => e.commentsOff)).toBe(true);
+    expect(read.show.commentsOff).toBe(true);
+    expect(read.episodes.length).toBeGreaterThan(0);
   });
 
   it('finds the event id in the usual forms of uri', () => {
@@ -860,8 +870,8 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     const reader = new FakeReader();
     const c = store(reader);
     const threaded = ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` });
-    // On the show copy given.
-    expect(c.open(threaded, { ...SHOW, commentsOff: true } as Show).state.status).toBe('publisher-off');
+    // A show copy's own flag is not the word: the record from the latest read is.
+    expect(store(new FakeReader(), undefined, undefined, new MemoryStorage()).open(ep(), { ...SHOW, commentsOff: true } as Show).state.status).toBe('loading');
     // From a read of the feed: for any copy, with any show copy (an old one without the flag too).
     c.notePublisher(SHOW.key, true);
     expect(storage.getItem(PUBLISHER_OFF_KEY + SHOW.key)).not.toBeNull();
@@ -874,7 +884,38 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     c.notePublisher(SHOW.key, false);
     expect(storage.getItem(PUBLISHER_OFF_KEY + SHOW.key)).toBeNull();
     expect(c.open(ep(GUID, { commentsOff: true }), SHOW).state.status).toBe('publisher-off');
-    expect(c.open(threaded, SHOW).state.status).toBe('loading');
+    expect(c.open(threaded, { ...SHOW, commentsOff: true } as Show).state.status).toBe('loading'); // an old show copy
+  });
+
+  it('2,001 publishers’ no: every one kept (the listed cap doesn’t touch them); past 10,000 the oldest go', () => {
+    let now = NOW * 1000;
+    const c = new Comments({ storage, relays: () => [], reader: new FakeReader(), now: () => now });
+    for (let i = 0; i < 2001; i++) { now += 1; c.markListed(`https://shows.example.com/${i}`, 'podcastindex'); c.notePublisher(`https://shows.example.com/${i}`, true); }
+    const denials = () => [...storage.map.keys()].filter((k) => k.startsWith(PUBLISHER_OFF_KEY));
+    expect(denials()).toHaveLength(2001);
+    expect(c.open(ep(GUID, {}, { ...SHOW, key: 'https://shows.example.com/0' } as Show), { ...SHOW, key: 'https://shows.example.com/0' } as Show).state.status).toBe('publisher-off');
+    // Their own cap: 10,000, the oldest first.
+    for (let i = 2001; i < 10_000; i++) storage.setItem(`${PUBLISHER_OFF_KEY}https://shows.example.com/${i}`, JSON.stringify({ at: NOW * 1000 + 5000 + i }));
+    now = NOW * 1000 + 100_000;
+    c.notePublisher('https://shows.example.com/newest', true);
+    expect(denials()).toHaveLength(10_000);
+    expect(storage.getItem(`${PUBLISHER_OFF_KEY}https://shows.example.com/0`)).toBeNull();
+    expect(storage.getItem(`${PUBLISHER_OFF_KEY}https://shows.example.com/1`)).not.toBeNull();
+  });
+
+  it('a publisher’s no that can’t be saved is held for the session, whatever storage says', async () => {
+    class NoDenials extends MemoryStorage {
+      override setItem(k: string, v: string) { if (k.startsWith(PUBLISHER_OFF_KEY)) throw new DOMException('full', 'QuotaExceededError'); super.setItem(k, v); }
+    }
+    const reader = new FakeReader();
+    const c = store(reader, undefined, undefined, new NoDenials());
+    c.notePublisher(SHOW.key, true);
+    c.storageChanged(null); // storage cleared elsewhere: still held
+    expect(c.open(ep(), SHOW).state.status).toBe('publisher-off');
+    await settle();
+    expect(reader.asked).toHaveLength(0);
+    c.notePublisher(SHOW.key, false); // only a later read lifts it
+    expect(c.open(ep(), SHOW).state.status).toBe('loading');
   });
 
   it('the show’s no, said on a read, stops a lookup running now, and another tab’s too', async () => {
@@ -1011,6 +1052,69 @@ describe('the publisher’s no, through the library (browsed shows)', () => {
     expect(FakeSocket.all).toHaveLength(0);
   });
 
+  it('a stale Subscribe after another tab heard the no: no read, no lift, no socket', async () => {
+    let reads = 0;
+    const shared = new MemoryStorage();
+    const library = new Library(memoryKV(), async (url) => { reads++; return parseFeed(xml(false), url); });
+    const a = new Comments({ storage: shared, relays: () => ['wss://relay.example.com'], reader: socketReader() });
+    const b = new Comments({ storage: shared, relays: () => ['wss://relay.example.com'], reader: socketReader() });
+    library.onRead = (parsed) => a.notePublisher(parsed.show.key, parsed.show.commentsOff === true);
+    a.markListed(FEED_URL, 'podcastindex');
+    const page = await library.openShow(FEED_URL); // the show page holds this read
+    expect(reads).toBe(1);
+    b.notePublisher(FEED_URL, true); // tab B read the feed since: the publisher says no
+    a.storageChanged(PUBLISHER_OFF_KEY + FEED_URL);
+    await library.subscribe(page); // Subscribe hands the old read back
+    expect(reads).toBe(1);
+    expect(a.publisherOff[FEED_URL]).toBe(true);
+    expect(a.open(library.latest(page.episodes[0]!), library.show(FEED_URL)).state.status).toBe('publisher-off');
+    await settle();
+    expect(FakeSocket.all).toHaveLength(0);
+  });
+
+  it('unsubscribed while a refresh was out: the no it brings back is still heard', async () => {
+    let answer: (xml: string) => void = () => {};
+    let first = true;
+    const library = new Library(memoryKV(), async (url) => {
+      if (first) { first = false; return parseFeed(xml(false), url); }
+      return parseFeed(await new Promise<string>((resolve) => { answer = resolve; }), url);
+    });
+    const c = new Comments({ storage: new MemoryStorage(), relays: () => ['wss://relay.example.com'], reader: socketReader() });
+    library.onRead = (parsed) => c.notePublisher(parsed.show.key, parsed.show.commentsOff === true);
+    c.markListed(FEED_URL, 'podcastindex');
+    const page = await library.openShow(FEED_URL);
+    await library.subscribe(page);
+    const episode = page.episodes[0]!;
+    library.updateProgress(episode, 60, 600);
+    const refresh = library.refreshAll();
+    await settle(1);
+    await library.unsubscribe(FEED_URL);
+    answer(xml(true));
+    await refresh;
+    expect(c.publisherOff[FEED_URL]).toBe(true);
+    expect(c.open(library.latest(episode), library.show(FEED_URL)).state.status).toBe('publisher-off');
+    await settle();
+    expect(FakeSocket.all).toHaveLength(0);
+  });
+
+  it('a no lifted by a later read stays lifted, even with an old show copy saying it', async () => {
+    let off = true;
+    const { library, c } = setUp(() => off);
+    const first = await library.openShow(FEED_URL);
+    const episode = first.episodes[0]!;
+    library.updateProgress(episode, 60, 600); // kept, with the show as it was: saying no
+    expect(c.open(library.latest(episode), library.show(FEED_URL)).state.status).toBe('publisher-off');
+    off = false;
+    await library.openShow(FEED_URL); // the publisher has lifted it
+    for (let i = 0; i < 6; i++) await library.openShow(`https://other.example.com/${i}`);
+    expect(library.episodes[FEED_URL]).toBeUndefined();
+    const show = library.show(FEED_URL);
+    expect(show?.commentsOff).toBe(true); // the kept copy still says no
+    const handle = c.open(library.latest(episode), show);
+    expect(handle.state.status).toBe('loading');
+    handle.release();
+  });
+
   it('a browsed episode kept after its show left the browse cache: the later no still holds', async () => {
     let off = false;
     const { library, c } = setUp(() => off);
@@ -1041,8 +1145,9 @@ describe('on screen', () => {
     return store;
   }
 
-  async function render(reader: RelayReader, options: { enabled?: boolean; listed?: boolean; focus?: boolean; episode?: Episode } = {}) {
-    useStore(reader, options);
+  async function render(reader: RelayReader, options: { enabled?: boolean; listed?: boolean; focus?: boolean; episode?: Episode; denied?: boolean } = {}) {
+    const store = useStore(reader, options);
+    if (options.denied) store.notePublisher(SHOW.key, true); // a read of the feed said no
     const Part = (await import('../src/ui/parts/Comments.svelte')).default;
     component = mount(Part, { target: document.body, props: { episode: options.episode ?? ep(), show: SHOW, focus: options.focus ?? false } });
     flushSync();
@@ -1222,6 +1327,7 @@ describe('on screen', () => {
     const threaded = ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` });
     // The feed has rolled the episode off and now says no for the whole show; the player kept
     // an older copy that named its own thread.
+    (current.store as Comments).notePublisher(SHOW.key, true);
     app.library.shows = { [SHOW.key]: { ...SHOW, commentsOff: true } };
     app.library.episodes = { [SHOW.key]: [ep('ffffffff-0000-4000-8000-000000000009')] };
     app.player.episode = threaded;
@@ -1254,7 +1360,7 @@ describe('on screen', () => {
     const { app } = await import('../src/lib/app.svelte.ts');
     app.library.shows = { [SHOW.key]: { ...SHOW, commentsOff: true } };
     app.library.episodes = { [SHOW.key]: [] };
-    await render(reader, { episode: ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }) });
+    await render(reader, { episode: ep(GUID, { nostrThread: `nostr:${nip19.noteEncode(ROOT)}` }), denied: true });
     expect(document.querySelector('[data-key="comments-status"]')!.getAttribute('data-status')).toBe('publisher-off');
     expect(reader.asked).toHaveLength(0);
     app.library.shows = {};
@@ -1276,6 +1382,7 @@ describe('on screen', () => {
     await settle(1);
     expect(reader.calls).toHaveLength(1);
     // The feed is read again: the playing episode has rolled off, and the channel says no.
+    (current.store as Comments).notePublisher(SHOW.key, true);
     app.library.shows = { [SHOW.key]: { ...SHOW, commentsOff: true } };
     app.library.episodes = { [SHOW.key]: [ep('ffffffff-0000-4000-8000-000000000009')] };
     flushSync();
