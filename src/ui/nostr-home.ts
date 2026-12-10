@@ -13,6 +13,6 @@ export const nostrHome = new NostrHome({
   pubkey: () => app.nostrPubkey,
   commentsOn: () => comments.enabled,
   canResolve: () => app.config.discovery === 'podcastindex' && app.sources.lightning,
-  resolve: (guid, item) => api.episodeByGuid(guid, item),
+  resolve: (guid, item, signal) => api.episodeByGuid(guid, item, signal),
   publisherOff: (feedUrl) => comments.publisherSaysNo(feedUrl),
 });

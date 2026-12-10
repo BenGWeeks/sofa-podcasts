@@ -2,11 +2,13 @@
 import { app } from '../lib/app.svelte.ts';
 import { Comments } from '../lib/comments.svelte.ts';
 import { SocketReader } from '../lib/nostr/comments.ts';
+import { accountName } from '../lib/nostr/account.ts';
 
 export const comments = new Comments({
   storage: globalThis.localStorage ?? null,
   relays: () => app.config.nostrRelays,
   reader: new SocketReader(),
+  own: () => (app.nostrPubkey ? { pubkey: app.nostrPubkey, author: { name: accountName(app.nostrPubkey, app.account), picture: app.account?.picture ?? '' } } : null),
   // Another tab switched something off: stop here too, at once.
   watchStorage: (changed) => globalThis.addEventListener?.('storage', (e) => changed((e as StorageEvent).key)),
 });

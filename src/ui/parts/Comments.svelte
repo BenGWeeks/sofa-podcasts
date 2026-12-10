@@ -4,6 +4,7 @@
    * comment take the focus, so Up and Down go through them with the remote. Text is shown as
    * plain text: links are not links. A result arriving later never moves the focus.
    */
+  import { accountPicture } from '../../lib/nostr/picture.ts';
   import { tick } from 'svelte';
   import { app } from '../../lib/app.svelte.ts';
   import type { CommentsState } from '../../lib/comments.svelte.ts';
@@ -69,7 +70,7 @@
           <!-- A comment is read, not pressed: it takes the focus so the remote can go through them. -->
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <li class="comment" data-focusable data-key="comment-{i}" tabindex="0">
-            <div class="avatar"><Artwork src={c.author.picture} title={c.author.name} /></div>
+            <div class="avatar"><Artwork src={accountPicture(c.author.picture)} title={c.author.name} /></div>
             <div class="body">
               <p class="who"><span class="name">{c.author.name}</span><span class="muted small">{ago(c.createdAt)}</span>{#if c.sats}<span class="pill boost">⚡ {sats(c.sats)}</span>{/if}</p>
               {#if c.text}<p class="text">{c.text}</p>{/if}

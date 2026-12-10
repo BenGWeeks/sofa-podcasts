@@ -46,8 +46,8 @@ export const api = {
   search: async (q: string, source: DiscoverySource): Promise<PodcastSummary[]> => ((await (await get(`/api/search?q=${encodeURIComponent(q)}&source=${source}`)).json()) as { results: PodcastSummary[] }).results,
   /** Home's Lightning shows (the server has a Podcast Index key). */
   /** A show and episode by their guids (Podcast Index); null if it has none. */
-  episodeByGuid: async (guid: string, item: string): Promise<GuidEpisode | null> => {
-    const res = await fetch(`/api/episode-by-guid?guid=${encodeURIComponent(guid)}&item=${encodeURIComponent(item)}`, { headers: { [CLIENT_HEADER]: '1' } });
+  episodeByGuid: async (guid: string, item: string, signal?: AbortSignal): Promise<GuidEpisode | null> => {
+    const res = await fetch(`/api/episode-by-guid?guid=${encodeURIComponent(guid)}&item=${encodeURIComponent(item)}`, { headers: { [CLIENT_HEADER]: '1' }, signal });
     if (res.status === 404) return null;
     if (!res.ok) throw new Error('Podcast Index didn’t answer');
     return (await res.json()) as GuidEpisode;

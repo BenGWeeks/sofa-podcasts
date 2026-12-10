@@ -18,6 +18,7 @@
 import { nip19 } from 'nostr-tools';
 import type { Filter } from 'nostr-tools/filter';
 import { verifyEvent, type Event } from 'nostr-tools/pure';
+import { accountPicture } from './picture.ts';
 
 /** At most this many comments are shown (the newest). */
 export const MAX_COMMENTS = 50;
@@ -342,15 +343,10 @@ export function plainName(name: unknown): string {
   return shorten(name.slice(0, 400).replace(CONTROL, ' ').replace(HIDDEN, '').replace(/\s+/g, ' ').trim(), MAX_NAME);
 }
 
-/** An https picture address, or ''. */
+/** A public https picture address (accountPicture: the header's rule), or ''. */
 export function safePicture(picture: unknown): string {
   if (typeof picture !== 'string' || picture.length > MAX_PICTURE) return '';
-  try {
-    const url = new URL(picture.trim());
-    return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
-  } catch {
-    return '';
-  }
+  return accountPicture(picture);
 }
 
 // --- Boost amounts ---
@@ -420,6 +416,10 @@ export interface FetchOptions {
   maxWaitMs?: number;
   /** Abort: connections close at once, no further question is asked, and it rejects. */
   signal?: AbortSignal;
+  /** Where authors' profiles (kind 0) are asked for: `relays` unless said (Fountain's is only for comments). */
+  profileRelays?: string[];
+  /** The signed-in account, shown as the TV knows it: its key is never in a profile question here. */
+  own?: { pubkey: string; author: Author } | null;
 }
 
 /** Let the page draw and take key presses between batches of checks. */
@@ -437,7 +437,7 @@ export interface FetchResult {
  * are returned as incomplete; with none, it rejects (a failure, never "no comments"). Rejects
  * too if no relay could be reached, and on abort.
  */
-export async function fetchComments(target: CommentTarget, { relays, reader, profiles = new Map(), now = Math.floor(Date.now() / 1000), maxWaitMs = QUERY_WAIT_MS, signal }: FetchOptions): Promise<FetchResult> {
+export async function fetchComments(target: CommentTarget, { relays, reader, profiles = new Map(), now = Math.floor(Date.now() / 1000), maxWaitMs = QUERY_WAIT_MS, signal, profileRelays = relays, own }: FetchOptions): Promise<FetchResult> {
   const filters = commentFilters(target);
   if (!filters.length || !relays.length) return { comments: [], complete: true };
   throwIfAborted(signal);
@@ -463,7 +463,7 @@ export async function fetchComments(target: CommentTarget, { relays, reader, pro
   }
   throwIfAborted(signal);
   if (!complete && !comments.length) throw new Error('No relay finished');
-  await addAuthors(comments, { relays, reader, profiles, maxWaitMs, now, signal });
+  await addAuthors(comments, { relays: profileRelays, reader, profiles, maxWaitMs, now, signal, own });
   return { comments, complete };
 }
 
@@ -471,8 +471,10 @@ export async function fetchComments(target: CommentTarget, { relays, reader, pro
  * Fill in names and pictures from kind 0 profiles, asking only for the ones not known yet. Also
  * for anything else that names a person the same way (Home's rows from Nostr).
  */
-export async function addAuthors(comments: { pubkey: string; author: Author }[], { relays, reader, profiles, maxWaitMs, now, signal }: Required<Pick<FetchOptions, 'relays' | 'reader' | 'profiles' | 'maxWaitMs' | 'now'>> & { signal?: AbortSignal }): Promise<void> {
-  const wanted = [...new Set(comments.map((c) => c.pubkey))].filter((p) => HEX64.test(p) && !profiles.has(p));
+export async function addAuthors(comments: { pubkey: string; author: Author }[], { relays, reader, profiles, maxWaitMs, now, signal, own }: Required<Pick<FetchOptions, 'relays' | 'reader' | 'profiles' | 'maxWaitMs' | 'now'>> & { signal?: AbortSignal; own?: FetchOptions['own'] }): Promise<void> {
+  // The signed-in account's own comments: as the TV knows them, never asked about here.
+  for (const c of comments) if (own && c.pubkey === own.pubkey) c.author = { ...own.author };
+  const wanted = [...new Set(comments.map((c) => c.pubkey))].filter((p) => HEX64.test(p) && !profiles.has(p) && p !== own?.pubkey);
   if (wanted.length) {
     throwIfAborted(signal);
     let events: Event[] = [], answered = true;
@@ -500,6 +502,7 @@ export async function addAuthors(comments: { pubkey: string; author: Author }[],
     else for (const c of comments) { const known = found.get(c.pubkey); if (known) c.author = { name: known.name || c.author.name, picture: known.picture }; }
   }
   for (const c of comments) {
+    if (own && c.pubkey === own.pubkey) continue;
     const known = profiles.get(c.pubkey);
     if (known) c.author = { name: known.name || c.author.name, picture: known.picture };
   }

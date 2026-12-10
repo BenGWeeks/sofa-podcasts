@@ -12,10 +12,14 @@ const FEED = 'https://feeds.example.com/show';
 const RSS = `<rss version="2.0"><channel><title>The Show</title><item><title>The One</title><guid>ep-1</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/></item><item><title>Another</title><guid>ep-2</guid><enclosure url="https://example.com/2.mp3" type="audio/mpeg" length="1"/></item></channel></rss>`;
 vi.stubGlobal('fetch', (path: string) => {
   const url = new URL(path, 'http://app');
-  if (url.pathname === '/api/config') return Promise.resolve(new Response(JSON.stringify({ discovery: 'itunes', sources: { apple: false, lightning: false }, nostrRelays: [], dictation: false, version: 't' })));
+  // Podcast Index can be asked (the rows show only then); it knows nothing here.
+  if (url.pathname === '/api/config') return Promise.resolve(new Response(JSON.stringify({ discovery: 'podcastindex', sources: { apple: false, lightning: true }, nostrRelays: [], dictation: false, version: 't' })));
+  if (url.pathname === '/api/lightning') return Promise.resolve(new Response(JSON.stringify({ results: [] })));
   if (url.pathname === '/api/fetch') return Promise.resolve(new Response(RSS));
   return Promise.resolve(new Response('{}', { status: 404 }));
 });
+// No relay is ever reached: every connection fails at once.
+vi.stubGlobal('WebSocket', class { readyState = 3; onerror: ((e: unknown) => void) | null = null; constructor() { queueMicrotask(() => this.onerror?.({})); } send() {} close() {} });
 vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
 const rect = { left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10 };
 Element.prototype.getClientRects = () => [rect] as unknown as DOMRectList;
@@ -54,6 +58,7 @@ describe('Home’s rows from Nostr', () => {
     expect(document.querySelector('[data-row="nostr-follows"]')).toBeNull(); // signed out
     app.nostr.adopt({ getPublicKey: async () => ME, signEvent: vi.fn() } as never, { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: [], secret: null }, userPubkey: ME });
     app.nostrChanged();
+    await settle(); // its own look (no relays here: nothing) is over
     nostrHome.friends = [episode('ep-1')];
     nostrHome.friendsOf = ME;
     await settle();

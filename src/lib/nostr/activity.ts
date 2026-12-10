@@ -49,6 +49,19 @@ export function activityFilters(authors?: string[], limit = ACTIVITY_LIMIT, sinc
   return [{ kinds: [1, 1111], '#k': ['podcast:item:guid'], limit, ...by, ...after }, { kinds: [1111], '#K': ['podcast:item:guid'], limit, ...by, ...after }];
 }
 
+/**
+ * Is it a note about a podcast episode, as asked for: kind 1 tagged k=podcast:item:guid, or
+ * kind 1111 with k or K so (a relay may send anything: it is checked here, not trusted).
+ */
+export function podcastNote(event: Pick<Event, 'kind' | 'tags'>): boolean {
+  const tagged = (name: string) => event.tags.some((t) => t[0] === name && t[1] === 'podcast:item:guid');
+  return event.kind === 1 ? tagged('k') : event.kind === 1111 && (tagged('k') || tagged('K'));
+}
+
+/** Let the page draw and take key presses between batches of signature checks. */
+const yieldToPage = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+const BATCH = 10;
+
 /** The one episode (and its show) a note is about, or null if it names none, or several. */
 export function aboutEpisode(event: Pick<Event, 'tags'>): { showGuid: string; itemGuid: string } | null {
   const items = new Set<string>(), shows = new Set<string>();
@@ -73,18 +86,21 @@ export async function fetchActivity({ relays, reader, now = Math.floor(Date.now(
   const { events } = await reader.query(relays, activityFilters(authors, ACTIVITY_LIMIT, since), { maxWaitMs, signal, maxEventsPerRelay: ACTIVITY_LIMIT * 2, maxChars: MAX_RECEIVED_CHARS });
   const allowed = authors ? new Set(authors) : null;
   const candidates = events.slice(0, MAX_EVENTS_PER_RELAY * 2 * relays.length)
-    .filter((e) => eventShaped(e) && (e.kind === 1 || e.kind === 1111) && e.content.length <= MAX_MESSAGE_CHARS
+    .filter((e) => eventShaped(e) && podcastNote(e) && e.content.length <= MAX_MESSAGE_CHARS
       && e.created_at <= now + FUTURE_SLACK_S && e.created_at >= since && (!allowed || allowed.has(e.pubkey)))
     .sort((a, b) => b.created_at - a.created_at);
   const seen = new Set<string>();
   const byEpisode = new Map<string, Activity>();
+  let checked = 0;
   for (const e of candidates) {
+    signal?.throwIfAborted();
     if (seen.has(e.id)) continue;
     const about = aboutEpisode(e);
     if (!about) continue;
     const key = `${about.showGuid}\u0001${about.itemGuid}`;
     // Only episodes that could still make the row are checked: past the cap, a new one can't.
     if (!byEpisode.has(key) && byEpisode.size >= MAX_ACTIVITY) continue;
+    if (++checked % BATCH === 0) { await yieldToPage(); signal?.throwIfAborted(); }
     if (!signedEvent(e)) continue;
     seen.add(e.id);
     const a = byEpisode.get(key) ?? { ...about, count: 0, latest: e.created_at, people: [] };

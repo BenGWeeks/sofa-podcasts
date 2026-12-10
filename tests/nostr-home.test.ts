@@ -5,10 +5,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Filter } from 'nostr-tools/filter';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
-import { ACTIVITY_WINDOW_S, MAX_ACTIVITY, MAX_FOLLOWS, aboutEpisode, activityFilters, fetchActivity, fetchFollows } from '../src/lib/nostr/activity.ts';
+import { ACTIVITY_WINDOW_S, MAX_ACTIVITY, MAX_FOLLOWS, aboutEpisode, activityFilters, fetchActivity, fetchFollows, podcastNote } from '../src/lib/nostr/activity.ts';
 import { NostrHome, ROW_SIZE, type NostrHomeDeps } from '../src/lib/nostr-home.svelte.ts';
 import type { QueryOptions, QueryResult, RelayReader } from '../src/lib/nostr/comments.ts';
-import { Discovery } from '../server/discovery.ts';
+import { BY_GUID_MAX_BYTES, Discovery } from '../server/discovery.ts';
+import { cappedText } from '../server/api.ts';
 import type { GuidEpisode } from '../shared/api.ts';
 
 const NOW = 1_765_000_000;
@@ -60,6 +61,15 @@ describe('notes about episodes', () => {
     expect(reader.asked[0]!.filters[0]!.since).toBe(NOW - ACTIVITY_WINDOW_S);
   });
 
+  it('must say they are about a podcast episode (k, or K on kind 1111), whatever a relay sends', async () => {
+    const untagged = finalizeEvent({ kind: 1, created_at: NOW - 60, tags: [['i', 'podcast:item:guid:ep-3'], ['i', `podcast:guid:${SHOW_A}`]], content: 'x' }, people[0]!);
+    const bigK = finalizeEvent({ kind: 1111, created_at: NOW - 60, tags: [['K', 'podcast:item:guid'], ['I', 'podcast:item:guid:ep-4'], ['i', `podcast:guid:${SHOW_A}`]], content: 'x' }, people[1]!);
+    const bigKOnNote = finalizeEvent({ kind: 1, created_at: NOW - 60, tags: [['K', 'podcast:item:guid'], ['i', 'podcast:item:guid:ep-5'], ['i', `podcast:guid:${SHOW_A}`]], content: 'x' }, people[2]!);
+    expect([podcastNote(untagged), podcastNote(bigK), podcastNote(bigKOnNote)]).toEqual([false, true, false]);
+    const got = await fetchActivity({ relays: ['wss://a'], reader: new FakeReader(() => [untagged, bigK, bigKOnNote]), now: NOW });
+    expect(got.map((a) => a.itemGuid)).toEqual(['ep-4']);
+  });
+
   it('are capped: at most a dozen episodes', async () => {
     const events = Array.from({ length: 30 }, (_, i) => note(people[i % 4]!, SHOW_A, `ep-${i}`, NOW - i));
     const got = await fetchActivity({ relays: ['wss://a'], reader: new FakeReader(() => events), now: NOW });
@@ -107,12 +117,13 @@ describe('the rows', () => {
       return filters[0]!.authors ? all.filter((e) => filters[0]!.authors!.includes(e.pubkey)) : all;
     });
     const resolve = vi.fn(async (guid: string, item: string) => (item === 'unknown' ? null : resolved(guid, item)));
-    let me: string | null = MY_KEY, on = true;
+    let me: string | null = MY_KEY, on = true, index = true;
+    const saidNo = new Set<string>();
     const deps: NostrHomeDeps = {
       reader, readRelays: () => ['wss://read', 'wss://relay.fountain.fm'], accountRelays: () => ['wss://mine'], pubkey: () => me, commentsOn: () => on,
-      canResolve: () => true, resolve, publisherOff: () => false, now: () => NOW * 1000, ...over,
+      canResolve: () => index, resolve, publisherOff: (url) => saidNo.has(url), now: () => NOW * 1000, ...over,
     };
-    return { home: new NostrHome(deps), reader, resolve, signOut: () => { me = null; }, off: () => { on = false; } };
+    return { home: new NostrHome(deps), reader, resolve, signOut: () => { me = null; }, signInAs: (key: string) => { me = key; }, off: () => { on = false; }, noIndex: () => { index = false; }, saidNo };
   }
 
   it('On Nostr now: episodes Podcast Index can name, newest first, with their counts; the others left out', async () => {
@@ -138,6 +149,27 @@ describe('the rows', () => {
     expect(withMyKey[0]!.relays).toEqual(['wss://mine']);
     const byFollows = reader.asked.find((q) => q.filters[0]!.authors?.includes(FRIEND) && q.filters[0]!.kinds!.includes(1))!;
     expect(byFollows.filters[0]!.authors).toEqual([FRIEND]);
+  });
+
+  it('everything about who you follow goes to your configured relays only, never Fountain’s; On Nostr now reads Fountain’s too', async () => {
+    const { home, reader } = setup();
+    await home.refresh();
+    const followQuestions = reader.asked.filter((q) => q.filters.some((f) => f.authors));
+    expect(followQuestions.map((q) => q.filters[0]!.kinds)).toEqual([[3], [1, 1111], [0]]);
+    for (const q of followQuestions) expect(q.relays).toEqual(['wss://mine']);
+    const everyone = reader.asked.find((q) => !q.filters[0]!.authors)!;
+    expect(everyone.relays).toEqual(['wss://read', 'wss://relay.fountain.fm']);
+  });
+
+  it('shown rows are checked as they are shown: Podcast Index switched off, or a publisher’s no since', async () => {
+    const { home, noIndex, saidNo } = setup();
+    await home.refresh();
+    expect(home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-1', 'ep-2']);
+    saidNo.add('https://feeds.example.com/bbbb');
+    expect(home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-1']);
+    noIndex();
+    expect(home.shownEveryone).toEqual([]);
+    expect(home.shownFriends).toEqual([]);
   });
 
   it('signed out: no friends row, and the follow list is never asked for', async () => {
@@ -173,6 +205,61 @@ describe('the rows', () => {
     const { home: noIndex, reader: r2 } = setup({ canResolve: () => false });
     await noIndex.refresh();
     expect(r2.asked).toHaveLength(0);
+  });
+
+  /** A reader whose answers wait until let go (in order). */
+  function held(answer: (filters: Filter[]) => Event[]) {
+    const waiting: (() => void)[] = [];
+    const asked: Filter[][] = [];
+    const reader: RelayReader = {
+      query: (_relays, filters, { signal }) => new Promise((resolve, reject) => {
+        asked.push(filters);
+        signal?.addEventListener('abort', () => reject(new Error('Called off')), { once: true });
+        waiting.push(() => resolve({ events: answer(filters), complete: true }));
+      }),
+    };
+    const letGo = async () => { while (waiting.length) waiting.shift()!(); await new Promise((r) => setTimeout(r, 20)); };
+    return { reader, asked, letGo };
+  }
+  const followsOf = (key: Uint8Array) => () => [finalizeEvent({ kind: 3, created_at: NOW - 60, tags: [['p', FRIEND]], content: '' }, key)];
+
+  it('comments switched off while it is asking: it is called off, and nothing more is asked', async () => {
+    const h = held((f) => (f[0]!.kinds!.includes(3) ? followsOf(ME)() : [note(friend, SHOW_A, 'ep-1', NOW - 30)]));
+    const { home, off, resolve } = setup({ reader: h.reader });
+    const running = home.refresh();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.asked.map((f) => f[0]!.kinds)).toEqual([[1, 1111], [3]]);
+    off();
+    await home.refresh(); // as Home does when the switch changes
+    await h.letGo();
+    await running;
+    expect(h.asked).toHaveLength(2); // no follows' notes, no profiles
+    expect(resolve).not.toHaveBeenCalled();
+    expect(home.loading).toBe(false);
+  });
+
+  it('another account while it is asking: the first is called off, the new one’s asked for', async () => {
+    const other = generateSecretKey(), OTHER = getPublicKey(other);
+    const h = held((f) => (f[0]!.kinds!.includes(3) ? (f[0]!.authors![0] === OTHER ? followsOf(other)() : followsOf(ME)()) : []));
+    const { home, signInAs } = setup({ reader: h.reader });
+    void home.refresh();
+    await new Promise((r) => setTimeout(r, 0));
+    signInAs(OTHER);
+    void home.refresh();
+    await new Promise((r) => setTimeout(r, 0));
+    const lists = h.asked.filter((f) => f[0]!.kinds!.includes(3)).map((f) => f[0]!.authors![0]);
+    expect(lists).toEqual([MY_KEY, OTHER]);
+  });
+
+  it('the deadline (or calling it off) stops Podcast Index lookups too', async () => {
+    const signals: AbortSignal[] = [];
+    const { home } = setup({ resolve: (_g, _i, signal) => { signals.push(signal); return new Promise((_r, reject) => signal.addEventListener('abort', () => reject(new Error('Called off')))); }, pubkey: () => null });
+    const running = home.refresh();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(signals.length).toBeGreaterThan(0);
+    home.stop();
+    await running;
+    expect(signals.every((s) => s.aborted)).toBe(true);
   });
 
   it('asks again only after a few minutes', async () => {
@@ -213,6 +300,30 @@ describe('Podcast Index by guid (the server)', () => {
     expect(await d.episodeByGuid('not-a-uuid', 'ep-1')).toBeNull();
     expect(await d.episodeByGuid(SHOW_A, 'a\u0000b')).toBeNull();
     expect(asked).toHaveLength(0);
+  });
+
+  it('reads at most 256 KB of each answer, and keeps only short pieces of it', async () => {
+    const sizes: (number | undefined)[] = [];
+    const long = 'x'.repeat(5000);
+    const getJson = vi.fn(async (url: string, _h?: Record<string, string>, _t?: number, _s?: AbortSignal, maxBytes?: number) => {
+      sizes.push(maxBytes);
+      return url.includes('/podcasts/') ? { feed: { ...feed, title: long, author: long, description: long } } : { episode: { guid: 'ep-1', title: long, description: long } };
+    });
+    const got = (await new Discovery({ key: 'k', secret: 's', country: 'gb' }, getJson, () => NOW).episodeByGuid(SHOW_A, 'ep-1'))!;
+    expect(sizes).toEqual([BY_GUID_MAX_BYTES, BY_GUID_MAX_BYTES]);
+    expect(BY_GUID_MAX_BYTES).toBe(256 * 1024);
+    expect(got.show.title.length).toBeLessThanOrEqual(300);
+    expect(got.show.author.length).toBeLessThanOrEqual(300);
+    expect(got.episode.title.length).toBeLessThanOrEqual(300);
+    expect(JSON.stringify(got)).not.toContain('x'.repeat(301));
+    const huge = vi.fn(async () => ({ feed: { ...feed, url: `https://feeds.example.com/${'y'.repeat(3000)}` } }));
+    expect(await new Discovery({ key: 'k', secret: 's', country: 'gb' }, huge, () => NOW).episodeByGuid(SHOW_A, 'ep-1')).toBeNull();
+  });
+
+  it('a body past the cap is refused, the rest unread', async () => {
+    await expect(cappedText(new Response('a'.repeat(300_000)), 256 * 1024)).rejects.toThrow(/too long/);
+    await expect(cappedText(new Response('{"a":1}'), 256 * 1024)).resolves.toBe('{"a":1}');
+    await expect(cappedText(new Response('x', { headers: { 'content-length': '999999' } }), 1000)).rejects.toThrow(/too long/);
   });
 
   it('needs a Podcast Index key', async () => {

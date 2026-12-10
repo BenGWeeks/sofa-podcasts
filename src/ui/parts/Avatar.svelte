@@ -1,9 +1,12 @@
 <script lang="ts">
   /**
    * A round picture of someone, or their initial if there is none or it won't load. Small, loaded
-   * only when shown, and never told where it is shown from.
+   * only when shown, and never told where it is shown from; only from a public https address
+   * (accountPicture: the header's rule), whoever passed it.
    */
-  let { picture = '', name = '', size = '3.6rem' }: { picture?: string; name?: string; size?: string } = $props();
+  import { accountPicture } from '../../lib/nostr/picture.ts';
+  let { picture: given = '', name = '', size = '3.6rem' }: { picture?: string; name?: string; size?: string } = $props();
+  const picture = $derived(accountPicture(given));
   let broken = $state('');
 </script>
 

@@ -37,7 +37,8 @@ export interface NostrHomeDeps {
   commentsOn: () => boolean;
   /** Podcast Index can be asked (a key, and its switch on). */
   canResolve: () => boolean;
-  resolve: (showGuid: string, itemGuid: string) => Promise<GuidEpisode | null>;
+  /** Podcast Index's answer; `signal` stops the request (the refresh's deadline, or it being called off). */
+  resolve: (showGuid: string, itemGuid: string, signal: AbortSignal) => Promise<GuidEpisode | null>;
   /** The show's publisher said no to comments (by its feed address). */
   publisherOff: (feedUrl: string) => boolean;
   now?: () => number;
@@ -62,6 +63,8 @@ export class NostrHome {
   #at = 0;
   #atFor: string | null = null;
   #running: AbortController | null = null;
+  /** Who the running refresh is for (null: signed out). */
+  #runningFor: string | null = null;
 
   constructor(deps: NostrHomeDeps) {
     this.#deps = deps;
@@ -69,23 +72,38 @@ export class NostrHome {
 
   #now(): number { return (this.#deps.now ?? Date.now)(); }
 
-  /** Shown now: nothing while comments are off, and the friends row only for who is signed in. */
-  get shownEveryone(): NostrEpisode[] { return this.#deps.commentsOn() ? this.everyone : []; }
+  /**
+   * Shown now, checked as it is shown: nothing while comments are off or Podcast Index can't be
+   * asked, never a show whose publisher has said no since, and the friends row only for who is
+   * signed in.
+   */
+  get shownEveryone(): NostrEpisode[] { return this.#shown(this.everyone); }
   get shownFriends(): NostrEpisode[] {
     const me = this.#deps.pubkey();
-    return this.#deps.commentsOn() && me && this.friendsOf === me ? this.friends : [];
+    return me && this.friendsOf === me ? this.#shown(this.friends) : [];
   }
 
-  /** Ask again if it has been a while, or the account changed; `force`: ask now. */
+  #shown(row: NostrEpisode[]): NostrEpisode[] {
+    if (!this.#deps.commentsOn() || !this.#deps.canResolve()) return [];
+    return row.filter((e) => !this.#deps.publisherOff(e.feedUrl));
+  }
+
+  /**
+   * Ask again if it has been a while, or the account changed; `force`: ask now. Whatever is
+   * running is called off first if it is no longer wanted (comments off, no Podcast Index, or
+   * for another account): nothing is asked for after that.
+   */
   async refresh(force = false): Promise<void> {
     const me = this.#deps.pubkey();
     if (me !== this.friendsOf) { this.friends = []; this.friendsOf = null; }
-    if (!this.#deps.commentsOn() || !this.#deps.canResolve()) return;
+    if (!this.#deps.commentsOn() || !this.#deps.canResolve()) { this.stop(); return; }
+    if (this.#running && this.#runningFor !== me) this.stop();
     if (!force && this.#running) return;
     if (!force && me === this.#atFor && this.#now() - this.#at < NOSTR_HOME_FRESH_MS) return;
     this.#running?.abort();
     const controller = new AbortController();
     this.#running = controller;
+    this.#runningFor = me;
     const timer = setTimeout(() => controller.abort(new Error('Took too long')), NOSTR_HOME_DEADLINE_MS);
     this.loading = true;
     const { signal } = controller;
@@ -93,7 +111,7 @@ export class NostrHome {
       const relays = this.#deps.readRelays();
       const seconds = Math.floor(this.#now() / 1000);
       const everyone = this.#row(fetchActivity({ relays, reader: this.#deps.reader, now: seconds, signal }), signal);
-      const friends = me ? this.#friendsRow(me, relays, seconds, signal) : Promise.resolve(null);
+      const friends = me ? this.#friendsRow(me, seconds, signal) : Promise.resolve(null);
       const [all, mine] = await Promise.allSettled([everyone, friends]);
       if (signal.aborted && this.#running !== controller) return;
       if (all.status === 'fulfilled') this.everyone = all.value;
@@ -108,17 +126,24 @@ export class NostrHome {
 
   /** Stop whatever is being asked (Home gone, comments off, signed out). */
   stop(): void {
-    this.#running?.abort();
+    this.#running?.abort(new Error('Called off'));
     this.#running = null;
+    this.#runningFor = null;
     this.loading = false;
   }
 
-  async #friendsRow(me: string, relays: string[], now: number, signal: AbortSignal): Promise<NostrEpisode[]> {
-    const accountRelays = this.#deps.accountRelays();
-    if (!accountRelays.length) return [];
-    const follows = await fetchFollows(me, { relays: accountRelays, reader: this.#deps.reader, now, signal });
+  /**
+   * Everything about who you follow (the list, their notes, their profiles) is asked only of the
+   * configured relays: never Fountain's, which is read for episode comments and "On Nostr now" alone.
+   */
+  async #friendsRow(me: string, now: number, signal: AbortSignal): Promise<NostrEpisode[]> {
+    const relays = this.#deps.accountRelays();
+    if (!relays.length) return [];
+    const follows = await fetchFollows(me, { relays, reader: this.#deps.reader, now, signal });
+    signal.throwIfAborted();
     if (!follows.length) return [];
     const row = await this.#row(fetchActivity({ relays, reader: this.#deps.reader, now, signal, authors: follows }), signal);
+    signal.throwIfAborted();
     // Who: names and pictures of the people shown (their own profiles), as for comments.
     const people = row.flatMap((e) => e.people.slice(0, 1));
     await addAuthors(people, { relays, reader: this.#deps.reader, profiles: new Map(), maxWaitMs: 4000, now, signal }).catch(() => undefined);
@@ -135,7 +160,8 @@ export class NostrHome {
         const i = next++;
         const a = list[i]!;
         try {
-          const hit = await this.#deps.resolve(a.showGuid, a.itemGuid);
+          const hit = await this.#deps.resolve(a.showGuid, a.itemGuid, signal);
+          if (signal.aborted) return;
           if (!hit || this.#deps.publisherOff(hit.show.feedUrl)) continue;
           found[i] = {
             key: `${a.showGuid}:${a.itemGuid}`, feedUrl: hit.show.feedUrl, showGuid: a.showGuid, showTitle: hit.show.title, image: hit.show.image,

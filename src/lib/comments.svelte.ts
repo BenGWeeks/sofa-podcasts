@@ -74,14 +74,16 @@ export interface CommentsHandle {
 
 export type CommentsStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
 
-/**
- * The relays to read comments from: the app's wss ones (at most MAX_RELAYS), else a couple of
- * well-known public relays; and Fountain's (COMMENT_RELAYS) either way.
- */
-export function readRelays(configured: readonly string[]): string[] {
+/** The app's wss relays (at most MAX_RELAYS), else a couple of well-known public ones: where comment authors' profiles are asked for. */
+export function profileRelays(configured: readonly string[]): string[] {
   const wss = configured.filter((r) => { try { return new URL(r).protocol === 'wss:'; } catch { return false; } });
   const list = [...new Set(wss)].slice(0, MAX_RELAYS);
-  return [...new Set([...(list.length ? list : FALLBACK_RELAYS), ...COMMENT_RELAYS])];
+  return list.length ? list : [...FALLBACK_RELAYS];
+}
+
+/** The relays to read comments from: profileRelays, and Fountain's (COMMENT_RELAYS) either way. */
+export function readRelays(configured: readonly string[]): string[] {
+  return [...new Set([...profileRelays(configured), ...COMMENT_RELAYS])];
 }
 
 /**
@@ -133,6 +135,8 @@ export interface CommentsDeps {
   reader: RelayReader;
   now?: () => number;
   deadlineMs?: number;
+  /** The signed-in account (its key and how it is shown), if any: its own comments are shown so, never asked about. */
+  own?: () => { pubkey: string; author: Author } | null;
   /** Tell the store when another tab changed storage (the storage event's key; null: cleared). */
   watchStorage?: (changed: (key: string | null) => void) => void;
 }
@@ -479,6 +483,8 @@ export class Comments {
     try {
       const { comments, complete } = await fetchComments(target, {
         relays: readRelays(this.#deps.relays()),
+        profileRelays: profileRelays(this.#deps.relays()),
+        own: this.#deps.own?.() ?? null,
         reader: this.#deps.reader,
         profiles: this.#profiles,
         now: Math.floor(this.#now() / 1000),

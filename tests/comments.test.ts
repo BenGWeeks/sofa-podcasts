@@ -375,6 +375,8 @@ describe('plain, short text', () => {
     expect(plainName(42)).toBe('');
     expect(safePicture('https://images.example.com/a.png')).toBe('https://images.example.com/a.png');
     for (const bad of ['http://images.example.com/a.png', 'javascript:alert(1)', 'data:image/png;base64,AAAA', 'https://user:pw@example.com/a.png', '//example.com/a.png', `https://example.com/${'a'.repeat(2000)}`, 7]) expect(safePicture(bad), String(bad)).toBe('');
+    // The header's rule (accountPicture): never the TV's own network, nor a name that spells out an address.
+    for (const local of ['https://192.168.1.10/a.png', 'https://[::1]/a.png', 'https://router.lan/a.png', 'https://nas.local/a.png', 'https://localhost/a.png', 'https://10.0.0.1.nip.io/a.png']) expect(safePicture(local), local).toBe('');
   });
 
   it('reads a profile, plainly', () => {
@@ -524,6 +526,21 @@ describe('fetching', () => {
     expect(reader.asked[1]!.filters).toEqual([{ kinds: [0], authors: [getPublicKey(bob), getPublicKey(alice)], limit: 4 }]);
   });
 
+  it('your own comments show your account as the TV knows it; your key is never in a profile question, and profiles are asked of your relays only', async () => {
+    const me = getPublicKey(alice);
+    const reader = new FakeReader([
+      sign(alice, 1, about, 'Mine', NOW - 300),
+      sign(bob, 1, about, 'Theirs', NOW - 100),
+      sign(alice, 0, [], JSON.stringify({ name: 'Relay Alice' }), NOW - 1000),
+    ]);
+    const list = await fetchList(target, { relays: ['wss://relay.example.com', 'wss://relay.fountain.fm'], profileRelays: ['wss://relay.example.com'], reader, now: NOW, own: { pubkey: me, author: { name: 'Me, here', picture: '' } } });
+    expect(list.map((c) => [c.text, c.author.name])).toEqual([['Theirs', expect.stringMatching(/^npub1/)], ['Mine', 'Me, here']]);
+    const profileQuestions = reader.asked.filter((q) => q.filters.some((f) => f.kinds?.includes(0)));
+    expect(profileQuestions).toHaveLength(1);
+    expect(profileQuestions[0]!.relays).toEqual(['wss://relay.example.com']);
+    expect(JSON.stringify(profileQuestions[0]!.filters)).not.toContain(me);
+  });
+
   it('a profile from the future is not believed', async () => {
     const reader = new FakeReader([
       sign(alice, 1, about, 'Hi'),
@@ -626,6 +643,19 @@ describe('the store: which shows, the switch, the cache, stopping', () => {
     expect(store(new FakeReader()).enabled).toBe(false);
     c.setEnabled(true);
     expect(store(new FakeReader()).enabled).toBe(true);
+  });
+
+  it('comments are read with Fountain’s relay too; profiles of your relays only, never with your own key', async () => {
+    const me = getPublicKey(alice);
+    const reader = new FakeReader([sign(alice, 1, about, 'Mine'), sign(bob, 1, about, 'Theirs')]);
+    const c = new Comments({ storage, relays: () => ['wss://relay.example.com'], reader, own: () => ({ pubkey: me, author: { name: 'Me', picture: '' } }) });
+    c.markListed(SHOW.key, 'podcastindex');
+    c.open(ep(), SHOW);
+    await settle();
+    const [notes, profiles] = reader.asked;
+    expect(notes!.relays).toEqual(['wss://relay.example.com', 'wss://relay.fountain.fm']);
+    expect(profiles!.relays).toEqual(['wss://relay.example.com']);
+    expect(profiles!.filters[0]!.authors).toEqual([getPublicKey(bob)]);
   });
 
   it('off: no request at all', async () => {
