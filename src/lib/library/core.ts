@@ -14,14 +14,17 @@ export function recordProgress(previous: Progress | undefined, position: number,
   return { position: Math.max(0, position), duration: d, played, updatedAt: now };
 }
 
-/** Where to start an episode: a little before where it was left, or the start if finished. */
+/**
+ * Where to start an episode: a little before where it was left, or the start if it was left at
+ * the end. An episode played before and being heard again resumes too: `played` stays set.
+ */
 export function resumePosition(progress: Progress | undefined): number {
-  if (!progress || progress.played) return 0;
+  if (!progress || isFinished(progress.position, progress.duration)) return 0;
   return progress.position > 10 ? progress.position - 3 : 0;
 }
 
 export function setPlayed(previous: Progress | undefined, played: boolean, now: number): Progress {
-  return { position: played ? previous?.position ?? 0 : 0, duration: previous?.duration ?? 0, played, updatedAt: now };
+  return { position: 0, duration: previous?.duration ?? 0, played, updatedAt: now };
 }
 
 /** Started, not finished, most recently listened first. */

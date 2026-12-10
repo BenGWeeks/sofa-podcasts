@@ -15,6 +15,16 @@ export const SPEEDS = [0.8, 1, 1.2, 1.5, 1.75, 2];
 export const SKIP_BACK = 15;
 export const SKIP_FORWARD = 30;
 
+export const SPEED_KEY = 'sofa-podcasts:speed';
+
+/** The speed chosen last time, kept across restarts. */
+function savedSpeed(): number {
+  try {
+    const rate = Number(localStorage.getItem(SPEED_KEY));
+    return SPEEDS.includes(rate) ? rate : 1;
+  } catch { return 1; }
+}
+
 export interface PlayerEvents {
   /** Every few seconds while playing. */
   tick?: (p: Player) => void;
@@ -30,7 +40,7 @@ export class Player {
   buffering = $state(false);
   position = $state(0);
   duration = $state(0);
-  rate = $state(1);
+  rate = $state(savedSpeed());
   error = $state('');
   chapters = $state<Chapter[]>([]);
   cues = $state<Cue[]>([]);
@@ -49,6 +59,12 @@ export class Player {
   #lastTick = 0;
   #lastToggle = 0;
   #loadId = 0;
+  /**
+   * Where this episode starts, until the media element has loaded enough to be there. Until
+   * then its currentTime is 0 and means nothing: it must not be shown, or saved over the
+   * place the listener had reached.
+   */
+  #startAt: number | null = null;
 
   constructor(library: Library, events: PlayerEvents = {}) {
     this.#library = library;
@@ -59,9 +75,14 @@ export class Player {
     this.#el = el;
     el.preload = 'auto';
     el.addEventListener('timeupdate', () => this.#onTime());
+    el.addEventListener('loadedmetadata', () => {
+      const start = this.#startAt;
+      this.#startAt = null;
+      if (start) el.currentTime = start;
+    });
     el.addEventListener('durationchange', () => { if (Number.isFinite(el.duration)) this.duration = el.duration; });
     el.addEventListener('play', () => { this.playing = true; this.#setSessionState(); });
-    el.addEventListener('playing', () => { this.buffering = false; this.error = ''; });
+    el.addEventListener('playing', () => { this.playing = true; this.buffering = false; this.error = ''; this.#setSessionState(); });
     el.addEventListener('waiting', () => { this.buffering = true; });
     el.addEventListener('pause', () => {
       this.playing = false;
@@ -72,9 +93,12 @@ export class Player {
     el.addEventListener('ratechange', () => { this.rate = el.playbackRate; this.#positionState(); });
     el.addEventListener('ended', () => void this.#onEnded());
     el.addEventListener('error', () => {
+      if (!this.episode) return; // unloading
       this.buffering = false;
       this.playing = false;
-      this.error = 'This episode could not be played. The podcast host may be down.';
+      this.error = 'This episode could not be played. Press Play to try again.';
+      this.#save(true);
+      this.#setSessionState();
     });
     this.#mediaSession();
   }
@@ -101,20 +125,28 @@ export class Player {
     this.cues = [];
     this.transcript = 'none';
     this.duration = episode.duration;
-    const start = from ?? resumePosition(this.#library.progress[episode.id]);
-    this.position = start;
-    el.src = episode.enclosure.url;
-    el.playbackRate = this.rate;
-    el.defaultPlaybackRate = this.rate;
-    const seek = () => { if (start > 0) el.currentTime = start; };
-    if (el.readyState >= 1) seek(); else el.addEventListener('loadedmetadata', seek, { once: true });
+    this.position = from ?? resumePosition(this.#library.progress[episode.id]);
     this.#metadata();
-    this.buffering = true;
-    try { await el.play(); } catch (e) {
-      if ((e as Error).name !== 'AbortError') this.error = 'Playback did not start. Press OK on Play to try again.';
-      this.buffering = false;
-    }
     void this.#loadExtras(episode, id);
+    await this.#start(el);
+  }
+
+  /** Load the current episode into the media element and play it from `position`. */
+  async #start(el: HTMLMediaElement): Promise<void> {
+    const id = this.#loadId;
+    this.error = '';
+    this.buffering = true;
+    this.#startAt = this.position;
+    // Setting defaultPlaybackRate first: loading a source resets the speed to it.
+    el.defaultPlaybackRate = this.rate;
+    el.src = this.episode!.enclosure.url;
+    el.playbackRate = this.rate;
+    try { await el.play(); } catch (e) {
+      // Another episode was chosen meanwhile, or the error event has already said more.
+      if (id !== this.#loadId || (e as Error).name === 'AbortError') return;
+      this.buffering = false;
+      this.error ||= 'Playback did not start. Press OK on Play to try again.';
+    }
   }
 
   async #loadExtras(episode: Episode, id: number): Promise<void> {
@@ -138,7 +170,11 @@ export class Player {
   }
 
   async resume(): Promise<void> {
-    try { await this.#el?.play(); } catch { /* reported by the error event */ }
+    const el = this.#el;
+    if (!el || !this.episode) return;
+    // After a media error the element is dead until its source is set again.
+    if (el.error) return this.#start(el);
+    try { await el.play(); } catch { /* reported by the error event */ }
   }
 
   pause(): void {
@@ -151,20 +187,24 @@ export class Player {
     if (now - this.#lastToggle < 300) return;
     this.#lastToggle = now;
     if (!this.episode) return;
-    if (this.#el?.paused) void this.resume(); else this.pause();
+    // After an error the element may still count as playing.
+    if (this.error || this.#el?.paused) void this.resume(); else this.pause();
   }
 
   seekTo(seconds: number): void {
     const el = this.#el;
     if (!el) return;
     const max = Number.isFinite(el.duration) ? el.duration - 1 : this.duration || Infinity;
-    el.currentTime = Math.max(0, Math.min(seconds, max));
-    this.position = el.currentTime;
+    const to = Math.max(0, Math.min(seconds, max));
+    this.position = to;
+    // Still loading, or failed: start there once it plays.
+    if (this.#startAt !== null || el.error) { this.#startAt = to; return; }
+    el.currentTime = to;
     this.#positionState();
   }
 
   skip(delta: number): void {
-    this.seekTo((this.#el?.currentTime ?? this.position) + delta);
+    this.seekTo(this.position + delta);
   }
 
   setRate(rate: number): void {
@@ -172,6 +212,7 @@ export class Player {
     this.#el.playbackRate = rate;
     this.#el.defaultPlaybackRate = rate;
     this.rate = rate;
+    try { localStorage.setItem(SPEED_KEY, String(rate)); } catch { /* only remembered until a restart */ }
   }
 
   cycleRate(): void {
@@ -222,6 +263,9 @@ export class Player {
     this.episode = null;
     this.show = undefined;
     this.playing = false;
+    this.buffering = false;
+    this.error = '';
+    this.#startAt = null;
     this.chapters = [];
     this.cues = [];
     if ('mediaSession' in navigator) {
@@ -248,7 +292,7 @@ export class Player {
 
   #onTime(): void {
     const el = this.#el;
-    if (!el || !this.episode) return;
+    if (!el || !this.episode || this.#startAt !== null || el.error) return;
     this.position = el.currentTime;
     this.#save(false);
     const now = Date.now();
@@ -261,11 +305,11 @@ export class Player {
 
   #save(force: boolean): void {
     const now = Date.now();
-    if (!this.episode || (!force && now - this.#lastSave < 5000)) return;
+    if (!this.episode || this.#startAt !== null || (!force && now - this.#lastSave < 5000)) return;
     this.#lastSave = now;
     const el = this.#el;
     const duration = el && Number.isFinite(el.duration) ? el.duration : this.duration;
-    this.#library.updateProgress(this.episode, el?.currentTime ?? this.position, duration);
+    this.#library.updateProgress(this.episode, el && !el.error ? el.currentTime : this.position, duration);
   }
 
   #metadata(): void {

@@ -25,7 +25,10 @@ describe('progress', () => {
     expect(resumePosition(undefined)).toBe(0);
     expect(resumePosition({ position: 600, duration: 3600, played: false, updatedAt: 0 })).toBe(597);
     expect(resumePosition({ position: 5, duration: 3600, played: false, updatedAt: 0 })).toBe(0);
-    expect(resumePosition({ position: 600, duration: 3600, played: true, updatedAt: 0 })).toBe(0);
+    // Heard before and started again: it resumes. Finished, or marked played: from the start.
+    expect(resumePosition({ position: 600, duration: 3600, played: true, updatedAt: 0 })).toBe(597);
+    expect(resumePosition({ position: 3590, duration: 3600, played: true, updatedAt: 0 })).toBe(0);
+    expect(resumePosition(setPlayed({ position: 600, duration: 3600, played: false, updatedAt: 0 }, true, 1))).toBe(0);
   });
 });
 
