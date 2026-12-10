@@ -1,16 +1,46 @@
-# Sofa Podcasts
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg">
+    <img alt="Sofa Podcasts" src="assets/logo.svg" width="100%">
+  </picture>
+</p>
 
-<img src="assets/brand/logo-512.png" alt="" width="96" align="right">
-
-A [KnowAll AI](https://knowall.ai) app. A podcast app for the living-room TV, driven by a TV remote: arrows, OK, Back and the media
-keys. It runs as a small local web app that Sofa Launcher
-opens full screen, next to Netflix, YouTube and the rest.
+Sofa Podcasts is a **podcast app for the living-room TV, driven by a TV remote**: arrows, OK, Back
+and the media keys. A [KnowAll AI](https://knowall.ai) app, it runs as a small local web app that
+[Sofa Launcher](https://github.com/BenGWeeks/sofa-launcher) opens full screen, next to Netflix,
+YouTube and the rest.
 
 It speaks the open podcast standards (RSS, OPML, and the Podcasting 2.0 namespace: chapters,
 transcripts and value-for-value), so it works with the same feeds as any other podcast app.
 It is its own app with its own design, and is not affiliated with any other podcast app.
 
-> Working name. Version 0.1: the first working version.
+**10-foot podcast app** | **Remote controlled** | **Chapters and transcripts** | **Boosts by QR code** | **Nostr sign-in by phone** | **Podcasting 2.0** | **Svelte + Node**
+
+![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Sofa%20Launcher-lightgrey.svg)
+![Svelte](https://img.shields.io/badge/svelte-5-ff3e00.svg)
+![TypeScript](https://img.shields.io/badge/typescript-strict-3178c6.svg)
+![License](https://img.shields.io/badge/license-MIT-blue.svg)
+![Podcasting 2.0](https://img.shields.io/badge/podcasting-2.0-e81c24.svg)
+
+> Version 0.1: the first working version.
+
+![Sofa Podcasts home screen: your shows, then Apple's charts](docs/screenshots/home.png)
+
+## Screenshots
+
+Taken from the real app at 1920×1080 on a fresh profile (not signed in), following three public
+podcasts by their feed address.
+
+| A show | Now playing |
+|---|---|
+| ![A show's page: subscribe, play latest, its episodes](docs/screenshots/show.png) | ![Now playing, with chapter marks on the progress bar](docs/screenshots/now-playing.png) |
+| A show's page, with its value-for-value recipients and its episodes. | Now playing: chapter marks on the progress bar, speed, chapters, transcript, Boost and Share. |
+
+| Transcript | Boost by QR code |
+|---|---|
+| ![The transcript as a big "lyrics" view of the line being spoken](docs/screenshots/transcript.png) | ![A boost shown as a Lightning invoice QR code, paid from the phone](docs/screenshots/boost-qr.png) |
+| The transcript, as a big "lyrics" view of the line being spoken. | A boost as a QR code: scanned and paid with the phone's own wallet, never from the TV. |
 
 ## What it does
 
@@ -819,7 +849,13 @@ All rare, and left for later:
 - An episode marked played by hand in an early version (commit 14f3243 or before) starts near where
   it was left when played again, not at the beginning.
 
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute. This is a public repository, so **never commit secrets or personal details**. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 ## Licence
 
-MIT. See [LICENSE](LICENSE). The KnowAll AI name and robot logo (`public/brand/knowall*.png`)
-belong to KnowAll AI and are not covered by the MIT licence.
+Sofa Podcasts is released under the [MIT License](LICENSE). The KnowAll AI name and robot logo
+(`public/brand/knowall*.png`) belong to KnowAll AI and are not covered by the MIT licence.
+
+Podcast names and artwork shown in the screenshots belong to their publishers.
