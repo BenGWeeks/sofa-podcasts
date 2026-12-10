@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FileChartStore } from '../server/charts.ts';
-import { CHART_FRESH_MS, CHART_TIMEOUT_MS, Discovery, fromItunesRss, fromMarketingFeed, LIGHTNING_POOL, lightningShows, NoPodcastIndexKey } from '../server/discovery.ts';
+import { CHART_FRESH_MS, CHART_TIMEOUT_MS, Discovery, fromItunesRss, fromMarketingFeed, fromPodcastIndex, LIGHTNING_POOL, lightningShows, NoPodcastIndexKey } from '../server/discovery.ts';
 import { Charts } from '../src/lib/charts.svelte.ts';
 
 /** One entry, in the shape the live feed had. */
@@ -143,12 +143,24 @@ describe('charts', () => {
     await expect(new Discovery({ country: 'gb' }, web({}), undefined, new FileChartStore(file)).chart()).rejects.toThrow('timed out');
   });
 
-  it('warming up tries again until every chart is there', async () => {
-    const answers: Answers = {};
-    const d = new Discovery({ country: 'gb' }, web(answers));
-    setTimeout(() => { answers.rss = RSS; }, 10);
-    await d.warm(20, 5);
-    expect(await d.chart('science')).toHaveLength(2);
+  it('a one-show chart whose lookup comes back empty keeps its show; a lookup under way is the refresh (one, never two)', async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const lookups: string[] = [];
+    const get = vi.fn((url: string) => {
+      if (url.includes('/rss/toppodcasts')) return Promise.resolve({ feed: { entry: [entry('1', 'One')] } });
+      if (url.includes('/lookup')) { lookups.push(url); return new Promise((ok) => { answer = ok; }); }
+      return Promise.reject(new Error('no'));
+    });
+    const d = new Discovery({ country: 'gb' }, get);
+    expect(await d.chart()).toHaveLength(1);
+    // The saved chart is incomplete: each request would refresh it, but the lookup under way is that refresh.
+    await d.chart(); await d.chart();
+    await settle();
+    expect(lookups).toHaveLength(1);
+    expect(get.mock.calls.filter(([url]) => url.includes('/rss/toppodcasts'))).toHaveLength(1);
+    answer({ results: [] }); // Apple knows no feed for it
+    await settle();
+    expect((await d.chart()).map((r) => r.title)).toEqual(['One']); // not an empty chart
   });
 });
 
@@ -236,7 +248,6 @@ describe('the Lightning shows (Podcast Index value feeds)', () => {
   it('without a key: none are asked for, and the server says a key is needed', async () => {
     const get = pi(() => BYTAG);
     await expect(new Discovery({ country: 'gb' }, get).lightning()).rejects.toBeInstanceOf(NoPodcastIndexKey);
-    await new Discovery({ country: 'gb' }, get).warm(1, 0).catch(() => undefined);
     expect(get.mock.calls.some(([url]) => url.includes('podcastindex'))).toBe(false);
   });
 
@@ -283,11 +294,15 @@ describe('the Lightning shows (Podcast Index value feeds)', () => {
     expect(get.mock.calls.length).toBe(before + 1);
   });
 
-  it('warming up gets the Lightning shows too, with a key', async () => {
-    const get = vi.fn((url: string) => Promise.resolve(url.includes('bytag') ? BYTAG : url.includes('/rss/toppodcasts') ? RSS : LOOKUP));
-    const d = new Discovery({ country: 'gb', key: 'K', secret: 'S' }, get, () => NOW);
-    await d.warm(1, 0);
-    expect(get.mock.calls.filter(([url]) => url.includes('bytag'))).toHaveLength(1);
+  it('recent means the newest episode when Podcast Index gives its date, else the feed’s last update', () => {
+    const old = NOW - 200 * day;
+    const shows = lightningShows({ feeds: [
+      feed(1, { lastUpdateTime: NOW - day, newestItemPubdate: old }), // the feed changed, no new episode: out
+      feed(2, { lastUpdateTime: old, newestItemPubdate: NOW - day }), // a new episode: in
+      feed(3, { lastUpdateTime: old, newestItemPublishTime: NOW - day }),
+      feed(4, { lastUpdateTime: NOW - day }), // no episode date: the update time
+    ] }, NOW);
+    expect(shows.map((s) => s.title)).toEqual(['Value 2', 'Value 3', 'Value 4']);
   });
 });
 
@@ -312,17 +327,22 @@ describe('search by source', () => {
     expect(get.mock.calls.every(([, headers]) => headers?.['X-Auth-Key'] === 'K')).toBe(true);
   });
 
-  it('the marks are only a hint: without them the results still come', async () => {
-    const results = await new Discovery({ country: 'gb', key: 'K', secret: 'S' }, directory(() => { throw new Error('down'); })).search('bitcoin', 'podcastindex');
-    expect(results.map((r) => r.value ?? false)).toEqual([false, false]);
+  it('the marks are only a hint: if their lookup fails or is malformed, the results still come', async () => {
+    for (const valued of [() => { throw new Error('down'); }, () => ({ feeds: [null, 7, { url: 'https://example.com/b' }] }), () => ({ feeds: 'x' }), () => null]) {
+      const results = await new Discovery({ country: 'gb', key: 'K', secret: 'S' }, directory(valued)).search('bitcoin', 'podcastindex');
+      expect(results.map((r) => r.title)).toEqual(['A', 'B']);
+    }
+    // Malformed entries in the main results are skipped, not fatal.
+    expect(fromPodcastIndex({ feeds: [null, 'x', { url: 'https://example.com/a', title: 'A' }] }).map((r) => r.title)).toEqual(['A']);
   });
 
-  it('Apple when the switch is off, or without a key', async () => {
-    for (const [config, source] of [[{ key: 'K', secret: 'S' }, 'itunes'], [{}, 'podcastindex'], [{}, undefined]] as const) {
-      const get = directory();
-      const results = await new Discovery({ country: 'gb', ...config }, get).search('bitcoin', source);
-      expect(results.map((r) => r.source)).toEqual(['itunes']);
-      expect(get.mock.calls.some(([url]) => url.includes('podcastindex'))).toBe(false);
-    }
+  it('exactly the source asked for: Apple when asked, even with a key; Podcast Index without a key is refused, never Apple instead', async () => {
+    const get = directory();
+    const results = await new Discovery({ country: 'gb', key: 'K', secret: 'S' }, get).search('bitcoin', 'itunes');
+    expect(results.map((r) => r.source)).toEqual(['itunes']);
+    expect(get.mock.calls.some(([url]) => url.includes('podcastindex'))).toBe(false);
+    const none = directory();
+    await expect(new Discovery({ country: 'gb' }, none).search('bitcoin', 'podcastindex')).rejects.toBeInstanceOf(NoPodcastIndexKey);
+    expect(none).not.toHaveBeenCalled();
   });
 });

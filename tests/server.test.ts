@@ -93,10 +93,20 @@ describe('discovery routes: the page says which source, the key stays here', () 
     await api(req({ host: '127.0.0.1:5177', 'x-sofa-podcasts': '1' }, 'GET', path), res);
     return out;
   };
-  const directory = () => vi.fn(async (url: string) => new Response(JSON.stringify(url.includes('podcastindex') ? { feeds: [{ url: 'https://example.com/pi', title: 'PI' }] } : { results: [{ feedUrl: 'https://example.com/apple', collectionName: 'Apple' }] })));
+  const directory = () => vi.fn(async (url: string, _init?: RequestInit) => new Response(JSON.stringify(url.includes('podcastindex') ? { feeds: [{ url: 'https://example.com/pi', title: 'PI' }] } : { results: [{ feedUrl: 'https://example.com/apple', collectionName: 'Apple' }] })));
   const withKey = { ...env, podcastIndexKey: 'KEY12345', podcastIndexSecret: 'SECRET12345' };
 
-  it('without a key: no Lightning shows (and nothing asked), and Search is Apple whatever the page asks', async () => {
+  it('nothing is contacted until the page asks for an enabled row or a search (no warm-up at start)', async () => {
+    const fetch = directory();
+    vi.stubGlobal('fetch', fetch);
+    try {
+      createApi({ env: withKey, version: 't', allowedHosts: () => HOSTS });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(fetch).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('without a key: no Lightning shows, and no Podcast Index search (never Apple instead); nothing asked', async () => {
     const fetch = directory();
     vi.stubGlobal('fetch', fetch);
     try {
@@ -104,10 +114,36 @@ describe('discovery routes: the page says which source, the key stays here', () 
       const none = await ask(api, '/api/lightning');
       expect(none.status).toBe(404);
       expect(JSON.parse(none.body).error).toMatch(/Podcast Index key/);
+      const pi = await ask(api, '/api/search?q=x&source=podcastindex');
+      expect(pi.status).toBe(404);
       expect(fetch).not.toHaveBeenCalled();
-      const found = await ask(api, '/api/search?q=x&source=podcastindex');
-      expect(JSON.parse(found.body).results.map((r: { source: string }) => r.source)).toEqual(['itunes']);
-      expect(fetch.mock.calls.every(([url]) => String(url).startsWith('https://itunes.apple.com/'))).toBe(true);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('a search must say which source: none, or anything else, is refused and nothing is asked', async () => {
+    const fetch = directory();
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const api = createApi({ env: withKey, version: 't', allowedHosts: () => HOSTS });
+      for (const path of ['/api/search?q=x', '/api/search?q=x&source=', '/api/search?q=x&source=apple', '/api/search?q=x&source=PODCASTINDEX']) {
+        expect((await ask(api, path)).status).toBe(400);
+      }
+      expect(fetch).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('signed Podcast Index requests never follow a redirect (the key would go with it); Apple’s may', async () => {
+    const fetch = directory();
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const api = createApi({ env: withKey, version: 't', allowedHosts: () => HOSTS });
+      await ask(api, '/api/search?q=x&source=podcastindex');
+      await ask(api, '/api/search?q=x&source=itunes');
+      const signed = fetch.mock.calls.filter(([url]) => String(url).includes('podcastindex'));
+      expect(signed.length).toBeGreaterThan(0);
+      for (const [, init] of signed) expect(init).toMatchObject({ redirect: 'error' });
+      const apple = fetch.mock.calls.filter(([url]) => String(url).startsWith('https://itunes.apple.com/'));
+      for (const [, init] of apple) expect(init).toMatchObject({ redirect: 'follow' });
     } finally { vi.unstubAllGlobals(); }
   });
 
@@ -139,7 +175,7 @@ describe('discovery', () => {
     const getJson = vi.fn().mockResolvedValue({ results: [{ feedUrl: 'https://example.com/feed', collectionName: 'Show', artistName: 'Host', artworkUrl600: 'https://example.com/a.jpg' }, { collectionName: 'No feed' }] });
     const d = new Discovery({ country: 'gb' }, getJson);
     expect(d.mode).toBe('itunes');
-    const results = await d.search('bitcoin');
+    const results = await d.search('bitcoin', 'itunes');
     expect(results).toEqual([{ feedUrl: 'https://example.com/feed', title: 'Show', author: 'Host', image: 'https://example.com/a.jpg', source: 'itunes' }]);
     expect(getJson.mock.calls[0]![0]).toContain('itunes.apple.com/search');
   });
@@ -147,7 +183,7 @@ describe('discovery', () => {
   it('uses Podcast Index with a key', async () => {
     const getJson = vi.fn().mockResolvedValue({ feeds: [{ url: 'https://example.com/f', title: 'T', author: 'A', artwork: 'https://example.com/i.png', podcastGuid: 'g' }, { url: 'javascript:alert(1)' }] });
     const d = new Discovery({ country: 'gb', key: 'K', secret: 'S' }, getJson);
-    const results = await d.search('x');
+    const results = await d.search('x', 'podcastindex');
     expect(results).toHaveLength(1);
     expect(results[0]).toMatchObject({ podcastGuid: 'g', source: 'podcastindex' });
     expect(getJson.mock.calls[0]![1]).toHaveProperty('X-Auth-Key', 'K');

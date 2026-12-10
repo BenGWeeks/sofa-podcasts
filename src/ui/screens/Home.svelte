@@ -24,6 +24,10 @@
   charts.enabled = (id) => (id === LIGHTNING_ROW.id ? app.sources.lightning : app.sources.apple);
   /** The first discovery row: the one that says when nothing has come yet. */
   const lead = $derived(charts.shown[0]);
+  /** The first row with shows in it, whichever source it is from: it has the first focus. */
+  const first = $derived(charts.shown.find((r) => r.results.length));
+  /** A row still on its way (nothing in any yet): there is nothing to focus until one comes. */
+  const waiting = $derived(!first && charts.shown.some((r) => r.phase === 'idle' || r.phase === 'loading'));
   const discovery = $derived(!!lead);
   // A row switched on later (the server's config arrives after Home opens, or a switch changes): load it now.
   $effect(() => { if (charts.shown.length) untrack(() => void charts.refresh()); });
@@ -38,7 +42,7 @@
 </script>
 
 <!-- aria-busy until there is something to focus: the App then goes to the first show or episode. -->
-<section aria-busy={!lib.loaded || (fresh && !!lead && !lead.results.length && lead.phase !== 'error')}>
+<section aria-busy={!lib.loaded || (fresh && waiting)}>
   <h1>{greeting}</h1>
   {#if fresh && discovery}<p class="muted intro">Pick a show to listen. Subscribe, and its new episodes appear here first.</p>{/if}
   {#if fresh && !discovery}
@@ -93,11 +97,11 @@
         <h2>{row.title}</h2>
         <Shelf>
           {#each row.results as r, i (r.itunesId ?? r.feedUrl)}
-            <Tile key="home-{row.id}-{r.itunesId ?? r.feedUrl}" autofocus={fresh && row === lead && i === 0} title={r.title} subtitle={r.author} image={r.image} badge={r.feedUrl && lib.isSubscribed(r.feedUrl) ? '✓' : ''} value={!!r.value} onclick={() => void openSummary(r)} />
+            <Tile key="home-{row.id}-{r.itunesId ?? r.feedUrl}" autofocus={fresh && row === first && i === 0} title={r.title} subtitle={r.author} image={r.image} badge={r.feedUrl && lib.isSubscribed(r.feedUrl) ? '✓' : ''} value={!!r.value} onclick={() => void openSummary(r)} />
           {/each}
         </Shelf>
       </div>
-    {:else if row === lead && lib.loaded}
+    {:else if row === lead && lib.loaded && !first}
       <div class="section">
         <h2>{row.title}</h2>
         {#if row.phase === 'error'}

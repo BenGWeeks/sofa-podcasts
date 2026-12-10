@@ -41,16 +41,30 @@ describe('the switches', () => {
     expect([s.apple, s.lightningAvailable, s.lightning, s.search]).toEqual([true, true, true, 'podcastindex']);
   });
 
+  it('Search follows them: Podcast Index while Lightning is on (with a key), else Apple while it is on, else nothing', () => {
+    let key = true;
+    const s = new Sources(storage(), () => key);
+    s.set({ apple: false });
+    expect(s.search).toBe('podcastindex');
+    s.set({ lightning: false });
+    expect(s.search).toBeNull();
+    s.set({ apple: true });
+    expect(s.search).toBe('itunes');
+    s.set({ apple: false, lightning: true });
+    key = false;
+    expect(s.search).toBeNull(); // no key: Lightning can't be on, and Apple is off
+  });
+
   it('are saved on the TV, and read back after a restart; a key that goes away turns Lightning off without forgetting the choice', () => {
     const kept = storage();
     let key = true;
     new Sources(kept, () => key).set({ apple: false, lightning: false });
     const again = new Sources(kept, () => key);
-    expect([again.apple, again.lightning, again.search]).toEqual([false, false, 'itunes']);
+    expect([again.apple, again.lightning, again.search]).toEqual([false, false, null]);
     again.set({ lightning: true });
     key = false;
     const noKey = new Sources(kept, () => key);
-    expect([noKey.lightning, noKey.search]).toEqual([false, 'itunes']);
+    expect([noKey.lightning, noKey.search]).toEqual([false, null]);
     key = true;
     expect(noKey.lightning).toBe(true);
   });
@@ -141,6 +155,23 @@ describe('the screens', () => {
     expect(headings().slice(0, 2)).toEqual(['Trending', 'Lightning shows']);
   });
 
+  it('the first focus goes to the first row with shows in it, Lightning included; Home isn’t busy waiting on Trending', async () => {
+    app.config = config(true);
+    vi.spyOn(api, 'chart').mockImplementation(() => new Promise(() => undefined)); // Trending never answers
+    await home();
+    expect(document.querySelector('section')!.getAttribute('aria-busy')).toBe('false');
+    const focusFirst = [...document.querySelectorAll('[data-autofocus]')].map((e) => e.getAttribute('data-key'));
+    expect(focusFirst).toEqual(['home-lightning-https://example.com/10.xml']);
+  });
+
+  it('Trending failing while Lightning has shows: no “Search for a show” taking the first focus', async () => {
+    app.config = config(true);
+    vi.spyOn(api, 'chart').mockRejectedValue(new Error('down'));
+    await home();
+    expect(byKey('home-retry')).toBeNull();
+    expect([...document.querySelectorAll('[data-autofocus]')].map((e) => e.getAttribute('data-key'))).toEqual(['home-lightning-https://example.com/10.xml']);
+  });
+
   it('both off: Home shows only your own rows', async () => {
     app.config = config(true);
     app.sources.set({ apple: false, lightning: false });
@@ -190,7 +221,7 @@ describe('the screens', () => {
     const search = vi.spyOn(api, 'search').mockResolvedValue(LIGHTNING);
     for (const [key, lightning, source] of [[true, true, 'podcastindex'], [true, false, 'itunes'], [false, true, 'itunes']] as const) {
       app.config = config(key);
-      app.sources.set({ lightning });
+      app.sources.set({ apple: true, lightning });
       search.mockClear();
       component = mount(Search, { target: document.body, props: { query: 'bitcoin' } });
       await settle();
@@ -206,5 +237,28 @@ describe('the screens', () => {
     await settle();
     expect(document.querySelectorAll('[data-value]')).toHaveLength(2);
     expect(text()).toContain('From Podcast Index');
+  });
+
+  it('Search with both sources off: says so and asks no one; a pasted feed address still opens', async () => {
+    const search = vi.spyOn(api, 'search').mockResolvedValue(LIGHTNING);
+    app.config = config(true);
+    app.sources.set({ apple: false, lightning: false });
+    (app.router.current as { kept?: unknown }).kept = undefined; // not the last test's results
+    component = mount(Search, { target: document.body });
+    await settle();
+    expect(byKey('search-off')!.textContent).toBe('Search is off. Turn on a source in Settings, or paste a feed address.');
+    await unmount(component);
+    (app.router.current as { kept?: unknown }).kept = undefined;
+    component = mount(Search, { target: document.body, props: { query: 'bitcoin' } });
+    await settle();
+    expect(search).not.toHaveBeenCalled();
+    expect(byKey('search-off')).not.toBeNull();
+    await unmount(component);
+    (app.router.current as { kept?: unknown }).kept = undefined;
+    const push = vi.spyOn(app.router, 'push').mockImplementation(() => undefined);
+    component = mount(Search, { target: document.body, props: { query: 'https://feeds.example.com/show.xml' } });
+    await settle();
+    expect(push).toHaveBeenCalledWith(expect.objectContaining({ name: 'show', feedUrl: 'https://feeds.example.com/show.xml' }));
+    expect(search).not.toHaveBeenCalled();
   });
 });

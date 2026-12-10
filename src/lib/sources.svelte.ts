@@ -1,10 +1,11 @@
 /**
  * Where discovery comes from, switched in Settings → Discovery and kept on this TV (in the app's
- * own browser profile):
- * - Apple charts: Home's Trending and category rows from Apple. On unless switched off.
- * - Lightning shows (Podcast Index): Home's row of value-enabled shows, and search through
- *   Podcast Index. Only with a Podcast Index key on the server; then on unless switched off.
- * With both off, Home shows only your own rows, and search uses Apple.
+ * own browser profile). A source switched off is never contacted, by the page or the server.
+ * - Apple Podcasts (charts and search): Home's Trending and category rows, and Search while
+ *   Lightning shows are off. On unless switched off.
+ * - Lightning shows (Podcast Index): Home's row of value-enabled shows, and Search. Only with a
+ *   Podcast Index key on the server; then on unless switched off.
+ * With both off, Home shows only your own rows, and Search only opens pasted feed addresses.
  */
 import type { DiscoverySource } from '../../shared/api.ts';
 
@@ -37,8 +38,8 @@ export class Sources {
   /** A Podcast Index key is set, so the Lightning switch can be used. */
   get lightningAvailable(): boolean { return this.#hasKey(); }
   get lightning(): boolean { return this.#hasKey() && (this.#saved.lightning ?? true); }
-  /** Search uses Podcast Index while the Lightning switch is on, otherwise Apple. */
-  get search(): DiscoverySource { return this.lightning ? 'podcastindex' : 'itunes'; }
+  /** Search uses Podcast Index while the Lightning switch is on, else Apple while it is on, else nothing. */
+  get search(): DiscoverySource | null { return this.lightning ? 'podcastindex' : this.apple ? 'itunes' : null; }
 
   set(change: Saved): void {
     this.#saved = { ...this.#saved, ...change };

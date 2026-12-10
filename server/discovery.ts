@@ -67,6 +67,7 @@ export function fromPodcastIndex(json: unknown): PodcastSummary[] {
   const feeds = (json as { feeds?: unknown[] })?.feeds;
   if (!Array.isArray(feeds)) return [];
   return unique(feeds.flatMap((f) => {
+    if (!f || typeof f !== 'object') return [];
     const r = f as Record<string, unknown>;
     const feedUrl = httpsOrEmpty(str(r.url));
     if (!feedUrl || r.dead === 1) return [];
@@ -93,14 +94,18 @@ const hasValueBlock = (v: unknown): boolean => {
 
 /**
  * `/podcasts/bytag?podcast-value`: value feeds, most popular first. Kept in that order: those
- * still alive, in English (or with no language given) and updated in the last 60 days.
+ * still alive, in English (or with no language given) and recent: the newest episode's date when
+ * Podcast Index gives one (`newestItemPubdate` or `newestItemPublishTime`), otherwise the feed's
+ * `lastUpdateTime` (when the feed last changed, which may not be a new episode), in the last 60
+ * days. `bytag` documents only `lastUpdateTime`.
  */
 export function lightningShows(json: unknown, nowSeconds: number, size = CHART_SIZE): PodcastSummary[] {
   const feeds = (json as { feeds?: unknown[] } | null)?.feeds;
   if (!Array.isArray(feeds)) return [];
   const live = feeds.filter((f) => {
     const r = (f ?? {}) as Record<string, unknown>;
-    const updated = typeof r.lastUpdateTime === 'number' ? r.lastUpdateTime : 0;
+    const time = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+    const updated = time(r.newestItemPubdate) || time(r.newestItemPublishTime) || time(r.lastUpdateTime);
     const lang = str(r.language).toLowerCase();
     return hasValueBlock(r.value) && r.dead !== 1 && nowSeconds - updated < LIGHTNING_RECENT_S && (!lang || lang.startsWith('en'));
   });
@@ -173,6 +178,8 @@ export class Discovery {
   #charts: ChartStore;
   /** Chart refreshes under way, so several requests share one. */
   #refreshing = new Map<string, Promise<PodcastSummary[]>>();
+  /** Charts whose missing feed addresses are being looked up (see refreshChart). */
+  #filling = new Map<string, Promise<PodcastSummary[]>>();
 
   constructor(config: DiscoveryConfig, getJson: GetJson, now: () => number = () => Math.floor(Date.now() / 1000), charts: ChartStore = new MemoryChartStore()) {
     this.#charts = charts;
@@ -191,16 +198,19 @@ export class Discovery {
   }
 
   /**
-   * Search one source: Podcast Index only with a key, and only when asked for (the page asks
-   * while its Lightning switch is on); otherwise Apple. Podcast Index's results don't say which
-   * feeds have a value block, so the same search limited to those (`val=any`) marks them.
+   * Search exactly the source asked for (the page asks for the one its switches allow), never
+   * another: Podcast Index only with a key. Its results don't say which feeds have a value
+   * block, so the same search limited to those (`val=any`) marks them, as best it can: if that
+   * fails, the results come unmarked.
    */
-  async search(query: string, source: DiscoverySource = this.mode): Promise<PodcastSummary[]> {
+  async search(query: string, source: DiscoverySource): Promise<PodcastSummary[]> {
+    if (source === 'podcastindex' && this.mode !== 'podcastindex') throw new NoPodcastIndexKey();
     const q = query.trim().slice(0, 200);
     if (!q) return [];
-    if (source === 'podcastindex' && this.mode === 'podcastindex') {
+    if (source === 'podcastindex') {
       const term = `/search/byterm?q=${encodeURIComponent(q)}&max=40`;
-      const [all, valued] = await Promise.all([this.#pi(term), this.#pi(`${term}&val=any`).then(fromPodcastIndex, () => [])]);
+      const marks = this.#pi(`${term}&val=any`).then(fromPodcastIndex).catch((): PodcastSummary[] => []);
+      const [all, valued] = await Promise.all([this.#pi(term), marks]);
       const tippable = new Set(valued.map((r) => r.feedUrl));
       return fromPodcastIndex(all).map((r) => (tippable.has(r.feedUrl) ? { ...r, value: true as const } : r));
     }
@@ -221,9 +231,15 @@ export class Discovery {
     return saved.results;
   }
 
-  /** Fetch a chart from the first source that answers with one, and save it. */
+  /**
+   * Fetch a chart from the first source that answers with one, and save it. While its missing feed
+   * addresses are still being looked up, that lookup is the refresh: no second one starts, so an
+   * older lookup can never save over a newer chart.
+   */
   refreshChart(id: ChartId): Promise<PodcastSummary[]> {
     const key = this.#key(id);
+    const filling = this.#filling.get(key);
+    if (filling) return filling;
     let job = this.#refreshing.get(key);
     if (!job) {
       job = this.#fetchChart(id).finally(() => this.#refreshing.delete(key));
@@ -247,7 +263,12 @@ export class Discovery {
         if (!results.length) continue;
         this.#save(id, results);
         // Feed addresses that are still missing are looked up behind it: opening a show works without.
-        if (results.some((r) => !r.feedUrl)) void this.#fillFeeds(id, results);
+        if (results.some((r) => !r.feedUrl)) {
+          const key = this.#key(id);
+          const fill = this.#fillFeeds(id, results).finally(() => this.#filling.delete(key));
+          this.#filling.set(key, fill);
+          void fill;
+        }
         return results;
       } catch (e) { failure = e; }
     }
@@ -271,14 +292,19 @@ export class Discovery {
     return new Map(found.flatMap((r) => (r.itunesId ? [[r.itunesId, r.feedUrl] as const] : [])));
   }
 
-  async #fillFeeds(id: ChartId, results: PodcastSummary[]): Promise<void> {
+  /** Look up the chart's missing feed addresses and save it with them; the list it ends with. */
+  async #fillFeeds(id: ChartId, results: PodcastSummary[]): Promise<PodcastSummary[]> {
     try {
       const missing = results.flatMap((r) => (!r.feedUrl && r.itunesId ? [r.itunesId] : []));
       const feeds = await this.#lookup(missing);
-      if (!feeds.size && missing.length > 5) return; // an empty answer, not a page of feedless shows
+      if (!feeds.size && missing.length > 5) return results; // an empty answer, not a page of feedless shows
       // Shows Apple lists without a public feed (subscriber-only ones) can't be played here: leave them out.
-      this.#save(id, results.map((r) => (r.feedUrl ? r : { ...r, feedUrl: feeds.get(r.itunesId!) ?? '' })).filter((r) => r.feedUrl));
-    } catch { /* tried again with the next request */ }
+      const filled = results.map((r) => (r.feedUrl ? r : { ...r, feedUrl: feeds.get(r.itunesId!) ?? '' })).filter((r) => r.feedUrl);
+      // Never an empty chart in place of one with shows in it.
+      if (!filled.length) return results;
+      this.#save(id, filled);
+      return filled;
+    } catch { return results; /* tried again with the next request */ }
   }
 
   /** The feed address of a chart entry that came without one. '' if Apple knows none. */
@@ -312,17 +338,5 @@ export class Discovery {
       this.#refreshing.set(LIGHTNING_KEY, job);
     }
     return job;
-  }
-
-  /**
-   * At server start (the TV logs in, the network may not be up yet): get every chart, so Home has
-   * them before anyone looks. Tries again for a few minutes while any is missing.
-   */
-  async warm(tries = 8, waitMs = 20_000): Promise<void> {
-    for (let i = 0; i < tries; i++) {
-      const done = await Promise.allSettled([...CHARTS.map((c) => this.chart(c.id)), ...(this.mode === 'podcastindex' ? [this.lightning()] : [])]);
-      if (done.every((d) => d.status === 'fulfilled')) return;
-      await new Promise<void>((resolve) => { setTimeout(resolve, waitMs).unref(); });
-    }
   }
 }

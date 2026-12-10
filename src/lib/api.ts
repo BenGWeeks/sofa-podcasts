@@ -16,7 +16,7 @@ async function get(path: string, init: RequestInit = {}): Promise<Response> {
 
 export const api = {
   config: async (): Promise<ServerConfig> => (await get('/api/config')).json(),
-  search: async (q: string, source: DiscoverySource = 'itunes'): Promise<PodcastSummary[]> => ((await (await get(`/api/search?q=${encodeURIComponent(q)}&source=${source}`)).json()) as { results: PodcastSummary[] }).results,
+  search: async (q: string, source: DiscoverySource): Promise<PodcastSummary[]> => ((await (await get(`/api/search?q=${encodeURIComponent(q)}&source=${source}`)).json()) as { results: PodcastSummary[] }).results,
   /** Home's Lightning shows (the server has a Podcast Index key). */
   lightning: async (): Promise<PodcastSummary[]> => ((await (await get('/api/lightning')).json()) as { results: PodcastSummary[] }).results,
   chart: async (id: ChartId): Promise<PodcastSummary[]> => ((await (await get(`/api/trending?chart=${id}`)).json()) as { results: PodcastSummary[] }).results,

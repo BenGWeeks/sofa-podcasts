@@ -28,18 +28,25 @@ It is its own app with its own design, and is not affiliated with any other podc
   Library has Up next and your shows.
 - **Media keys.** Play/pause, next/previous and seek work through the browser's Media Session,
   which is also how Sofa's "now playing" (and Nod.ie) sees what's playing, over MPRIS.
-- **Discovery**, two switches in Settings → Discovery, saved on the TV:
-  - **Apple charts** (on unless switched off): Home's Trending and category rows, from Apple's
-    keyless charts for `PODCAST_COUNTRY`.
+- **Discovery**, two switches in Settings → Discovery, saved on the TV. A source switched off is
+  never contacted, by the page or by the server (which fetches nothing at start: only what Home
+  or Search asks for).
+  - **Apple Podcasts (charts and search)** (on unless switched off): Home's Trending and category
+    rows, from Apple's keyless charts for `PODCAST_COUNTRY`, and Search while Lightning shows are
+    off.
   - **Lightning shows (Podcast Index)**: with a [Podcast Index](https://podcastindex.org) key,
     on unless switched off; without one, Settings says "Needs a Podcast Index key". A Home row of
     shows whose feeds carry a `podcast:value` block, so they can be tipped, like Fountain's: the
     most popular such feeds (`/podcasts/bytag?podcast-value`) that are live, in English and
-    published in the last 60 days, each card with a small bolt. While it is on, Search uses
-    Podcast Index and marks the value-enabled results with the bolt; otherwise Search uses
-    Apple's keyless iTunes Search API.
+    recent (the newest episode in the last 60 days when Podcast Index gives its date; `bytag`
+    documents only `lastUpdateTime`, when the feed last changed, which is used otherwise), each
+    card with a small bolt. While it is on, Search uses Podcast Index and marks the
+    value-enabled results with the bolt (as best it can: a failed marking lookup leaves them
+    unmarked).
 
-  With both off, Home shows only your own rows: continue listening, new episodes and your shows.
+  With both off, Home shows only your own rows (continue listening, new episodes and your
+  shows), and Search says "Search is off. Turn on a source in Settings, or paste a feed
+  address.": a pasted feed address still opens.
   The last good charts and Lightning shows are kept on disk and shown at once, so Home works
   when a directory doesn't answer. A feed address typed into Search opens that feed. The bolt is
   only a hint from the directory: tipping, where unlocked, reads who to pay from the feed itself.
@@ -88,10 +95,11 @@ screen. Never commit `.env`.
 3. Restart the server. Settings → Discovery now has a "Lightning shows (Podcast Index)" switch,
    on, and Settings → About says "Search via Podcast Index".
 
-The key and secret stay on the local server, which signs each request: neither is ever sent to
-the page, which is told only whether a key is set. Without a key, search uses Apple's iTunes
-Search API. The charts always come from Apple's iTunes RSS feeds for `PODCAST_COUNTRY` (default
-`gb`), then Apple's newer marketing feed if that fails.
+The key and secret stay on the local server, which signs each request and never lets a signed
+request follow a redirect (the key would go with it): neither is ever sent to the page, which
+is told only whether a key is set. Without a key, search uses Apple's iTunes Search API (while
+its switch is on). The charts always come from Apple's iTunes RSS feeds for `PODCAST_COUNTRY`
+(default `gb`), then Apple's newer marketing feed if that fails.
 
 ### A wallet for boosts and streaming sats (not in this version)
 
@@ -329,8 +337,8 @@ music player.
 `server/` is a small Node server with no dependencies of its own. It serves `dist/` and an
 API for the page, on 127.0.0.1 only:
 
-- `/api/search?q=&source=`: Podcast Index (signed here; only with a key, and only when the page
-  asks, while its Lightning switch is on) or Apple. `/api/trending?chart=`, `/api/feed-url?id=`:
+- `/api/search?q=&source=`: exactly the source the page names (`podcastindex`, only with a key,
+  or `itunes`); none or any other is refused, never assumed. `/api/trending?chart=`, `/api/feed-url?id=`:
   Apple. `/api/lightning`: the Lightning shows (404 without a key). The last good charts and
   Lightning shows are saved in `~/.config/sofa-podcasts/charts.json`.
 - `/api/fetch?url=`: feeds, chapters, transcripts, OPML and Lightning-address lookups, which

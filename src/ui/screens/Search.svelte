@@ -14,7 +14,7 @@
   // The screen is rebuilt for each new deep link, so the first query is all it needs.
   const initial = untrack(() => query);
   /** Back from a result: the same words, the same results (and the App focuses the same one). */
-  interface Kept { text: string; searched: string; results: PodcastSummary[]; phase: 'idle' | 'loading' | 'ready' | 'error' }
+  interface Kept { text: string; searched: string; results: PodcastSummary[]; phase: 'idle' | 'loading' | 'ready' | 'error' | 'off' }
   const entry = untrack(() => app.router.current);
   const kept = untrack(() => entry.kept) as Kept | undefined;
   let text = $state(kept?.text ?? initial);
@@ -40,8 +40,10 @@
     try {
       // A pasted feed address opens that feed directly.
       if (/^https?:\/\//i.test(term)) { openShow(term); phase = 'idle'; return; }
-      // Podcast Index while the Lightning switch is on (with a key), otherwise Apple.
-      const found = await api.search(term, app.sources.search);
+      // Podcast Index while the Lightning switch is on (with a key), else Apple while it is on.
+      const source = app.sources.search;
+      if (!source) { phase = 'off'; return; }
+      const found = await api.search(term, source);
       if (mine !== latest) return;
       results = found;
       phase = 'ready';
@@ -56,7 +58,7 @@
   // A deep link (/?q=…) searches straight away.
   // So does coming back to a search that had not finished.
   if (!kept && initial) void run(initial);
-  else if (kept && (kept.phase === 'loading' || kept.phase === 'error')) void run(kept.searched);
+  else if (kept && (kept.phase === 'loading' || kept.phase === 'error' || kept.phase === 'off')) void run(kept.searched);
 
   function listen() {
     if (app.router.dialogs.length) return; // already listening
@@ -77,6 +79,8 @@
       <p class="muted">Searching for “{searched}”…</p>
     {:else if phase === 'error'}
       <p class="muted">Search failed: {error}</p>
+    {:else if phase === 'off'}
+      <p class="muted" data-key="search-off">Search is off. Turn on a source in Settings, or paste a feed address.</p>
     {:else if phase === 'ready'}
       <h2>{results.length ? `Shows for “${searched}”` : `Nothing found for “${searched}”`}</h2>
       {#if results.length}<p class="muted small from">From {results[0]!.source === 'podcastindex' ? 'Podcast Index' : 'Apple Podcasts'}{#if results.some((r) => r.value)} · the bolt marks shows you can tip{/if}</p>{/if}
@@ -85,6 +89,8 @@
           <Tile key="res-{r.feedUrl}" autofocus={i === 0} title={r.title} subtitle={r.author} image={r.image} value={!!r.value} onclick={() => void openSummary(r)} />
         {/each}
       </Grid>
+    {:else if !app.sources.search}
+      <p class="muted" data-key="search-off">Search is off. Turn on a source in Settings, or paste a feed address.</p>
     {:else}
       <p class="muted">{app.config.dictation ? 'Press the microphone and say a show, a host or a topic, or type it and choose Search.' : 'Type a show, a host or a topic, then choose Search.'} You can also type or paste a feed address.</p>
     {/if}

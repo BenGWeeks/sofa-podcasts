@@ -159,8 +159,8 @@
   <div class="group">
     <h2>Discovery</h2>
     <div class="item">
-      <div><h3>Apple charts</h3>
-        <p class="muted small">Trending, News, Comedy and more on Home, from Apple Podcasts.</p>
+      <div><h3>Apple Podcasts (charts and search)</h3>
+        <p class="muted small">Trending, News, Comedy and more on Home, and Search while Lightning shows are off.</p>
       </div>
       <button class="btn" class:on={app.sources.apple} data-focusable data-key="src-apple" aria-pressed={app.sources.apple} onclick={() => app.sources.set({ apple: !app.sources.apple })}>{app.sources.apple ? 'On' : 'Off'}</button>
     </div>
@@ -169,7 +169,7 @@
         {#if app.sources.lightningAvailable}
           <p class="muted small">A row of shows whose feeds carry Lightning payment details, so they can be tipped. While this is on, Search uses Podcast Index too.</p>
         {:else}
-          <p class="muted small">Add <code>PODCASTINDEX_API_KEY</code> and <code>PODCASTINDEX_API_SECRET</code> to <code>.env</code> on the TV PC, then restart. Search uses Apple meanwhile.</p>
+          <p class="muted small">Add <code>PODCASTINDEX_API_KEY</code> and <code>PODCASTINDEX_API_SECRET</code> to <code>.env</code> on the TV PC, then restart.</p>
         {/if}
       </div>
       {#if app.sources.lightningAvailable}
@@ -178,7 +178,7 @@
         <span class="pill needs" data-key="src-lightning-needs">Needs a Podcast Index key</span>
       {/if}
     </div>
-    {#if !app.sources.apple && !app.sources.lightning}<p class="muted small note">Both off: Home shows only your own shows, and Search uses Apple.</p>{/if}
+    {#if !app.sources.apple && !app.sources.lightning}<p class="muted small note">Both off: Home shows only your own shows, and Search only opens a pasted feed address. Neither source is contacted.</p>{/if}
   </div>
 
   {#if PAYMENTS}
@@ -252,7 +252,7 @@
       <div class="app">
         <img class="mark" src="/icon.svg" alt="" />
         <div><h3>Sofa Podcasts {VERSION}</h3>
-          <p class="muted small">Search via {app.sources.search === 'podcastindex' ? 'Podcast Index' : 'Apple Podcasts'}{app.sources.lightningAvailable ? '' : ' (add a Podcast Index key for Lightning shows)'}{app.serverOk ? '' : ' · the local server is not answering'}</p>
+          <p class="muted small">Search via {app.sources.search === 'podcastindex' ? 'Podcast Index' : app.sources.search === 'itunes' ? 'Apple Podcasts' : 'nothing (both sources are off)'}{app.sources.lightningAvailable ? '' : ' (add a Podcast Index key for Lightning shows)'}{app.serverOk ? '' : ' · the local server is not answering'}</p>
           <p class="muted small">Open standards: RSS, OPML and Podcasting 2.0. MIT licence.</p>
         </div>
       </div>

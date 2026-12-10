@@ -52,7 +52,8 @@ export function createApi(deps: ApiDeps) {
   const payments = deps.payments ?? PAYMENTS;
   const fetchText = deps.fetchText ?? safeFetchText;
   const getJson = async (url: string, headers?: Record<string, string>, timeoutMs = 15_000) => {
-    const res = await fetch(url, { headers: headers ?? {}, signal: AbortSignal.timeout(timeoutMs) });
+    // A signed request (Podcast Index's key in its headers) never follows a redirect: the key stays with it.
+    const res = await fetch(url, { headers: headers ?? {}, signal: AbortSignal.timeout(timeoutMs), redirect: headers ? 'error' : 'follow' });
     if (!res.ok) throw new Error(`Directory answered ${res.status}`);
     return res.json() as Promise<unknown>;
   };
@@ -86,8 +87,11 @@ export function createApi(deps: ApiDeps) {
         }
         case '/api/search': {
           // The page says which source its switches allow; Podcast Index still needs a key.
+          // Exactly the source the page's switches allow: none is assumed.
           const source = url.searchParams.get('source');
-          send(res, 200, { results: await discovery.search(url.searchParams.get('q') ?? '', source === 'podcastindex' || source === 'itunes' ? source : undefined) });
+          if (source !== 'podcastindex' && source !== 'itunes') { send(res, 400, { error: 'Which source to search?' }); return true; }
+          if (source === 'podcastindex' && discovery.mode !== 'podcastindex') { send(res, 404, { error: new NoPodcastIndexKey().message }); return true; }
+          send(res, 200, { results: await discovery.search(url.searchParams.get('q') ?? '', source) });
           return true;
         }
         case '/api/lightning':
@@ -158,5 +162,5 @@ export function createApi(deps: ApiDeps) {
       return true;
     }
   }
-  return Object.assign(handle, { warm: () => discovery.warm() });
+  return handle;
 }
