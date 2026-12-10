@@ -4,7 +4,7 @@
  */
 import type { ServerConfig } from '../../shared/api.ts';
 import { AUTO_STATUS, WALLET } from '../../shared/features.ts';
-import { api, payApi } from './api.ts';
+import { api, walletApi } from './api.ts';
 import { idbKV } from './kv.ts';
 import { TipFeeds } from './feed/tip-feeds.ts';
 import { Library } from './library/library.svelte.ts';
@@ -151,7 +151,7 @@ class App {
   /** Locked off in the build: the server is never asked. */
   async refreshWallet(): Promise<void> {
     if (!WALLET) return;
-    try { this.wallet = await payApi.wallet(); } catch { /* keep what we had */ }
+    try { this.wallet = await walletApi.wallet(); } catch { /* keep what we had */ }
   }
 
   /** Apply what a payment call returned, or say why it failed. */
@@ -174,12 +174,12 @@ class App {
 
   async prepareBoost(req: BoostRequest): Promise<PreparedPayment> {
     if (!WALLET) throw new Error('This version of Sofa Podcasts cannot pay from a wallet');
-    return payApi.prepareBoost(req);
+    return walletApi.prepareBoost(req);
   }
 
   async confirmBoost(confirmId: string): Promise<PaymentResult> {
     if (!WALLET) throw new Error('This version of Sofa Podcasts cannot pay from a wallet');
-    try { return await payApi.confirmBoost(confirmId); } finally { void this.refreshWallet(); }
+    try { return await walletApi.confirmBoost(confirmId); } finally { void this.refreshWallet(); }
   }
 
   #onTick(p: Player): void {

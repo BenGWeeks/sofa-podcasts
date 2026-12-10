@@ -72,7 +72,19 @@ beforeAll(async () => {
 });
 afterAll(() => unmount(component));
 beforeEach(async () => {
-  if (app.router.current.screen.name !== 'home' || app.router.stack.length > 1 || app.router.dialogs.length) { app.router.openTab({ name: 'home' }); await settle(); }
+  if (app.router.current.screen.name !== 'home' || app.router.stack.length > 1 || app.router.dialogs.length) {
+    // Going to Home drops the screens' history entries (history.go, which a browser does a moment
+    // later). Wait for it: under a busy test run it can come after the next test's own steps, and
+    // then their history no longer matches the screens.
+    const extra = app.router.stack.length - 1 + app.router.dialogs.length;
+    const popped = extra > 0 ? new Promise<void>((done, fail) => {
+      const timer = setTimeout(() => fail(new Error('Going to Home never went back in history')), 5000);
+      addEventListener('popstate', () => { clearTimeout(timer); done(); }, { once: true });
+    }) : null;
+    app.router.openTab({ name: 'home' });
+    if (popped) await popped;
+    await settle();
+  }
   app.toasts = [];
   dictated = [];
 });

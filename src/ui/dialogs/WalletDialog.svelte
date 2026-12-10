@@ -7,7 +7,7 @@
    * word (it renews the page every second, and the server closes it after a few seconds without).
    */
   import { onMount } from 'svelte';
-  import { payApi } from '../../lib/api.ts';
+  import { walletApi } from '../../lib/api.ts';
   import { app } from '../../lib/app.svelte.ts';
   import type { WalletStatus } from '../../../shared/payments.ts';
   import QrCode from '../parts/QrCode.svelte';
@@ -41,8 +41,8 @@
     outcome = 'checking';
     concluding = false;
     try {
-      const reply = await payApi.openPairing();
-      if (gone) { if (reply.ok) void payApi.closePairing(reply.session).catch(() => undefined); return; }
+      const reply = await walletApi.openPairing();
+      if (gone) { if (reply.ok) void walletApi.closePairing(reply.session).catch(() => undefined); return; }
       if (reply.ok) { url = reply.url; expiresAt = reply.expiresAt; session = reply.session; renewedAt = performance.now(); } else problem = reply.message;
     } catch (e) {
       if (!gone) problem = (e as Error).message;
@@ -55,7 +55,7 @@
     if (gone) return;
     gone = true;
     url = '';
-    if (session) void payApi.closePairing(session).catch(() => undefined);
+    if (session) void walletApi.closePairing(session).catch(() => undefined);
   }
 
   /** The wallet added just in time is a success, not "nothing was added". */
@@ -79,9 +79,9 @@
     outcome = 'checking';
     const closing = session;
     try {
-      await payApi.closePairing(closing);
+      await walletApi.closePairing(closing);
       if (session === closing) session = ''; // closed: stop() needn't close it again
-      const status = await payApi.wallet();
+      const status = await walletApi.wallet();
       if (gone) return;
       if (status.configured) added(status); else outcome = 'none';
     } catch { if (!gone) outcome = 'unknown'; }
@@ -102,7 +102,7 @@
       if (performance.now() - renewedAt > LEASE_MS) { ended = true; void conclude(); return; }
       try {
         const asked = session;
-        const status = await payApi.renewPairing(asked);
+        const status = await walletApi.renewPairing(asked);
         if (gone || asked !== session) return;
         // The page has gone without a wallet (its lease ran out after a stall, say): offer a new code now.
         if (!status.configured) { if (status.pairing) renewedAt = performance.now(); else { ended = true; void conclude(); } return; }
