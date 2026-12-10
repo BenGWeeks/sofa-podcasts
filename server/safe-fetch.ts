@@ -44,6 +44,8 @@ export interface PinnedResponse {
   headers: IncomingHttpHeaders;
   /** The body, decompressed. */
   body: Readable;
+  /** How many Content-Type header fields came (Node's `headers` keeps only the first). */
+  contentTypeFields?: number;
 }
 
 export type PinnedRequest = (target: CheckedUrl, options: { headers: Record<string, string>; signal: AbortSignal }) => Promise<PinnedResponse>;
@@ -70,7 +72,8 @@ export const requestPinned: PinnedRequest = ({ url, addresses }, { headers, sign
     const decoder = encoding === 'gzip' || encoding === 'x-gzip' ? createGunzip() : encoding === 'br' ? createBrotliDecompress() : null;
     // A failure on the way (either stream) ends the body with that error, for whoever reads it.
     const body: Readable = decoder ? pipeline(res, decoder, () => undefined) : res;
-    resolve({ status: res.statusCode ?? 0, headers: res.headers, body });
+    const contentTypeFields = res.rawHeaders.filter((_, i) => i % 2 === 0).filter((name) => name.toLowerCase() === 'content-type').length;
+    resolve({ status: res.statusCode ?? 0, headers: res.headers, body, contentTypeFields });
   });
   req.on('error', reject);
   // An answer that is no answer ("101 Switching Protocols", or just hanging up): never wait for more.
@@ -148,6 +151,8 @@ export async function safeFetchText(raw: string, options: SafeFetchOptions = {})
       const contentType = res.headers['content-type'] ?? 'application/octet-stream';
       const bytes = Buffer.concat(chunks);
       let body: string;
+      // Two Content-Type fields: which one is meant can't be known.
+      if (options.utf8Only && (res.contentTypeFields ?? 0) > 1) throw new FetchRefused('The feed has two Content-Types');
       try { body = options.utf8Only ? strictUtf8(bytes, contentType) : decodeText(bytes, contentType); } catch (e) {
         throw e instanceof NotUtf8 ? new FetchRefused(e.message) : e;
       }

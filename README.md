@@ -94,6 +94,10 @@ there is no budget for this: every payment is approved on the phone.
   The screen says who and where, next to the amount: "Boost to Alice (alice@example.com)". A
   show whose recipients are all keysend nodes can't be paid this way: the screen says "This
   show needs a connected wallet" and offers Add wallet.
+- **The trust model: the feed's publisher decides who gets paid for their show.** The TV never
+  takes recipients from another feed, pays nothing when it can't tell which item is meant, and
+  shows who will be paid before anything is. What a publisher contradicts in their own feed
+  (two items sharing an audio file, an XHTML guid beside a real one) is accepted as theirs.
 - **Who to pay comes only from the feed, read again when Boost opens.** The TV fetches the feed
   through its own route (`/api/payment-details`: https on every hop, a redirect to http refused
   before it is followed) and reads it there and then, and both the QR code and the wallet use
@@ -102,7 +106,8 @@ there is no budget for this: every payment is approved on the phone.
   library's leniency:
   - The feed must be UTF-8 and say nothing else (a UTF-8 byte order mark or none; an XML
     declaration, `<?xml` and whitespace at the very start, naming UTF-8 or no encoding; a
-    Content-Type, read structurally, with one `charset` of utf-8 or none), decoded strictly. It is then
+    Content-Type, read structurally, with one readable `charset` of utf-8 or none, and only one
+    Content-Type field), decoded strictly. It is then
     parsed exactly as received as XML: any error (an unescaped `&`, an undeclared prefix, even
     whitespace before the declaration) and nothing is paid. No HTML recovery, no repairs.
   - Names are exact: `podcast:value` and `podcast:valueRecipient` count only in the namespace
@@ -111,14 +116,13 @@ there is no budget for this: every payment is approved on the phone.
     and `enclosure` must be direct children in no namespace. Anything else is ignored. An item
     with two guids or two enclosures, or more than one value block on the item or on the
     channel (both counted before either is used), pays nothing.
-  - The episode is the one item, among all the feed's items (not only the 300 the library
-    shows), whose one `guid` is the opened episode's saved guid **and** whose one `enclosure`
-    `url` is its saved audio address, exactly. Nothing the library decided about which item is
-    which is trusted: an id it made from an audio address, or a guid it read leniently, can't
-    pick a different item, since the audio must match too. If there is no such single item (or
-    its payment details are given more than once, on it or the channel), the TV says "This
-    episode can't be tipped from here." A saved guid as long as the library keeps (1,000
-    characters, so possibly cut short) never picks an item.
+  - The episode is found by its guid first: exactly one item among all the feed's items (not
+    only the 300 the library shows) may have the opened episode's saved guid (compared trimmed,
+    otherwise exact, as the library saves it). Only then must that item's one `enclosure` `url`
+    be the opened episode's saved audio address, exactly. If not (no such item, two or more, or
+    other audio, or payment details given more than once, on the item or the channel), the TV
+    says "This episode can't be tipped from here." A saved guid as long as the library keeps
+    (1,000 characters, so possibly cut short) never picks an item.
 
   Meanwhile it says "Checking payment details…" and offers no way to pay. If any of that fails,
   it says "Couldn't check this episode's payment details. Try again." and offers Try again.

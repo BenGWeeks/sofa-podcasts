@@ -50,7 +50,7 @@ describe('the episode’s payment details, read strictly', () => {
     expect(paymentDetails(now, { guid: saved.guid, audioUrl: saved.enclosure.url })).toEqual({ found: false, reason: 'ambiguous' });
     // And a guid-less item is never found by its audio address alone.
     const guidless = feed(`<item><title>Another</title><enclosure url="${URL_GUID}" type="audio/mpeg"/>${GUEST}</item>`);
-    expect(paymentDetails(guidless, { guid: URL_GUID, audioUrl: URL_GUID })).toEqual({ found: false, reason: 'ambiguous' });
+    expect(paymentDetails(guidless, { guid: URL_GUID, audioUrl: URL_GUID })).toEqual({ found: false, reason: 'not-found' });
   });
 
   it('HIGH: a guid the library read leniently (XHTML, or GUID in capitals) can’t pick another item with that real guid', () => {
@@ -58,8 +58,20 @@ describe('the episode’s payment details, read strictly', () => {
       const xml = feed(`<item><title>Mine</title>${lenient}<enclosure url="${audio(1)}" type="audio/mpeg"/>${GUEST}</item>` + item('g', block('Other'), 2));
       const saved = parseFeed(xml, FEED_URL).episodes.find((e) => e.enclosure.url === audio(1));
       const identity = { guid: saved?.guid ?? 'g', audioUrl: audio(1) };
-      expect(paymentDetails(xml, identity)).toEqual({ found: false, reason: 'ambiguous' });
+      expect(paymentDetails(xml, identity)).toMatchObject({ found: false });
     }
+  });
+
+  it('the guid must be unique first: an episode moved to new audio, and a reissue kept its old guid and audio, pays nothing', () => {
+    // Saved: guid g, audio 1. Now: the episode (guid g) on audio 2, and a reissue with guid g on audio 1.
+    const xml = feed(`<item><title>Moved</title><guid>g</guid><enclosure url="${audio(2)}" type="audio/mpeg"/>${block('Moved')}</item>`
+      + `<item><title>Reissue</title><guid>g</guid><enclosure url="${audio(1)}" type="audio/mpeg"/>${block('Reissue')}</item>`);
+    expect(paymentDetails(xml, opened('g', 1))).toEqual({ found: false, reason: 'ambiguous' });
+  });
+
+  it('the guid is compared trimmed, otherwise exactly (as the library saves it)', () => {
+    expect(addressOf(paymentDetails(feed(item('  g\n', GUEST)), opened('g')))).toEqual(['guest@pay.example.com']);
+    expect(paymentDetails(feed(item('G', GUEST)), opened('g'))).toEqual({ found: false, reason: 'not-found' });
   });
 
   it('a podcast:value bound to another namespace is not a payment block: never preferred to the real one', () => {

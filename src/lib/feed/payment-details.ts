@@ -9,13 +9,18 @@
  *   no namespace; a `value` and its `valueRecipient`s in the podcast namespace, exactly
  *   `https://podcastindex.org/namespace/1.0` (case counts, prefixes don't). Only direct children
  *   count: of the channel for the show, of the item for the episode. Anything else is ignored;
- * - the episode is the one item, among all the feed's items (before any display limit), whose
- *   one `guid` is the opened episode's saved guid and whose one `enclosure` `url` is its saved
- *   audio address, exactly. Both must match, so a guid the library guessed (an audio address, or
- *   one it read leniently) can't pick a different item. A saved guid that may have been cut
- *   short (as long as the library keeps) never picks one;
+ * - the episode is found by its guid first: exactly one item in the whole feed (before any
+ *   display limit) may have that `guid` (compared trimmed, otherwise exact, as the library saves
+ *   it); none, or two or more, and nothing is paid. Only then must that item's one `enclosure`
+ *   `url` be the opened episode's saved audio address, exactly. A saved guid that may have been
+ *   cut short (as long as the library keeps) never picks one;
  * - an item, or the channel, with more than one value block pays nothing: which one is meant
  *   can't be known.
+ *
+ * The trust model: the feed's publisher decides who gets paid for their show. Recipients are
+ * never taken from another feed, an ambiguous match pays nothing, and the recipient is shown
+ * before anything is paid. What a publisher contradicts in their own feed (items sharing an
+ * audio file, an XHTML guid beside a real one) is theirs to answer for.
  *
  * The answer is that episode's own block (unusable if it can't be paid as written: then nothing
  * is paid), else the show's, else none.
@@ -65,17 +70,15 @@ export function paymentDetails(xml: string, saved: SavedIdentity): PaymentLookup
   const channels = named(root, null, 'channel');
   if (channels.length !== 1) return { found: false, reason: 'not-a-feed' };
   const channel = channels[0]!;
-  // Any item that names this guid or this audio address: exactly one, with one of each, both matching.
+  // The guid first: exactly one item in the feed may have it.
   const guidOf = (item: Element) => named(item, null, 'guid');
-  const audioOf = (item: Element) => named(item, null, 'enclosure');
-  const candidates = named(channel, null, 'item').filter((item) =>
-    guidOf(item).some((g) => (g.textContent ?? '').trim() === guid) || audioOf(item).some((e) => e.getAttribute('url') === audioUrl));
-  const matches = candidates.filter((item) => {
-    const g = guidOf(item), e = audioOf(item);
-    return g.length === 1 && e.length === 1 && (g[0]!.textContent ?? '').trim() === guid && e[0]!.getAttribute('url') === audioUrl;
-  });
-  if (matches.length === 0) return { found: false, reason: candidates.length ? 'ambiguous' : 'not-found' };
-  if (matches.length > 1) return { found: false, reason: 'ambiguous' };
+  const byGuid = named(channel, null, 'item').filter((item) => guidOf(item).some((g) => (g.textContent ?? '').trim() === guid));
+  if (byGuid.length === 0) return { found: false, reason: 'not-found' };
+  if (byGuid.length > 1) return { found: false, reason: 'ambiguous' };
+  // Then that item: one guid, and one enclosure whose url is the opened episode's audio, exactly.
+  const g = guidOf(byGuid[0]!), e = named(byGuid[0]!, null, 'enclosure');
+  if (g.length !== 1 || e.length !== 1 || e[0]!.getAttribute('url') !== audioUrl) return { found: false, reason: 'ambiguous' };
+  const matches = byGuid;
   // Both counted before either is chosen.
   const own = named(matches[0]!, PODCAST_NS, 'value');
   const show = named(channel, PODCAST_NS, 'value');

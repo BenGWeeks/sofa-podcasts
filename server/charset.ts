@@ -69,8 +69,12 @@ function headerCharsetStrict(contentType: string): string | undefined {
   if (!contentType) return undefined;
   let type: MIMEType;
   try { type = new MIMEType(contentType); } catch { throw new NotUtf8('The feed’s type can’t be read'); }
-  if (parameterNames(contentType).filter((n) => n === 'charset').length > 1) throw new NotUtf8('The feed names its charset twice');
-  return type.params.get('charset') ?? undefined;
+  const named = parameterNames(contentType).filter((n) => n === 'charset').length;
+  if (named > 1) throw new NotUtf8('The feed names its charset twice');
+  const charset = type.params.get('charset');
+  // A charset the scan sees but the parser couldn't read (`charset =windows-1252`): refused, not taken as none.
+  if (named === 1 && charset === null) throw new NotUtf8('The feed’s charset can’t be read');
+  return charset ?? undefined;
 }
 
 const MAX_DECLARATION = 1024;

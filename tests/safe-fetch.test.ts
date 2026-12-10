@@ -206,6 +206,25 @@ describe('the payment-details fetch: https before any lookup, UTF-8 only', () =>
     expect((await fetchAs(bytes(rss), 'application/rss+xml; CHARSET="UTF-8"')).body).toBe(rss);
   });
 
+  it('a charset the parser can’t read (`charset =windows-1252`) is refused, never taken as none', async () => {
+    await expect(fetchAs(bytes('<rss>Café</rss>'), 'application/rss+xml; charset =windows-1252')).rejects.toThrow(/charset can’t be read/);
+  });
+
+  it('two Content-Type header fields are refused (Node keeps only the first)', async () => {
+    const request: PinnedRequest = async () => ({ status: 200, headers: { 'content-type': 'application/rss+xml; charset=utf-8' }, body: Readable.from([Buffer.from('<rss/>')]), contentTypeFields: 2 });
+    await expect(safeFetchText('https://example.com/feed', { resolve: toPublic, httpsOnly: true, utf8Only: true, request })).rejects.toThrow(/two Content-Types/);
+    // The real transport counts them from the raw headers.
+    const server = createServer((_req, res) => { res.setHeader('content-type', ['application/rss+xml; charset=utf-8', 'text/xml; charset=windows-1252']); res.end('<rss/>'); });
+    await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const got = await requestPinned({ url: new URL(`http://test.example:${port}/`), addresses: ['127.0.0.1'] }, { headers: {}, signal: AbortSignal.timeout(5000) });
+      got.body.resume();
+      expect(got.contentTypeFields).toBe(2);
+      expect(got.headers['content-type']).toBe('application/rss+xml; charset=utf-8');
+    } finally { server.close(); }
+  });
+
   it('a Content-Type that won’t parse, or names its charset twice, is refused', async () => {
     const rss = bytes('<rss/>');
     await expect(fetchAs(rss, 'not a type')).rejects.toThrow(/type can’t be read/);
