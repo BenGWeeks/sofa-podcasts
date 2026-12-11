@@ -11,21 +11,34 @@ import { comments } from './comments.ts';
 import { ownKeyGuard } from './key-guard.ts';
 
 /**
- * What the library has, to name notes by: the shows followed (first), then those opened lately,
- * played or waiting in Up next, each with the episodes the TV holds for it.
+ * What the library has, to name notes by: the shows followed (first), then those opened lately
+ * (one with no episode it can play included: its list is kept, empty), played or waiting in Up
+ * next, each with the episodes the TV holds for it.
  */
-function libraryShows(): LocalShow[] {
+export function libraryShows(): LocalShow[] {
   const lib = app.library;
   const episodes = new Map<string, Episode[]>();
   for (const e of lib.episodeIndex.values()) {
     const list = episodes.get(e.showKey);
     if (list) list.push(e); else episodes.set(e.showKey, [e]);
   }
-  const keys = [...new Set([...lib.subscribedKeys, ...episodes.keys()])];
+  const keys = [...new Set([...lib.subscribedKeys, ...Object.keys(lib.episodes), ...episodes.keys()])];
   return keys.flatMap((key) => {
     const show = lib.show(key);
     return show ? [{ show, guid: show.podcastGuid || comments.listedGuid(key, show), episodes: episodes.get(key) ?? [] }] : [];
   });
+}
+
+/**
+ * Does a copy the library holds of this feed's episode (by guid: sameItemGuid) say no to comments?
+ * Its feed's list as read now (a read when its card was opened included), Up next and Continue
+ * listening: after a restart a denied episode may be held only there, its feed's list not having
+ * it. NostrHome asks for every feed the card's show may be on.
+ */
+export function heldEpisodeOff(feedUrl: string, itemGuid: string): boolean {
+  const lib = app.library;
+  const says = (x: Episode) => x.showKey === feedUrl && !!x.commentsOff && sameItemGuid(itemGuid, x.guid);
+  return (lib.episodes[feedUrl] ?? []).some(says) || lib.queue.some(says) || [...lib.episodeIndex.values()].some(says);
 }
 
 export const nostrHome = new NostrHome({
@@ -40,8 +53,7 @@ export const nostrHome = new NostrHome({
   resolve: (guid, item, signal) => api.episodeByGuid(guid, item, signal),
   publisherOff: (feedUrl) => comments.publisherSaysNo(feedUrl),
   feedUnchecked: (feedUrl, itemGuid) => comments.feedUnchecked(feedUrl, itemGuid),
-  // The episode as the library holds it now (a feed read when its card was opened included).
-  episodeOff: (feedUrl, itemGuid) => !!app.library.episodes[feedUrl]?.find((x) => sameItemGuid(itemGuid, x.guid))?.commentsOff,
+  episodeOff: (feedUrl, itemGuid) => heldEpisodeOff(feedUrl, itemGuid),
 });
 
 // Every feed read, however it was asked for (a show page, a card opened from Home, a refresh of

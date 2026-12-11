@@ -668,6 +668,8 @@ describe('the rows', () => {
     // An unclosed CDATA: the rest as it is (and the XML reader refuses it).
     expect(escapeBareAmpersands('a & <![CDATA[b & c')).toBe('a &amp; <![CDATA[b & c');
     expect(escapeBareAmpersands('well-formed &amp; unchanged')).toBe('well-formed &amp; unchanged');
+    // XML's name grammar: "_", ":" or a letter of any script first; marks, digits, "-", ".", "·" after.
+    expect(escapeBareAmpersands('&_share; &:x; &é; &日本; &a·b; &e\u0301t; &-x; &.x; &·x; &0x;')).toBe('&_share; &:x; &é; &日本; &a·b; &e\u0301t; &amp;-x; &amp;.x; &amp;·x; &amp;0x;');
   });
 
   it('the ampersand escaper is linear: a megabyte of “&”, of “&a”, of unclosed CDATA, of comments before a far CDATA', async () => {

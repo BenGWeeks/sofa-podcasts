@@ -64,8 +64,12 @@ export function declareMissingPrefixes(source: string): string {
   return source.replace(/<(rss|opml|feed|rdf:RDF)\b/, (m) => m + decls);
 }
 
-/** An "&" that starts no entity (&name; &#123; &#x1F;). */
-const BARE_AMPERSAND = /&(?!(?:[A-Za-z][\w.-]*|#\d+|#x[0-9A-Fa-f]+);)/g;
+/**
+ * An "&" that starts no entity (&name; &#123; &#x1F;). A name as XML has it: a letter (any
+ * script), "_" or ":", then letters, marks, digits, "-", ".", "_", ":" or "·" (so a feed's own
+ * declared &_share; is kept, and a split that is one stays what it says).
+ */
+const BARE_AMPERSAND = /&(?!(?:[:A-Z_a-z\p{L}][-.0-9:\w·\p{L}\p{M}]*|#\d+|#x[0-9A-Fa-f]+);)/gu;
 
 /**
  * Every "&" that starts no entity written as "&amp;": the commonest reason a feed isn't

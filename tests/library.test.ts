@@ -143,6 +143,31 @@ describe('an id corrected by a later read (GPT’s replay: a CDATA guid an earli
     expect(library.progress[now.id]?.position).toBe(180);
   });
 
+  it('CodeRabbit’s case: a read too big to read whole corrects a queued copy that said no (legacy id): the corrected episode still says no, and the read says so before anyone is told of it', async () => {
+    const kv = memoryKV();
+    const before = new Library(kv, async () => { const p = asBefore(); p.episodes[0]!.commentsOff = true; return p; });
+    await before.load();
+    const old = (await before.openShow(FEED)).episodes[0]!;
+    expect(old.commentsOff).toBe(true);
+    before.addToQueue(old);
+    await before.flush();
+    await asEarlierVersion(kv);
+    const library = new Library(kv, async () => { const p = parseFeed(rss, FEED); p.oversized = { channel: false }; return p; });
+    await library.load();
+    const told: { off?: boolean; denied?: string[] }[] = [];
+    library.whenRead((parsed) => told.push({ off: parsed.episodes[0]!.commentsOff, denied: parsed.deniedItems }));
+    const now = (await library.openShow(FEED)).episodes[0]!;
+    expect(now.id).toBe(`${FEED}\u0001arts-42`);
+    expect(told).toEqual([{ off: true, denied: expect.arrayContaining(['arts-42']) }]);
+    expect(library.queue.map((e) => [e.id, e.commentsOff])).toEqual([[now.id, true]]);
+    expect(library.latest(library.queue[0]!).commentsOff).toBe(true);
+    // A read of the whole feed is the publisher's word, as ever: it lifts it.
+    const whole = new Library(kv, async () => parseFeed(rss, FEED));
+    await whole.load();
+    await whole.openShow(FEED);
+    expect(whole.queue.map((e) => [e.id, e.commentsOff])).toEqual([[now.id, undefined]]);
+  });
+
   it('once per feed: a feed first read under this build is marked then, and its ids are never corrected afterwards', async () => {
     const kv = memoryKV();
     let read = asBefore;

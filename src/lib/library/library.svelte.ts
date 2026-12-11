@@ -176,7 +176,7 @@ export class Library {
     // never again: a later read could take another episode, now at the same address, for it.
     const feed = digest(showKey);
     if (this.loaded && !this.#idsChecked.has(feed)) {
-      this.#correctIds(showKey, parsed.episodes, latest);
+      for (const [old, episode] of this.#corrections(showKey, parsed.episodes)) this.#moveId(old, episode);
       this.#idsChecked.add(feed);
       this.#unsaved.checked.add(feed);
     }
@@ -209,7 +209,7 @@ export class Library {
   }
 
   /**
-   * Told when a read corrects an id (#correctIds), with the episode as now read: the player, so the
+   * Told when a read corrects an id (#corrections, #moveId), with the episode as now read: the player, so the
    * episode it holds is the new one, and what it saves from then on is saved under the new id.
    * Returns the call that stops it.
    */
@@ -230,13 +230,18 @@ export class Library {
    * the second). Without a date on both, or without any copy (a place or a played mark alone), it
    * never moves. What is saved under the old id moves to the new one, merged with anything already
    * there (the later progress; Up next once), so the same recording is never two episodes.
+   * Which ids would move, old to new (none once the feed is checked): #keepNos asks before the
+   * read is told of, #follow moves them.
    */
-  #correctIds(showKey: string, next: Episode[], latest: Map<string, Episode>): void {
+  #corrections(showKey: string, next: Episode[]): Map<string, Episode> {
+    const moves = new Map<string, Episode>();
+    if (!this.loaded || this.#idsChecked.has(digest(showKey))) return moves;
     const prefix = `${showKey}\u0001`;
-    const held = [...this.#held].map((h) => { try { return h(); } catch { return null; } }).filter((e): e is Episode => !!e);
+    const latest = new Set(next.map((e) => e.id));
+    const held = this.#heldNow();
     const copies = [...(this.episodes[showKey] ?? []), ...Object.values(this.#started).map((s) => s.episode), ...this.queue, ...held];
     const stale = new Set([...Object.keys(this.progress), ...Object.keys(this.#started), ...this.queue.map((q) => q.id), ...held.map((e) => e.id)].filter((id) => id.startsWith(prefix) && !latest.has(id)));
-    if (!stale.size) return;
+    if (!stale.size) return moves;
     const byAudio = new Map<string, Episode[]>();
     for (const e of next) byAudio.set(e.enclosure.url, [...(byAudio.get(e.enclosure.url) ?? []), e]);
     const title = (e: Episode) => e.title.trim().toLowerCase();
@@ -247,8 +252,14 @@ export class Library {
       if (found.length !== 1) continue;
       const mine = copies.filter((c) => c.id === old);
       if (!mine.length || !mine.every((c) => same(c, found[0]!))) continue; // not certainly that episode
-      this.#moveId(old, found[0]!);
+      moves.set(old, found[0]!);
     }
+    return moves;
+  }
+
+  /** What the player (and anyone else holding one) has now. */
+  #heldNow(): Episode[] {
+    return [...this.#held].map((h) => { try { return h(); } catch { return null; } }).filter((e): e is Episode => !!e);
   }
 
   #moveId(old: string, e: Episode): void {
@@ -308,14 +319,20 @@ export class Library {
   /**
    * A read too big to read whole (oversized) can add a no, never lift one: an episode a copy the
    * library holds says no for (its list, Up next, Continue listening) still says no, and is among
-   * the read's denied items. Only a read of the whole feed can lift it.
+   * the read's denied items. Only a read of the whole feed can lift it. A copy whose id this read
+   * corrects (#corrections) says it for the episode it becomes too, before anyone is told of the
+   * read: the copy moved to the new id is that episode, no included.
    */
   #keepNos(parsed: ParsedFeed): ParsedFeed {
     if (!parsed.oversized) return parsed;
     const key = parsed.show.key;
     const said = new Map<string, string>();
-    for (const e of [...(this.episodes[key] ?? []), ...this.queue, ...Object.values(this.#started).map((s) => s.episode)]) {
-      if (e.showKey === key && e.commentsOff) said.set(itemKey(e.guid), e.guid);
+    const moves = this.#corrections(key, parsed.episodes);
+    for (const e of [...(this.episodes[key] ?? []), ...this.queue, ...Object.values(this.#started).map((s) => s.episode), ...this.#heldNow()]) {
+      if (e.showKey !== key || !e.commentsOff) continue;
+      said.set(itemKey(e.guid), e.guid);
+      const to = moves.get(e.id);
+      if (to) said.set(itemKey(to.guid), to.guid);
     }
     if (!said.size) return parsed;
     for (const e of parsed.episodes) if (said.has(itemKey(e.guid)) && !e.commentsOff) { e.commentsOff = true; delete e.nostrThread; }

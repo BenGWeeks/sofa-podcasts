@@ -145,6 +145,58 @@ describe('Home’s rows from Nostr', () => {
     await settle();
   });
 
+  it('a long note (ten lines of 59 CJK characters): its text is a focusable region the remote scrolls with Up/Down, the buttons outside it', async () => {
+    app.router.closeDialogsFrom(0);
+    await settle();
+    app.router.openTab({ name: 'home' });
+    await settle();
+    app.nostr.adopt({ getPublicKey: async () => ME, signEvent: vi.fn() } as never, { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: [], secret: null }, userPubkey: ME });
+    app.nostrChanged();
+    await settle();
+    const who = { pubkey: 'c'.repeat(64), author: { name: 'Someone', picture: '' } };
+    const text = Array.from({ length: 10 }, (_, i) => '這一集真的很好聽'.repeat(8).slice(0, 58) + String(i)).join('\n');
+    const note = episode('ep-long', { from: 'note', feedUrl: '', showTitle: '', title: '', people: [who], note: { who, text, at: Math.floor(Date.now() / 1000) - 120 } });
+    nostrHome.everyone = [note];
+    nostrHome.friends = [note];
+    nostrHome.friendsOf = ME;
+    await settle();
+    document.querySelector<HTMLElement>('[data-key="home-follows-guid:ep-long"]')!.click();
+    await settle();
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const region = dialog.querySelector<HTMLElement>('[data-note-text]')!;
+    expect(region.textContent).toBe(text);
+    expect(region.hasAttribute('data-focusable')).toBe(true);
+    expect(region.tabIndex).toBe(0);
+    for (const button of dialog.querySelectorAll('button')) expect(region.contains(button)).toBe(false);
+    // Taller than it is shown (jsdom lays nothing out: as the TV would).
+    Object.defineProperty(region, 'scrollHeight', { value: 2000, configurable: true });
+    Object.defineProperty(region, 'clientHeight', { value: 400, configurable: true });
+    region.dispatchEvent(new Event('scroll'));
+    await settle();
+    expect(dialog.textContent).toContain('▼ Scroll');
+    const scrolled = vi.spyOn(region, 'scrollBy');
+    region.focus();
+    const down = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+    region.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    expect(scrolled).toHaveBeenCalledWith({ top: 240, behavior: 'smooth' });
+    // At the end: Down moves focus on, as usual (not taken by the text).
+    region.scrollTop = 1600;
+    region.dispatchEvent(new Event('scroll'));
+    await settle();
+    const atEnd = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+    scrolled.mockClear();
+    region.dispatchEvent(atEnd);
+    expect(scrolled).not.toHaveBeenCalled();
+    const up = new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true });
+    region.dispatchEvent(up);
+    expect(scrolled).toHaveBeenCalledWith({ top: -240, behavior: 'smooth' });
+    app.router.closeDialog();
+    await settle();
+    app.unpairNostr();
+    await settle();
+  });
+
   it('a note on a show the library has: “Open the show” opens it, and the episode if its feed has it; the show stays as it was', async () => {
     const OWN = 'https://own.example.com/feed';
     const who = { pubkey: 'c'.repeat(64), author: { name: 'Someone', picture: '' } };
@@ -398,6 +450,41 @@ describe('Home’s rows from Nostr', () => {
       expect(document.querySelector('[data-key="comments-status"]')?.textContent).toBe('Comments can’t be checked: this show’s feed is too large to read whole.');
       app.router.closeDialogsFrom(0);
       await settle();
+    });
+
+    it('CodeRabbit’s case: a no held only in Up next (its feed’s list no longer has the episode) counts, for that feed, matched as guids are (a UUID in any case); another feed’s allowed copy doesn’t lift it', async () => {
+      await toHome();
+      const { heldEpisodeOff } = await import('../src/ui/nostr-home.ts');
+      const FEED_A = 'https://held-a.example.com/feed', FEED_B = 'https://held-b.example.com/feed', GUID = '55555555-bbbb-5bbb-8bbb-bbbbbbbbbbbb';
+      const ITEM = 'C0FFEE00-1111-4111-8111-111111111111';
+      served.set(FEED_A, feedXml(GUID, [{ guid: ITEM }]));
+      served.set(FEED_B, feedXml(GUID, [{ guid: ITEM }]));
+      await app.library.openShow(FEED_A);
+      const queued = (await app.library.openShow(FEED_B)).episodes[0]!;
+      app.library.addToQueue(queued);
+      // B takes the audio away and says no: only Up next holds B's copy now.
+      served.set(FEED_B, `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Replay</title><podcast:guid>${GUID}</podcast:guid><item><title>T</title><guid>${ITEM}</guid><podcast:socialInteract protocol="disabled"/></item></channel></rss>`);
+      await app.library.openShow(FEED_B);
+      expect(app.library.episodes[FEED_B]).toEqual([]);
+      expect(app.library.queue.find((e) => e.id === queued.id)?.commentsOff).toBe(true);
+      expect(heldEpisodeOff(FEED_B, ITEM.toLowerCase())).toBe(true);
+      expect(heldEpisodeOff(FEED_A, ITEM.toLowerCase())).toBe(false);
+      // A card about it, named from A's allowed copy: B is a feed of the same show, so it says no.
+      nostrHome.everyone = [episode(ITEM.toLowerCase(), { from: 'local', feedUrl: FEED_A, showGuid: GUID })];
+      await settle();
+      expect(nostrHome.shownEveryone).toEqual([]);
+      app.library.removeFromQueue(queued.id);
+      await settle();
+    });
+
+    it('CodeRabbit’s case: a show opened lately whose feed has no episode it can play is still known (its kept list is empty), to name notes by', async () => {
+      const { libraryShows } = await import('../src/ui/nostr-home.ts');
+      const FEED_E = 'https://empty-list.example.com/feed', GUID = '66666666-cccc-5ccc-8ccc-cccccccccccc';
+      served.set(FEED_E, `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Trailer soon</title><podcast:guid>${GUID}</podcast:guid><item><title>No audio yet</title><guid>t-1</guid></item></channel></rss>`);
+      const parsed = await app.library.openShow(FEED_E);
+      expect(parsed.episodes).toEqual([]);
+      expect(app.library.episodes[FEED_E]).toEqual([]);
+      expect(libraryShows().find((s) => s.show.key === FEED_E)).toMatchObject({ guid: GUID, episodes: [] });
     });
 
     it('Up next: an episode queued before its item said no (its audio taken away since) asks nothing, whatever copy is played', async () => {
