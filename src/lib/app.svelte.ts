@@ -10,10 +10,10 @@ import { TipFeeds } from './feed/tip-feeds.ts';
 import { Library } from './library/library.svelte.ts';
 import { Router } from './nav/router.svelte.ts';
 import { Sources } from './sources.svelte.ts';
-import { NOSTR_KEY, NostrClient, RelayPublisher, SocketReader, StatusController, localNostrStorage, shareNote, boostNote, type SharedItem } from './nostr/index.ts';
+import { MAX_PAIRED, NOSTR_KEY, NostrClient, RelayPublisher, SocketReader, StatusController, TooManyAccounts, localNostrStorage, shareNote, boostNote, type SharedItem } from './nostr/index.ts';
 import { fetchAccount, isProfile, localAccountStore, NO_PROFILE, type AccountProfile, type Kept } from './nostr/account.ts';
 import type { RelayReader } from './nostr/comments.ts';
-import type { SavedSession } from './nostr/signer.ts';
+import type { SavedSession, Signer } from './nostr/signer.ts';
 import { forgetBrowserPayments } from './payments/legacy.ts';
 import type { BoostRequest, PaymentMeta, PaymentResult, PreparedPayment, WalletStatus } from '../../shared/payments.ts';
 import { Player } from './player/player.svelte.ts';
@@ -26,6 +26,17 @@ export interface Toast {
   id: number;
   text: string;
   tone: 'info' | 'ok' | 'error';
+}
+
+/** An account paired on this TV, as the account menu shows it. */
+export interface PairedAccount {
+  pubkey: string;
+  /** The one signed in now. */
+  active: boolean;
+  /** A request to its phone timed out ("Phone not answering"), and none has been signed since. */
+  notAnswering: boolean;
+  /** Its own profile (kind 0), as kept or read this session; null: none known. */
+  profile: AccountProfile | null;
 }
 
 export const FEED_RETRY_MS = 60_000;
@@ -46,6 +57,8 @@ class App {
   nostrApproved = $state(false);
   nostrShareStatus = $state(false);
   nostrPubkey = $state<string | null>(null);
+  /** Every account paired on this TV, the signed-in one first, then the most recently used. */
+  nostrAccounts = $state.raw<PairedAccount[]>([]);
   /**
    * Which pairing this is (an id, the same while the pairing is unchanged; null: none). An open
    * dialog that acts for the signed-in account (Sign out, Allow posting, Share) is bound to it.
@@ -88,6 +101,7 @@ class App {
     // The browser keeps nothing about payments: an earlier version's settings (and any wallet) go.
     forgetBrowserPayments(localStorage);
     this.nostr = new NostrClient(localNostrStorage(localStorage), new RelayPublisher(), () => this.config.nostrRelays);
+    this.nostr.onMarked = () => this.#syncNostr(); // "Phone not answering", set or cleared
     this.status = new StatusController({
       enabled: () => AUTO_STATUS && this.nostr.statusAllowed,
       account: () => this.nostr.session,
@@ -253,10 +267,15 @@ class App {
     this.#syncNostr();
   }
 
+  /** The keys of every account paired when last synced. */
+  #pairedKeys = new Set<string>();
+
   #syncNostr(): void {
-    const was = this.nostrPubkey, now = this.nostr.session?.userPubkey ?? null;
-    // Signed out of (here, or in another window): this session's word on it goes too.
-    if (was && was !== now) this.#forgetAccount(was);
+    const paired = new Set([this.nostr.session?.userPubkey, ...this.nostr.others.map((a) => a.session.userPubkey)].filter((k): k is string => !!k));
+    // Signed out of (here, or in another window): this session's word on it goes too. (Switched
+    // away from, it is still paired: its profile is kept.)
+    for (const was of this.#pairedKeys) if (!paired.has(was)) this.#forgetAccount(was);
+    this.#pairedKeys = paired;
     this.pairing = this.#pairingId();
     this.nostrPaired = this.nostr.paired;
     this.nostrApproved = this.nostr.approved;
@@ -265,18 +284,35 @@ class App {
     this.#knowAccount();
   }
 
-  #knowAccount(): void {
-    const pubkey = this.nostrPubkey;
-    if (!pubkey) { this.account = null; return; }
+  /** The profile shown for a key now: this session's lookup, else the kept one; null if none. */
+  #profileOf(pubkey: string): AccountProfile | null {
     const outcome = this.#accountOutcomes.get(pubkey), kept = this.#accounts.load(pubkey);
     const known = outcome && 'failed' in outcome ? outcome.profile : outcome;
-    this.account = isProfile(known) ? known : isProfile(kept) ? kept : null;
+    return isProfile(known) ? known : isProfile(kept) ? kept : null;
+  }
+
+  /** The header's profile and the account menu's list, as known now. */
+  #showAccounts(): void {
+    const active = this.nostr.session, pubkey = this.nostrPubkey;
+    this.account = pubkey ? this.#profileOf(pubkey) : null;
+    this.nostrAccounts = [
+      ...(active ? [{ pubkey: active.userPubkey, active: true, notAnswering: !!this.nostr.settings.notAnswering, profile: this.account }] : []),
+      ...this.nostr.others.map((a) => ({ pubkey: a.session.userPubkey, active: false, notAnswering: !!a.settings.notAnswering, profile: this.#profileOf(a.session.userPubkey) })),
+    ];
+  }
+
+  /** Every paired account's profile: shown as kept, and asked for once a session per key. */
+  #knowAccount(): void {
+    this.#showAccounts();
     // Asked once the server's config has loaded, only of its relays (none: not asked), once a
     // session per key.
-    if (!this.#relaysKnown || !this.config.nostrRelays.length || outcome || this.#accountAsking.has(pubkey)) return;
-    const token = Symbol(pubkey);
-    this.#accountAsking.set(pubkey, token);
-    void this.#askAccount(pubkey, token).finally(() => { if (this.#accountAsking.get(pubkey) === token) this.#accountAsking.delete(pubkey); });
+    if (!this.#relaysKnown || !this.config.nostrRelays.length) return;
+    for (const { pubkey } of this.nostrAccounts) {
+      if (this.#accountOutcomes.has(pubkey) || this.#accountAsking.has(pubkey)) continue;
+      const token = Symbol(pubkey);
+      this.#accountAsking.set(pubkey, token);
+      void this.#askAccount(pubkey, token).finally(() => { if (this.#accountAsking.get(pubkey) === token) this.#accountAsking.delete(pubkey); });
+    }
   }
 
   /** Forget this session's lookup of a key (and one still running comes to nothing); `stored`: its kept profile too. */
@@ -301,8 +337,7 @@ class App {
     } catch {
       if (!current()) return;
       // Nobody answered: what was shown stays shown, for the rest of the session.
-      const kept = this.#accounts.load(pubkey);
-      this.#accountOutcome(pubkey, { failed: true, profile: this.nostrPubkey === pubkey ? this.account : isProfile(kept) ? kept : null });
+      this.#accountOutcome(pubkey, { failed: true, profile: this.#profileOf(pubkey) });
       return;
     }
     if (!current()) return; // signed out of meanwhile: nothing kept
@@ -310,11 +345,14 @@ class App {
     const now: Kept = isProfile(had) && (!newest || had.at >= newest.at) ? had : newest ?? had ?? NO_PROFILE;
     this.#accountOutcome(pubkey, now);
     if (now !== had) this.#accounts.save(pubkey, now);
-    if (this.nostrPubkey === pubkey) this.account = isProfile(now) ? now : null;
+    this.#showAccounts();
   }
 
-  /** Forget the signer straight away. Clearing a live status is tried behind the scenes. */
-  /** Sign out: the pairing and approval go, and so does what this TV kept of the account's profile. */
+  /**
+   * Sign out of the signed-in account: its pairing and approval go, and so does what this TV kept
+   * of its profile. The most recently used other account is signed in instead, if any. Its signer
+   * is let go straight away; clearing a live status with it is tried behind the scenes.
+   */
   unpairNostr(): void {
     const pubkey = this.nostrPubkey;
     void this.nostr.unpair(this.status.drop());
@@ -322,8 +360,41 @@ class App {
     this.#syncNostr();
   }
 
+  /** Sign out of one account (the signed-in one: unpairNostr): its pairing and what was kept of it go. */
+  signOutOf(pubkey: string): void {
+    if (pubkey === this.nostrPubkey) { this.unpairNostr(); return; }
+    this.nostr.forget(pubkey);
+    this.#forgetAccount(pubkey, true);
+    this.#syncNostr();
+  }
+
   /**
-   * The dialog acting on the pairing right now (Sign out, Unpair, a new pairing taking hold): the
+   * Sign in as another account paired on this TV, at once (no phone). As signing out of this one
+   * and in as that one: its live status cleared, what was waiting for it dropped, and dialogs
+   * acting for it closed (App), but its pairing kept.
+   */
+  switchAccount(pubkey: string): void {
+    if (pubkey === this.nostrPubkey) return;
+    // Signed out of in another window since the menu was drawn: nothing changes (not even the status).
+    if (!this.nostr.others.some((a) => a.session.userPubkey === pubkey)) throw new Error('That account isn’t paired on this TV');
+    void this.nostr.switchTo(pubkey, this.status.drop());
+    this.#syncNostr();
+  }
+
+  /**
+   * A pairing has been made (PairDialog): signed in with it. The same account as one paired
+   * already (Pair again) replaces its pairing and keeps its settings; another is added, if there
+   * is room (else TooManyAccounts, and nothing changes: the caller closes the signer).
+   */
+  adoptPairing(signer: Signer, saved: SavedSession): void {
+    if (!this.nostr.canAdopt(saved.userPubkey)) throw new TooManyAccounts(`Sofa Podcasts keeps up to ${MAX_PAIRED} accounts. Sign out of one to add another.`);
+    const switching = this.nostr.session !== null && this.nostr.session.userPubkey !== saved.userPubkey;
+    void this.nostr.adopt(signer, saved, switching ? this.status.drop() : null);
+    this.#syncNostr();
+  }
+
+  /**
+   * The dialog acting on the pairing right now (Sign out, a new pairing taking hold): the
    * change it makes is its own, so App's pairing effect leaves that dialog to close itself (one
    * toast, one Back). Not reactive: set just before its action, cleared once that has settled.
    */

@@ -360,14 +360,44 @@ Once signed in, the top right shows your picture and name from your Nostr profil
 display name, else name, else a short npub). It is read only from those configured relays, once
 the server's config has loaded (with none configured, or the server not answering, it isn't
 asked for, and the short npub shows). It is asked once while you are signed in, and kept on the
-TV for the last four accounts. The picture is shown only from a public https address, loaded
-straight from there without a referrer. Pressing it opens a menu with **Nostr settings** and
-**Sign out**, which asks first, then forgets the pairing (the same as Unpair) and what the TV
-kept of your profile: signing in again reads it afresh.
+TV for the accounts paired. The picture is shown only from a public https address, loaded
+straight from there without a referrer.
 
-Sign out, Unpair, Allow posting, Share and the account menu each act only for the account
-signed in when they were opened: if another window pairs someone else or signs out meanwhile,
-they close and say "Signed-in account changed".
+**Several accounts.** Up to four accounts can be paired on the TV, each a pairing of its own
+(its own client key and phone), and one is signed in at a time. Pressing your name opens the
+account menu: every account paired, with its picture and name, the signed-in one marked
+"✓ Signed in". OK on another one signs in as it at once, with no phone needed. Its **Sign out**
+(to the right of each) asks first, then forgets that account's pairing, its settings (posting
+allowed, Now listening) and what the TV kept of its profile: signing in again reads it afresh.
+Signing out of the signed-in account switches to the one used most recently, or signs you out
+if it was the last (Settings → Nostr → **Sign out** does the same, asked the same way). **Add account** pairs another
+phone and signs in as it ("Signed in as …"; a phone already paired here answering just signs in
+as it: "Already paired: signed in as …"); with four paired it says so and offers a Sign out instead (none is
+ever dropped for you). Your earlier single pairing is account 1, signed in, as it was. Posting
+is allowed per account: a new one asks again.
+
+A switch is as signing out of one and in as the other, without forgetting the first: Home's
+"From people you follow", the name comments would be written under, and zaps are the new
+account's, and anything still waiting for the old one's phone is never sent for the new one.
+
+**Phone not answering.** If a request to an account's phone times out (45 s: for example
+because Sofa was removed from your signer app), that account is marked "Phone not answering" in
+the menu (and in Settings), and the error says "Your phone didn't answer. If you removed Sofa
+from your signer, pair again." **Pair again** pairs that account afresh: the same account
+coming back keeps its settings, and the mark goes (as it does whenever a request is signed);
+another account answering is added instead, as Add account. The mark goes only when that
+account's phone signs, as that account, exactly what was asked: a signature from another account
+(or of something else) is refused and leaves "Pair again" there. A zap's plain-boost note says
+what happened to that attempt: "your phone didn't answer" only if it timed out, else "your phone
+didn't sign the zap" (a no on the phone), whatever the mark says.
+
+Sign out, Allow posting, Share, Boost (a zap is only ever for the account it was opened for),
+the account menu and pairing each act only for the account signed in when they were opened: if
+it changes meanwhile (another window pairs someone else, switches account or signs out), they
+close and say "Signed-in account changed". A Boost's code goes with it, whether on screen or
+still being asked for (a late one is never shown), and its Nostr note is posted only as the
+account it was opened for. Several
+windows: the saved record is the truth, and each window follows it as soon as it is saved.
 
 Comments on episodes are read from those relays and also from Fountain's, `wss://relay.fountain.fm`,
 where most podcast comments are. That relay is only read from, for comments: nothing is posted
@@ -681,10 +711,11 @@ failure, or a server that answers the zap request with an error (`status: 'ERROR
 invoice, is an error, with no plain boost asked for: the request was not refused as a zap, it
 failed. The QR screen then says "This code is a plain boost, not a zap: the recipient's server
 didn't accept the zap." If the phone refuses the zap or doesn't answer in time, it goes as a
-plain boost as before, and the screen says "This code is a plain boost: your phone didn't sign
-the zap. If your phone didn't ask you, sign out here on the TV and sign in again, then approve
-on your phone, to allow zaps." (a signer paired before zaps came was never asked for
-`sign_event:9734`). With a message, either note adds "Your message may be shortened or left
+plain boost as before. Refused, the screen says "This code is a plain boost: your phone didn't
+sign the zap. If your phone didn't ask you, sign out here on the TV and sign in again, then
+approve on your phone, to allow zaps." (a signer paired before zaps came was never asked for
+`sign_event:9734`); timed out, "This code is a plain boost: your phone didn't answer. If you
+removed Sofa from your signer, pair again." With a message, either note adds "Your message may be shortened or left
 out.": as a plain boost it goes as the invoice's comment, cut to what the recipient allows
 (`commentAllowed`), or left out if it takes none. The code's display time starts when the
 invoice is asked for, after signing. The QR screen says "Zap" only when the invoice is one. The
@@ -848,9 +879,10 @@ music player.
   later (when a post or zap is signed) has nowhere to show it: the request fails (at once after
   a restart; in the session it was paired in, after the library's five-minute wait for
   approval).
-- **Nothing is posted until you allow it** (`NostrClient.publish` checks this every time), and
-  unpairing, or a new pairing replacing the old (whose signer and connections are closed),
-  forgets that approval. It also checks that the signer signed as the paired
+- **Nothing is posted until you allow it** (`NostrClient.publish` checks this every time), per
+  account: signing out of one forgets its approval, and a new account asks again (Pair again
+  for the same account keeps it). Only the signed-in account has a live signer: switching away
+  closes it (and its connections), and switching back resumes that account's own pairing. It also checks that the signer signed as the paired
   account, and signed exactly the post it was sent. Pressing Back while the signer is awaited
   posts nothing, even if it signs later; once it is on its way to the relays, Share says so.
   Unpairing is immediate, with or without the signer.
@@ -883,7 +915,27 @@ music player.
   note holds only the amount and your message ("Boosted a podcast episode with 1,000 sats"): no
   titles, no link, no tags. The review shows its exact text above "Send … and post"; that text is what is posted,
   and only if all of the boost was paid (otherwise nothing is posted, and it says why).
+- **Several accounts, one record** (`sofa-podcasts:nostr` in the app's localStorage, written
+  whole, so every window reads the same thing): `session` and `settings` are the signed-in
+  account's, exactly as one account was always saved (an earlier version's record is read as it
+  is, and written back in the same shape while there is one account), and `accounts` holds the
+  others (at most three), each `{ session, settings, usedAt }`. A session is the app's own
+  client key, the bunker's public key and relays (never its secret) and the account's public
+  key; settings are `approvedAt`, `shareStatus` and `notAnswering` (Phone not answering). No
+  private key of any account is ever stored. Each account's profile (name, picture) is kept in
+  `sofa-podcasts:accounts`, and forgotten when you sign out of it. Every paired account's key,
+  not just the signed-in one's, is kept from relays that aren't configured (the key guard).
 - Tests use a mock publisher and fake signers: they never reach a relay.
+
+### What the TV keeps in the app's browser profile
+
+| Where | What | Per account? |
+|---|---|---|
+| localStorage `sofa-podcasts:nostr` | Every account paired (see above): pairings, posting allowed, Now listening, Phone not answering | Yes, one entry each |
+| localStorage `sofa-podcasts:accounts` | Each paired account's name and picture (kind 0), at most four | Yes; forgotten on Sign out |
+| localStorage `sofa-podcasts:comments:*` | Comments on or off, shows turned on, publishers' no's, feeds too big to check (by digest) | No: about shows, not you |
+| localStorage `sofa-podcasts:speed`, `sofa-podcasts:zap-public-seen` | Playback speed; which zap notices you've seen | No |
+| IndexedDB `sofa-podcasts` | Your library: shows, episodes, progress, Up next, confirmed tip feeds | No: one library per TV |
 
 ## The local server
 

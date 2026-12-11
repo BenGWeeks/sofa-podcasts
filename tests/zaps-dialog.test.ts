@@ -30,6 +30,8 @@ let target: unknown = { pubkey: RECIPIENT, address: ADDRESS };
 let targetGate: Promise<void> | null = null;
 /** How long the server says the code may be shown. */
 let showForMs = 600_000;
+/** Holds the invoice's answer back until called (null: answers at once). */
+let invoiceGate: Promise<void> | null = null;
 vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
   const key = `${init?.method ?? 'GET'} ${path.split('?')[0]}`;
   asked.push(key);
@@ -38,6 +40,7 @@ vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
   if (key === 'POST /api/qr/invoice') {
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     invoiceAsks.push(body);
+    if (invoiceGate) await invoiceGate;
     // An honest server: a zap only when a zap request came (it checks it; here, that it is there).
     return new Response(JSON.stringify({ id: 'q1', invoice: 'lnbc10u1pfake', recipient: 'Alice', address: ADDRESS, sats: body.sats, expiresAt: Date.now() + 600_000, expiresInMs: 600_000, showForMs, verifiable: false, zap: typeof body.zap === 'string' }));
   }
@@ -81,6 +84,7 @@ beforeEach(() => {
   target = { pubkey: RECIPIENT, address: ADDRESS };
   targetGate = null;
   showForMs = 600_000;
+  invoiceGate = null;
   app.accountReader = { query: async () => [] } as never; // no relay is ever asked
   signInAs(getPublicKey(listener));
   relaysKnown = true;
@@ -314,12 +318,13 @@ describe('while the phone signs', () => {
     expect(invoiceAsks[0]).not.toHaveProperty('zap');
   });
 
-  it('signed in as someone else (another window): that signature isn’t used; it goes as a plain boost', async () => {
+  it('signed in as someone else (another window): that signature isn’t used, no code is asked for, and the dialog goes', async () => {
     await open();
     sign.mockImplementation(async (t: EventTemplate) => { signInAs(getPublicKey(generateSecretKey())); return finalizeEvent(t, listener); });
     await showCode();
-    expect(invoiceAsks).toHaveLength(1);
-    expect(invoiceAsks[0]).not.toHaveProperty('zap');
+    expect(invoiceAsks).toHaveLength(0);
+    expect(byKey('qr-kind')).toBeNull();
+    expect(app.toasts.map((t) => t.text)).toContain('Signed-in account changed');
   });
 
   it('signed in as someone else before signing (stored, not yet heard): the signer isn’t asked', async () => {
@@ -538,5 +543,99 @@ describe('a plain boost ("Boost to") whenever anything is missing', () => {
     await showCode();
     expect(byKey('qr-kind')!.textContent).toMatch(/^Zap Alice/);
     expect(byKey('zap-fallback')).toBeNull();
+  });
+});
+
+describe('signed in as another account while the dialog is open (a zap is only ever for the account it was opened for)', () => {
+  const ZAP_PHONE_AWAY = 'This code is a plain boost: your phone didn’t answer. If you removed Sofa from your signer, pair again.';
+  const ZAP_NOT_SIGNED = 'This code is a plain boost: your phone didn’t sign the zap. If your phone didn’t ask you, sign out here on the TV and sign in again, then approve on your phone, to allow zaps.';
+  const OTHER = getPublicKey(generateSecretKey());
+  afterEach(() => { while (app.nostrPaired) app.unpairNostr(); signInAs(getPublicKey(listener)); });
+
+  it('switched while the invoice is being asked for: the zap code that comes back is never shown, and the dialog goes', async () => {
+    let answer!: () => void;
+    invoiceGate = new Promise((r) => { answer = r; });
+    await open();
+    byKey('boost-qr')!.click();
+    await settle(40);
+    expect(JSON.parse(invoiceAsks[0]!.zap as string).pubkey).toBe(getPublicKey(listener)); // a zap signed as A is on its way
+    signInAs(OTHER); // B, as another window would (read again from storage)
+    answer();
+    await settle(40);
+    expect(byKey('qr-kind')).toBeNull();
+    expect(document.querySelector('[data-key="boost-qr-done"]')).toBeNull();
+    expect(app.toasts.map((t) => t.text)).toContain('Signed-in account changed');
+  });
+
+  it('a late answer is dropped even before this window has heard of the switch (read again from storage)', async () => {
+    let answer!: () => void;
+    invoiceGate = new Promise((r) => { answer = r; });
+    await open();
+    byKey('boost-qr')!.click();
+    await settle(40);
+    // Another window signs in as B: only storage knows yet.
+    const other = JSON.parse(localStorage.getItem('sofa-podcasts:nostr')!) as { session: { userPubkey: string; clientSecret: string } };
+    localStorage.setItem('sofa-podcasts:nostr', JSON.stringify({ ...other, session: { ...other.session, userPubkey: OTHER, clientSecret: 'd'.repeat(64) } }));
+    answer();
+    await settle(40);
+    expect(byKey('qr-kind')).toBeNull();
+  });
+
+  it.each([['signed', false], ['declined: a plain boost', true]] as const)('saved as B during the last feed check (after the invoice came back, not heard yet), the zap %s: the code is never shown', async (_how, declined) => {
+    if (declined) sign.mockRejectedValue(new Error('declined on the phone'));
+    await open();
+    const get = app.tipFeeds.get.bind(app.tipFeeds);
+    let calls = 0;
+    app.tipFeeds.get = (async (key: string) => {
+      // The check after the invoice (the last wait before it is shown): another window saves B.
+      if (invoiceAsks.length && ++calls === 1) {
+        const stored = JSON.parse(localStorage.getItem('sofa-podcasts:nostr')!) as { session: { userPubkey: string; clientSecret: string } };
+        localStorage.setItem('sofa-podcasts:nostr', JSON.stringify({ ...stored, session: { ...stored.session, userPubkey: OTHER, clientSecret: 'd'.repeat(64) } }));
+      }
+      return get(key);
+    }) as typeof app.tipFeeds.get;
+    await showCode();
+    expect(invoiceAsks).toHaveLength(1);
+    expect(!!invoiceAsks[0]!.zap).toBe(!declined);
+    expect(calls).toBeGreaterThan(0);
+    expect(byKey('qr-kind')).toBeNull();
+  });
+
+  it('declined, and still the same account: the plain boost is shown as before', async () => {
+    sign.mockRejectedValue(new Error('declined on the phone'));
+    await open();
+    await showCode();
+    expect(invoiceAsks[0]).not.toHaveProperty('zap');
+    expect(byKey('qr-kind')!.textContent).toMatch(/^Boost to Alice/);
+  });
+
+  it('switched while a zap code is on screen: the code goes at once', async () => {
+    await open();
+    await showCode();
+    expect(byKey('qr-kind')!.textContent).toMatch(/^Zap Alice/);
+    signInAs(OTHER);
+    await settle();
+    expect(byKey('qr-kind')).toBeNull();
+    expect(app.toasts.map((t) => t.text)).toContain('Signed-in account changed');
+  });
+
+  it('what the plain-boost note says is this attempt’s: a time-out, then a no on the phone, says no', async () => {
+    // The real client this time, so the first attempt really marks the account "Phone not answering".
+    const signEvent = vi.fn()
+      .mockRejectedValueOnce(new Error('nostr-tools/nip46: timeout after 45000ms waiting for "sign_event"'))
+      .mockRejectedValueOnce(new Error('declined on the phone'));
+    app.nostr.adopt({ getPublicKey: async () => getPublicKey(listener), signEvent, close: vi.fn(async () => {}) } as never, { clientSecret: 'e'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://signer.example'], secret: null }, userPubkey: getPublicKey(listener) });
+    app.nostrChanged();
+    delete (app.nostr as unknown as Record<string, unknown>).sign;
+    await open();
+    await showCode();
+    expect(byKey('zap-fallback')!.textContent).toBe(ZAP_PHONE_AWAY);
+    expect(app.nostrAccounts.find((a) => a.active)!.notAnswering).toBe(true); // the menu's mark stays
+    byKey('boost-qr-done')!.click();
+    await settle();
+    await showCode();
+    expect(signEvent).toHaveBeenCalledTimes(2);
+    // Declined this time: said as a no, not as the phone not answering (the mark is the menu's).
+    expect(byKey('zap-fallback')!.textContent).toBe(ZAP_NOT_SIGNED);
   });
 });

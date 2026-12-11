@@ -1,7 +1,7 @@
 // The signed-in key never reaches a relay that isn't configured (fallbacks, Fountain's): checked
 // as each REQ is sent, on fake sockets. No relay is reached.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { keyGuard, relayKey, storedUserPubkey } from '../src/lib/nostr/key-guard.ts';
+import { keyGuard, relayKey, storedUserPubkey, storedUserPubkeys } from '../src/lib/nostr/key-guard.ts';
 import { SocketReader } from '../src/lib/nostr/comments.ts';
 
 vi.mock('../src/lib/kv.ts', async (original) => {
@@ -70,10 +70,22 @@ describe('keyGuard', () => {
     expect(storedUserPubkey({ getItem: () => JSON.stringify({ session: { userPubkey: B } }) }, 'k')).toBe(B);
     expect(storedUserPubkey({ getItem: () => 'not json' }, 'k')).toBeNull();
   });
+
+  it('every account paired is read as saved: the signed-in one and the others', () => {
+    expect(storedUserPubkeys({ getItem: () => JSON.stringify({ session: { userPubkey: B }, accounts: [{ session: { userPubkey: C } }, {}, { session: { userPubkey: 5 } }] }) }, 'k')).toEqual([B, C]);
+    expect(storedUserPubkeys({ getItem: () => JSON.stringify({ session: null }) }, 'k')).toEqual([]);
+    expect(storedUserPubkeys({ getItem: () => 'not json' }, 'k')).toEqual([]);
+  });
 });
 
 describe('the app’s readers', () => {
   const reader = () => new SocketReader(FakeSocket as unknown as typeof WebSocket, ownKeyGuard);
+
+  it('B paired but not signed in (another account), saved by another window: no socket sees B’s key either', async () => {
+    localStorage.setItem(NOSTR_KEY, JSON.stringify({ session: { userPubkey: C }, accounts: [{ session: { userPubkey: B } }] }));
+    expect(ownKeyGuard('wss://elsewhere.example', [{ kinds: [0], authors: [B, C, 'd'.repeat(64)] }])).toEqual([{ kinds: [0], authors: ['d'.repeat(64)] }]);
+    localStorage.removeItem(NOSTR_KEY);
+  });
 
   it('B saved by another window, its storage event not come: no socket sees B’s key', async () => {
     localStorage.setItem(NOSTR_KEY, JSON.stringify({ session: { userPubkey: B } }));

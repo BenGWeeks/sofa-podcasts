@@ -13,13 +13,17 @@ import type { EventTemplate, VerifiedEvent } from 'nostr-tools/pure';
 import { cleanBoostMessage, isZapPodcastId, publicZapRelay, type ZapTarget } from '../../../shared/payments.ts';
 import { publicGuid, publicShowGuid } from '../public-links.ts';
 import type { Episode, Show } from '../types.ts';
+import { PhoneNotAnswering } from './client.ts';
 import { NIP46_TIMEOUT_MS } from './signer.ts';
 
 export const ZAP_REQUEST_KIND = 9734;
 /** As server/payments/zap.ts allows. */
 export const MAX_ZAP_RELAYS = 8;
-/** How long the phone's signer has to sign before the boost goes as a plain one: the signer's own request timeout. */
-export const ZAP_SIGN_TIMEOUT_MS = NIP46_TIMEOUT_MS;
+/**
+ * How long the phone's signer has to sign before the boost goes as a plain one: a little past the
+ * signer's own request timeout, so that one ends first and marks the account "Phone not answering".
+ */
+export const ZAP_SIGN_TIMEOUT_MS = NIP46_TIMEOUT_MS + 2_000;
 
 export interface ZapIds {
   /** The episode's guid, as it may be said in public. */
@@ -135,13 +139,19 @@ export function zapCategories(template: EventTemplate): ZapCategory[] {
 export type ZapSigner = (template: EventTemplate, options: { signal: AbortSignal }) => Promise<VerifiedEvent>;
 
 /**
- * The signed zap request as JSON (what goes in the LNURL callback's `nostr`), or null: no plan,
- * the signer refused, took too long, signed something else, or `signal` was aborted (Back).
+ * What one attempt to sign a zap came to. `zap`: the signed zap request as JSON (what goes in the
+ * LNURL callback's `nostr`), or null: no plan, the signer refused, took too long, signed something
+ * else, or `signal` was aborted (Back). `noAnswer`: null because the phone never answered (this
+ * attempt timed out), not because it said no; said of this attempt only, whatever came before.
  */
-export async function signZap(template: EventTemplate | null, sign: ZapSigner, { signal, timeoutMs = ZAP_SIGN_TIMEOUT_MS }: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<string | null> {
-  if (!template || signal?.aborted) return null;
+export interface ZapSigning { zap: string | null; noAnswer: boolean }
+
+export async function signZap(template: EventTemplate | null, sign: ZapSigner, { signal, timeoutMs = ZAP_SIGN_TIMEOUT_MS }: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<ZapSigning> {
+  const none = (noAnswer = false): ZapSigning => ({ zap: null, noAnswer });
+  if (!template || signal?.aborted) return none();
   const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(), timeoutMs);
+  let late = false;
+  const timer = setTimeout(() => { late = true; stop.abort(); }, timeoutMs);
   const onAbort = () => stop.abort();
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
@@ -149,16 +159,17 @@ export async function signZap(template: EventTemplate | null, sign: ZapSigner, {
       sign(template, { signal: stop.signal }),
       new Promise<never>((_, reject) => stop.signal.addEventListener('abort', () => reject(new Error('not signed')), { once: true })),
     ]);
-    if (stop.signal.aborted) return null;
+    if (stop.signal.aborted) return none(late && !signal?.aborted);
     // Exactly what was asked for, and nothing else.
     const same = signed.kind === template.kind && signed.created_at === template.created_at && signed.content === template.content
       && JSON.stringify(signed.tags) === JSON.stringify(template.tags);
-    if (!same) return null;
+    if (!same) return none();
     // The event's own fields only, in NIP-01's order: the server takes exactly this form.
     const { id, pubkey, created_at, kind, tags, content, sig } = signed;
-    return JSON.stringify({ id, pubkey, created_at, kind, tags, content, sig });
-  } catch {
-    return null;
+    return { zap: JSON.stringify({ id, pubkey, created_at, kind, tags, content, sig }), noAnswer: false };
+  } catch (e) {
+    // Back is never "didn't answer"; the wait running out, or the signer's own, is.
+    return none(!signal?.aborted && (late || e instanceof PhoneNotAnswering));
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);

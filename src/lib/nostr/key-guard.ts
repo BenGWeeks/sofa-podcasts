@@ -51,3 +51,17 @@ export function storedUserPubkey(storage: Pick<Storage, 'getItem'> | null | unde
     return null;
   }
 }
+
+/**
+ * Every account's key paired as saved now (any window's): the signed-in one and the others
+ * (client.ts, `accounts`). None of them is for a relay that isn't a configured one.
+ */
+export function storedUserPubkeys(storage: Pick<Storage, 'getItem'> | null | undefined, key: string): string[] {
+  try {
+    const raw = JSON.parse(storage?.getItem(key) ?? 'null') as { session?: { userPubkey?: unknown }; accounts?: { session?: { userPubkey?: unknown } }[] } | null;
+    const all = [raw?.session?.userPubkey, ...(Array.isArray(raw?.accounts) ? raw.accounts.map((a) => a?.session?.userPubkey) : [])];
+    return all.filter((k): k is string => typeof k === 'string');
+  } catch {
+    return [];
+  }
+}
