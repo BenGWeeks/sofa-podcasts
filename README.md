@@ -581,10 +581,16 @@ The server accepts the request only in exactly the form the page makes:
   its show's.
 - A valid signature, this amount, the message and a recent whole-second time.
 
-Only then are those exact bytes put in the LNURL callback's `nostr` parameter, with no comment.
-The invoice is then checked as for any QR boost, except that its description hash must be the
-SHA-256 of those bytes, not of the metadata. The code's display time starts when the invoice is
-asked for, after signing. The QR screen says "Zap" only when the invoice is one. The signer is
+Only then are those exact bytes put in the LNURL callback's `nostr` parameter, percent-encoded
+as NIP-57 has it (a space is `%20`, never `+`), with no comment. The invoice is then checked as
+for any QR boost, except that its description hash must be the SHA-256 of those bytes, not of
+the metadata. If it isn't (the recipient's server re-serialised the request, or ignored it),
+that invoice is dropped, never shown, and the server asks once more for a plain boost: the same
+amount and message rules, and every check a plain boost gets. The QR screen then says "Sent as
+a plain boost: the recipient's server didn't accept the zap." If the phone refuses the zap or
+doesn't answer in time, it goes as a plain boost as before, and the screen adds "To zap, sign
+out and sign in again on your phone" (a signer paired before zaps came was never asked for
+`sign_event:9734`). The code's display time starts when the invoice is asked for, after signing. The QR screen says "Zap" only when the invoice is one. The signer is
 asked for `sign_event:9734` only when `ZAPS` is on. Zap receipts (kind 9735) are not watched
 yet, so the screen never says "Zapped".
 

@@ -22,6 +22,13 @@ export type JsonFetch = (url: string, options?: { noRedirects?: boolean }) => Pr
 
 export class LnurlError extends Error {}
 
+/**
+ * The recipient's invoice for a zap describes something other than the exact zap request sent
+ * (its server re-serialised it, or ignored the `nostr` parameter): not used. The caller may ask
+ * again for a plain boost (QrBoosts.invoice), which gets every check a plain boost gets.
+ */
+export class ZapNotAccepted extends LnurlError {}
+
 /** An invoice is not used with less than this left. */
 export const MIN_INVOICE_LIFE_MS = 30_000;
 /** How far ahead of this PC's clock an invoice's timestamp may be. */
@@ -96,16 +103,22 @@ export async function requestInvoice(address: string, amountMsats: number, comme
   callback.searchParams.set('amount', String(amountMsats));
   const zap = !!zapRequest && zapReceiptKey(params) !== null;
   const allowed = Math.max(0, Math.floor(Number(params.commentAllowed) || 0));
-  if (zap) callback.searchParams.set('nostr', zapRequest!);
-  else if (comment && allowed > 0) callback.searchParams.set('comment', comment.slice(0, allowed));
-  const answer = await getJson(callback.href) as Record<string, unknown>;
+  if (!zap && comment && allowed > 0) callback.searchParams.set('comment', comment.slice(0, allowed));
+  callback.hash = '';
+  // The zap request percent-encoded as NIP-57 has it (encodeURIComponent: a space is %20, never
+  // the form encoding's '+', which a server may read back as a plus).
+  const href = zap ? `${callback.href}${callback.search ? '&' : '?'}nostr=${encodeURIComponent(zapRequest!)}` : callback.href;
+  const answer = await getJson(href) as Record<string, unknown>;
   if (!answer || typeof answer !== 'object' || answer.status === 'ERROR' || typeof answer.pr !== 'string') throw new LnurlError('The Lightning address gave no invoice');
   let decoded: DecodedInvoice;
   try { decoded = decodeInvoice(answer.pr); } catch (e) { throw new LnurlError(e instanceof InvoiceError ? e.message : 'The invoice could not be read'); }
   if (decoded.amountMsats !== amountMsats) throw new LnurlError('The invoice amount does not match');
   // A zap's invoice describes the zap request (NIP-57); any other, the metadata (LUD-06).
   const described = createHash('sha256').update(zap ? zapRequest! : metadata, 'utf8').digest('hex');
-  if (decoded.descriptionHash !== described) throw new LnurlError(zap ? 'The invoice is not for this zap (its description hash does not match)' : 'The invoice is not for this Lightning address (its description hash does not match)');
+  if (decoded.descriptionHash !== described) {
+    if (zap) throw new ZapNotAccepted('The invoice is not for this zap (its description hash does not match)');
+    throw new LnurlError('The invoice is not for this Lightning address (its description hash does not match)');
+  }
   // Dated more than a few seconds ahead of this PC's clock: one of the two clocks is wrong, so how
   // long it has left can't be worked out. Not used.
   if (decoded.timestamp * 1000 > now() + MAX_FUTURE_MS) throw new LnurlError('The recipient’s invoice is dated in the future: check this PC’s clock');

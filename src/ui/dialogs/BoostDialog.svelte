@@ -147,6 +147,8 @@
   let walletNotice = $state('');
   /** Why a code was taken away (or not shown): its own line, apart from the wallet's. */
   let codeNotice = $state('');
+  /** Why the code on screen is a plain boost though Zap was asked for (with the code: set as it is shown). */
+  let zapNote = $state('');
   /**
    * Once a code that was on screen has been hidden (for any reason but "paid"), the phone may
    * still have it: this warning then stays, on its own line, until the dialog closes. Nothing
@@ -236,6 +238,7 @@
       let zap: string | null = null;
       let zapped: ZapCategory[] = [];
       let waited = false;
+      let unsigned = false;
       // Still signed in to the account the dialog was opened for (read from storage now)?
       if (asZap && app.stillSignedIn(openedFor)) {
         // Permission for the ids read again now, from storage: withdrawn since, they're left out;
@@ -249,6 +252,9 @@
           signing = false;
           signAbort = null;
           if (gone) return;
+          // Refused or timed out: a signer paired before zaps came may never have been allowed to
+          // sign one (kind 9734). It still goes, as a plain boost.
+          unsigned = !zap;
           zapped = zapCategories(template);
         }
       }
@@ -294,6 +300,10 @@
       now = at;
       invoice = got;
       if (ZAPS && got.zap) noteSeen(zapped);
+      zapNote = !ZAPS || got.zap ? ''
+        : got.zapRefused ? ZAP_NOT_ACCEPTED
+        : unsigned ? ZAP_NOT_SIGNED
+        : '';
       codeNotice = ''; // a code that can be vouched for is on screen now
       step = 'qr';
     } catch (e) {
@@ -305,6 +315,9 @@
   function clocksDisagree(): boolean {
     return Math.abs((Date.now() - askedWall) - (performance.now() - askedMono)) > CLOCKS_DISAGREE_MS;
   }
+
+  const ZAP_NOT_ACCEPTED = 'Sent as a plain boost: the recipient’s server didn’t accept the zap.';
+  const ZAP_NOT_SIGNED = 'Sent as a plain boost: your phone didn’t sign the zap. To zap, sign out and sign in again on your phone.';
 
   /** Time up, Back or Home: the code is not shown again. */
   function hideCode(next: typeof step = 'choose') {
@@ -667,6 +680,7 @@
       <div class="side">
         <p data-key="qr-kind">{ZAPS && invoice.zap ? 'Zap' : 'Boost to'} <b>{invoice.recipient}</b>: <b class="amt">{sats(invoice.sats)}</b></p>
         <p class="muted small address">{invoice.address}</p>
+        {#if ZAPS && zapNote}<p class="warn small" data-key="zap-fallback">{zapNote}</p>{/if}
         <p class="muted">Scan it with your phone’s wallet and approve it there.</p>
         <p class="muted small">{invoice.verifiable ? 'This screen will say when the recipient confirms it is paid.' : 'Paid on your phone? Thanks!'} The code goes in {clock(left)}.</p>
         <!-- Hiding the code cancels nothing: a phone that scanned it may still pay it. -->

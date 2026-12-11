@@ -482,6 +482,8 @@ describe('a plain boost ("Boost to") whenever anything is missing', () => {
     expect(invoiceAsks[0]).not.toHaveProperty('zap');
     expect(byKey('qr-kind')!.textContent).toMatch(/^Boost to Alice/);
     expect(text()).not.toContain('rejected');
+    // A signer paired before zaps came may never have been allowed to sign one: it says how to fix that.
+    expect(byKey('zap-fallback')!.textContent).toBe('Sent as a plain boost: your phone didn’t sign the zap. To zap, sign out and sign in again on your phone.');
     // No zap shown: the notice is still due next time.
     expect(localStorage.getItem('sofa-podcasts:zap-public-seen')).toBeNull();
   });
@@ -500,5 +502,28 @@ describe('a plain boost ("Boost to") whenever anything is missing', () => {
     expect(sign).toHaveBeenCalledTimes(1);
     expect(byKey('qr-kind')!.textContent).toMatch(/^Boost to Alice/);
     expect(localStorage.getItem('sofa-podcasts:zap-public-seen')).toBeNull();
+    expect(byKey('zap-fallback')).toBeNull(); // nothing to say: the address doesn't take zaps after all
+  });
+
+  it('the recipient’s server didn’t accept the zap (zapRefused): a plain boost, and it says why', async () => {
+    await open();
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+      const res = await realFetch(path, init);
+      if (!path.startsWith('/api/qr/invoice')) return res;
+      return new Response(JSON.stringify({ ...(await res.json()), zap: false, zapRefused: true }));
+    });
+    try {
+      await showCode();
+    } finally { vi.stubGlobal('fetch', realFetch); }
+    expect(byKey('qr-kind')!.textContent).toMatch(/^Boost to Alice/);
+    expect(byKey('zap-fallback')!.textContent).toBe('Sent as a plain boost: the recipient’s server didn’t accept the zap.');
+  });
+
+  it('a zap that went through says nothing of the kind', async () => {
+    await open();
+    await showCode();
+    expect(byKey('qr-kind')!.textContent).toMatch(/^Zap Alice/);
+    expect(byKey('zap-fallback')).toBeNull();
   });
 });
