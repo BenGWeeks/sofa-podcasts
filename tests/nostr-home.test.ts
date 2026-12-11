@@ -173,8 +173,8 @@ describe('the rows', () => {
   });
 
   it('no Podcast Index key: both rows still shown, named from the library or as notes, and Podcast Index is never asked', async () => {
-    const mine = show(SHOW_A);
-    const { home, resolve } = setup({ canResolve: () => false, local: library({ show: mine, guid: SHOW_A, episodes: [ep(mine, 'ep-1')] }) });
+    const mine = show(SHOW_A), b = show(SHOW_B);
+    const { home, resolve } = setup({ canResolve: () => false, local: library({ show: mine, guid: SHOW_A, episodes: [ep(mine, 'ep-1')] }, { show: b, guid: SHOW_B, episodes: [] }) });
     await home.refresh();
     expect(resolve).not.toHaveBeenCalled();
     expect(home.shownEveryone.map((e) => [e.from, e.itemGuid])).toEqual([['local', 'ep-1'], ['note', 'ep-2'], ['note', 'unknown']]);
@@ -198,7 +198,8 @@ describe('the rows', () => {
       return f[0]!.authors ? [] : [note(people[0]!, SHOW_A, 'ep-1', NOW - 30), note(people[1]!, SHOW_B, 'ep-2', NOW - 60)];
     });
     const mine = show(SHOW_A);
-    const { home } = setup({ reader, pubkey: () => null, canResolve: () => false, local: library({ show: mine, guid: SHOW_A, episodes: [ep(mine, 'ep-1')] }) });
+    const b = show(SHOW_B);
+    const { home } = setup({ reader, pubkey: () => null, canResolve: () => false, local: library({ show: mine, guid: SHOW_A, episodes: [ep(mine, 'ep-1')] }, { show: b, guid: SHOW_B, episodes: [] }) });
     await home.refresh();
     const profiles = reader.asked.filter((q) => q.filters[0]!.kinds!.includes(0));
     expect(profiles.map((q) => [q.filters[0]!.authors, q.relays])).toEqual([[[getPublicKey(people[1]!)], ['wss://read', 'wss://relay.fountain.fm']]]);
@@ -220,16 +221,19 @@ describe('the rows', () => {
     expect(offEpisode.home.shownFriends).toEqual([]);
     const offShow = setup({ canResolve: () => false, publisherOff: (key) => key === b.key, local: library({ show: b, guid: SHOW_B, episodes: [] }) });
     await offShow.home.refresh();
-    expect(offShow.home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-1']); // ep-2 and the unnamed one: both on show B
+    expect(offShow.home.shownEveryone).toEqual([]); // ep-2 and the unnamed one are on show B; ep-1's show A is unchecked
+    expect(offShow.home.shownFriends.map((e) => e.itemGuid)).toEqual(['ep-1']); // the friends row shows an unchecked one
     const offIndex = setup({ publisherOff: (url) => url === 'https://feeds.example.com/aaaa' });
     await offIndex.home.refresh();
     expect(offIndex.home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-2', 'unknown']);
     // And as it is shown: a no that comes later hides the note on that show at once.
-    const later = setup({ canResolve: () => false, local: library({ show: b, guid: SHOW_B, episodes: [] }) });
+    const later = setup({ canResolve: () => false, local: library({ show: a, guid: SHOW_A, episodes: [] }, { show: b, guid: SHOW_B, episodes: [] }) });
     await later.home.refresh();
     expect(later.home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-1', 'ep-2', 'unknown']);
     later.saidNo.add(b.key);
     expect(later.home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-1']);
+    later.saidNo.add(a.key); // in the friends row too
+    expect(later.home.shownFriends).toEqual([]);
   });
 
   it('a show whose publisher said no is left out, and so is a note on it no one could name', async () => {
@@ -276,7 +280,8 @@ describe('the rows', () => {
   });
 
   it('signed out: no friends row, and the follow list is never asked for (with or without Podcast Index)', async () => {
-    const { home: noKey, reader: r0, signOut: out0 } = setup({ canResolve: () => false });
+    const a = show(SHOW_A);
+    const { home: noKey, reader: r0, signOut: out0 } = setup({ canResolve: () => false, local: library({ show: a, guid: SHOW_A, episodes: [] }) });
     await noKey.refresh();
     expect(noKey.shownFriends.map((e) => e.itemGuid)).toEqual(['ep-1']); // signed in: shown, no key needed
     out0();
@@ -428,7 +433,8 @@ describe('the rows', () => {
       const running = home.refresh();
       await vi.advanceTimersByTimeAsync(NOSTR_HOME_DEADLINE_MS + 10);
       await running;
-      expect(home.shownEveryone.map((e) => [e.itemGuid, e.from])).toEqual([['ep-1', 'local'], ['ep-2', 'note'], ['unknown', 'note']]);
+      // ep-2 and 'unknown' are on show B, which nothing matched to a feed (Podcast Index was cut off): not shown to strangers.
+      expect(home.shownEveryone.map((e) => [e.itemGuid, e.from])).toEqual([['ep-1', 'local']]);
       expect(home.loading).toBe(false);
       const asked = reader.asked.length;
       const again = home.refresh(); // at once: asked again, not fresh
@@ -461,18 +467,22 @@ describe('the rows', () => {
     expect(home.shownEveryone[0]!.saved).toEqual({ episode: saved, show: mine });
   });
 
-  it('the switch for notes on a show no feed is known for: shown by default; off, left out until their show is matched', async () => {
-    expect(SHOW_UNMAPPED_NOTES).toBe(true);
+  it('notes on a show no feed is known for: shown in From people you follow, left out of On Nostr now (a publisher’s no can’t be checked)', async () => {
+    expect(SHOW_UNMAPPED_NOTES).toEqual({ friends: true, everyone: false });
+    const { home } = setup({ canResolve: () => false }); // nothing in the library, no key: nothing can be checked
+    await home.refresh();
+    expect(home.shownEveryone).toEqual([]);
+    expect(home.shownFriends.map((e) => [e.itemGuid, e.from, e.feedUrl])).toEqual([['ep-1', 'note', '']]);
+    // Matched to a feed (here, the library has show B): On Nostr now shows the notes on it.
     const b = show(SHOW_B);
-    const off = setup({ pubkey: () => null, canResolve: () => false, unmappedNotes: false });
-    await off.home.refresh();
-    expect(off.home.shownEveryone).toEqual([]); // nothing in the library: every note is unmapped
-    const mapped = setup({ pubkey: () => null, canResolve: () => false, unmappedNotes: false, local: library({ show: b, guid: SHOW_B, episodes: [] }) });
+    const mapped = setup({ canResolve: () => false, local: library({ show: b, guid: SHOW_B, episodes: [] }) });
     await mapped.home.refresh();
-    expect(mapped.home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-2', 'unknown']); // on show B, matched to its feed
-    const on = setup({ pubkey: () => null, canResolve: () => false });
-    await on.home.refresh();
-    expect(on.home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-1', 'ep-2', 'unknown']);
+    expect(mapped.home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-2', 'unknown']);
+    // The switch, per row, the one place either is decided.
+    const flipped = setup({ canResolve: () => false, unmappedNotes: { friends: false, everyone: true } });
+    await flipped.home.refresh();
+    expect(flipped.home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-1', 'ep-2', 'unknown']);
+    expect(flipped.home.shownFriends).toEqual([]);
   });
 
   it('stillShown, for an open note: comments on, no publisher’s no, and for the friends row the same account still signed in', async () => {
@@ -488,9 +498,11 @@ describe('the rows', () => {
     signInAs(getPublicKey(people[3]!));
     expect(home.stillShown(friendNote!, MY_KEY)).toBe(false);
     signOut();
-    expect([home.stillShown(friendNote!, MY_KEY), home.stillShown(friendNote!, null), home.stillShown(friendNote!)]).toEqual([false, false, true]);
-    off();
+    expect([home.stillShown(friendNote!, MY_KEY), home.stillShown(friendNote!, null)]).toEqual([false, false]);
+    // As On Nostr now's: the friend's note is on show A, which no feed is known for: not for strangers.
     expect(home.stillShown(friendNote!)).toBe(false);
+    off();
+    expect(home.stillShown(friendNote!, MY_KEY)).toBe(false);
   });
 
   it('the deadline (or calling it off) stops Podcast Index lookups too', async () => {

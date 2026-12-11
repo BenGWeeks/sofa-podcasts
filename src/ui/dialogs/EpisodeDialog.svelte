@@ -10,7 +10,10 @@
   import Comments from '../parts/Comments.svelte';
   import Icon from '../parts/Icon.svelte';
   import Frame from './Frame.svelte';
+  import { holdWhileShown } from '../nostr-hold.svelte.ts';
   let { dialog }: { dialog: Extract<Dialog, { kind: 'episode' }> } = $props();
+  // Opened from a card in Home's rows from Nostr: open only while that card could be shown.
+  holdWhileShown(() => dialog.nostr);
   const { episode, show } = untrack(() => dialog);
   const value = (QR_BOOSTS || WALLET) ? effectiveValue(show?.value, episode.value) : undefined;
   const lib = app.library;

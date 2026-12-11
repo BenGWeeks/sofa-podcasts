@@ -37,18 +37,19 @@ export async function openSummary(r: PodcastSummary): Promise<void> {
  */
 export async function openNostrEpisode(e: NostrEpisode, account?: string | null): Promise<void> {
   if (e.from === 'note') app.router.openDialog({ kind: 'nostr-note', episode: e, ...(account !== undefined ? { account } : {}) });
-  else await openNostrShow(e);
+  else await openNostrShow(e, account);
 }
 
 /**
  * Its show, then the episode in it: the library's own copy for one the library named (it may be
  * one the feed has dropped since, still queued or part-played), else found in the feed.
  */
-export async function openNostrShow(e: NostrEpisode): Promise<void> {
+export async function openNostrShow(e: NostrEpisode, account?: string | null): Promise<void> {
   if (!e.feedUrl) return;
+  const nostr = { episode: e, ...(account !== undefined ? { account } : {}) };
   if (e.from === 'index' || e.listed) comments.markListed(e.feedUrl, 'podcastindex', e.showGuid);
   openShow(e.feedUrl, e.showTitle, e.image);
-  if (e.saved) { app.router.openDialog({ kind: 'episode', episode: app.library.latest(e.saved.episode), show: e.saved.show }); return; }
+  if (e.saved) { app.router.openDialog({ kind: 'episode', episode: app.library.latest(e.saved.episode), show: e.saved.show, nostr }); return; }
   const at = app.router.current;
   let parsed;
   try { parsed = await app.library.openShow(e.feedUrl); } catch { return; } // the show page says so
@@ -57,7 +58,7 @@ export async function openNostrShow(e: NostrEpisode): Promise<void> {
   const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(e.itemGuid) ? e.itemGuid.toLowerCase() : null;
   const episode = parsed.episodes.find((x) => x.guid === e.itemGuid || (uuid !== null && x.guid.toLowerCase() === uuid));
   if (!episode) { app.toast(e.from === 'note' ? 'That episode isn’t in the show’s feed' : 'That episode isn’t in the show’s feed any more'); return; }
-  app.router.openDialog({ kind: 'episode', episode, show: parsed.show });
+  app.router.openDialog({ kind: 'episode', episode, show: parsed.show, nostr });
 }
 
 export function toggleQueue(episode: Episode): void {

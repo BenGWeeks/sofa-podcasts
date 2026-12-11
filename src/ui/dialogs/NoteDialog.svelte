@@ -8,7 +8,7 @@
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
   import { openNostrShow } from '../actions.ts';
-  import { nostrHome } from '../nostr-home.ts';
+  import { holdWhileShown } from '../nostr-hold.svelte.ts';
   import Avatar from '../parts/Avatar.svelte';
   import Frame from './Frame.svelte';
   let { dialog }: { dialog: Extract<Dialog, { kind: 'nostr-note' }> } = $props();
@@ -17,13 +17,11 @@
   // Checked while open, as the rows are as they are shown: comments switched off (here or in
   // another window), the publisher's no for its show, or (from the friends row) another account
   // or none: it closes, and its words go with it.
-  const allowed = $derived(nostrHome.stillShown(dialog.episode, dialog.account));
-  let closing = false;
-  $effect(() => { if (!allowed && !closing) { closing = true; app.router.closeDialog(); } });
+  const hold = holdWhileShown(() => dialog);
 </script>
 
 <Frame title="On Nostr">
-  {#if note && allowed}
+  {#if note && hold.allowed}
     <p class="who"><Avatar picture={note.who.author.picture} name={note.who.author.name} size="3.6rem" /><span class="name"><bdi>{note.who.author.name}</bdi></span><span class="muted small">{ago(note.at)}</span></p>
     <p class="text" data-note-text><bdi>{note.text}</bdi></p>
   {/if}
@@ -31,7 +29,7 @@
     {#if e.showTitle}About an episode of <bdi>{e.showTitle}</bdi>{:else}About a podcast episode this TV can’t name{/if}{e.count > 1 ? ` (${e.count} notes about it)` : ''}.
   </p>
   <div class="row">
-    {#if e.feedUrl}<button class="btn primary" data-focusable data-autofocus data-key="note-open-show" onclick={() => app.router.closeDialog(() => void openNostrShow(e))}>Open the show</button>{/if}
+    {#if e.feedUrl}<button class="btn primary" data-focusable data-autofocus data-key="note-open-show" onclick={() => app.router.closeDialog(() => void openNostrShow(e, dialog.account))}>Open the show</button>{/if}
     <button class="btn" data-focusable data-autofocus={e.feedUrl ? undefined : ''} onclick={() => app.router.closeDialog()}>Close</button>
   </div>
 </Frame>
