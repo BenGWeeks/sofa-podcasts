@@ -6,5 +6,5 @@ import type { KV } from '../src/lib/kv.ts';
  * feed is the one that may correct ids made by the old parser.
  */
 export async function asEarlierVersion(kv: KV): Promise<void> {
-  for (const feedUrl of Object.keys(await kv.list('ids-v2:'))) await kv.del(`ids-v2:${feedUrl}`);
+  for (const feed of Object.keys(await kv.list('ids-v2:'))) await kv.del(`ids-v2:${feed}`);
 }

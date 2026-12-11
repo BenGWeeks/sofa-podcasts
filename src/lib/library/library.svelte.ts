@@ -3,6 +3,7 @@
  * queue. Kept in this app's browser profile (IndexedDB), so it survives restarts.
  */
 import { api, ApiError } from '../api.ts';
+import { digest } from '../digest.ts';
 import { FeedTooBig, parseFeed, type ParsedFeed } from '../feed/parse.ts';
 import { itemKey } from '../nostr-local.ts';
 import type { OpmlFeed } from '../feed/opml.ts';
@@ -14,7 +15,11 @@ import { dequeue, enqueue, inProgress, isPartHeard, KEEP_STARTED, moveInQueue, n
 export const KEEP_BROWSED = 5;
 const PROGRESS = 'progress:';
 const STARTED = 'started:';
-/** A feed read under this build: ids from before it have been put right, once (#follow). */
+/**
+ * A feed read under this build: ids from before it have been put right, once (#follow). Saved by
+ * the digest of the feed's address, never the address: a feed only looked at is not otherwise
+ * saved, and a private one's address holds its subscriber's token.
+ */
 const IDS_CHECKED = 'ids-v2:';
 /** After a failed save. */
 const SAVE_RETRY_MS = 30_000;
@@ -67,7 +72,7 @@ export class Library {
   #saveTimer: ReturnType<typeof setTimeout> | null = null;
   /** What has changed since it was last saved, by episode id. It stays here until a save succeeds. */
   #unsaved = { progress: new Set<string>(), started: new Set<string>(), queue: false, checked: new Set<string>() };
-  /** Feeds whose ids have been put right (or needed nothing): by feed address, as saved under IDS_CHECKED. */
+  /** Feeds whose ids have been put right (or needed nothing): by the digest of the feed's address, as saved under IDS_CHECKED. */
   #idsChecked = new Set<string>();
   /** Feeds being fetched: whoever asks for one meanwhile gets the same answer. */
   #fetching = new Map<string, Promise<ParsedFeed>>();
@@ -98,7 +103,7 @@ export class Library {
       this.#kv.list<Started>(STARTED),
       this.#kv.list<true>(IDS_CHECKED),
     ]);
-    for (const feedUrl of Object.keys(checked)) this.#idsChecked.add(feedUrl);
+    for (const hash of Object.keys(checked)) this.#idsChecked.add(hash);
     this.shows = shows ?? {};
     this.progress = { ...old, ...progress };
     this.queue = queue ?? [];
@@ -169,10 +174,11 @@ export class Library {
     const latest = new Map(parsed.episodes.map((e) => [e.id, e]));
     // Ids made by earlier versions are put right on the first read of a feed under this one, and
     // never again: a later read could take another episode, now at the same address, for it.
-    if (this.loaded && !this.#idsChecked.has(showKey)) {
+    const feed = digest(showKey);
+    if (this.loaded && !this.#idsChecked.has(feed)) {
       this.#correctIds(showKey, parsed.episodes, latest);
-      this.#idsChecked.add(showKey);
-      this.#unsaved.checked.add(showKey);
+      this.#idsChecked.add(feed);
+      this.#unsaved.checked.add(feed);
     }
     for (const e of this.episodes[showKey] ?? []) this.#keepStarted(e);
     const denied = new Set((parsed.deniedItems ?? []).map(itemKey));
@@ -449,12 +455,12 @@ export class Library {
     for (const id of going.progress) put(PROGRESS + id, this.progress[id]);
     for (const id of going.started) put(STARTED + id, this.#started[id]);
     if (going.queue) save.queue = $state.snapshot(this.queue);
-    for (const feedUrl of going.checked) save[IDS_CHECKED + feedUrl] = true;
+    for (const feed of going.checked) save[IDS_CHECKED + feed] = true;
     try { await this.#kv.change(save, remove); } catch (e) {
       for (const id of going.progress) this.#unsaved.progress.add(id);
       for (const id of going.started) this.#unsaved.started.add(id);
       this.#unsaved.queue ||= going.queue;
-      for (const feedUrl of going.checked) this.#unsaved.checked.add(feedUrl);
+      for (const feed of going.checked) this.#unsaved.checked.add(feed);
       this.#saveSoon(SAVE_RETRY_MS);
       if (Object.keys(more).length) throw e;
     }

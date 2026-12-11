@@ -17,6 +17,7 @@
  */
 import { untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
+import { digest } from './digest.ts';
 import { fetchComments, rootNoteId, type Author, type Comment, type CommentTarget, type RelayReader } from './nostr/comments.ts';
 import { derivedPodcastGuid } from './feed/podcast-guid.ts';
 import type { ParsedFeed } from './feed/parse.ts';
@@ -52,7 +53,11 @@ export const SHOW_KEY = 'sofa-podcasts:comments:show:';
 export const LISTED_KEY = 'sofa-podcasts:comments:listed:';
 /** A read of the show's feed said socialInteract protocol="disabled" for the whole show. */
 export const PUBLISHER_OFF_KEY = 'sofa-podcasts:comments:publisherOff:';
-/** The latest read of the feed was too big to read whole: what of it was read (see Unchecked). */
+/**
+ * The latest read of the feed was too big to read whole: what of it was read (see Unchecked). By
+ * the digest of the feed's address, holding digests of the episodes' guids: never the address
+ * (a private feed's holds its subscriber's token) or a guid (a guid-less one is its audio address).
+ */
 export const UNCHECKED_KEY = 'sofa-podcasts:comments:unchecked:';
 /** A development build's single record (never released): removed if found. */
 const OLD_KEY = 'sofa-podcasts:comments';
@@ -220,7 +225,7 @@ export class Comments {
   #profiles = new Map<string, Author | null>();
   /** Publishers' no that couldn't be saved, with when: held for the session (see notePublisher). Reactive. */
   #heldDenials = new SvelteMap<string, number>();
-  /** Feeds whose latest read was too big to read whole, by address: saved, and read back at start (see noteUnchecked). Reactive. */
+  /** Feeds whose latest read was too big to read whole, by the digest of the address: saved, and read back at start (see noteUnchecked). Reactive. */
   #unchecked = new SvelteMap<string, Unchecked>();
   /**
    * The no's the app knows of elsewhere (Home's rows from Nostr: every feed read's no's, kept for
@@ -423,15 +428,16 @@ export class Comments {
    */
   noteUnchecked(feedUrl: string, part: { show: boolean; read: readonly string[] } | null): void {
     if (!feedUrl) return;
+    const feed = digest(feedUrl);
     if (!part) {
-      if (!this.#unchecked.has(feedUrl) && this.#read(UNCHECKED_KEY + feedUrl) === null) return;
-      this.#write(UNCHECKED_KEY + feedUrl, null);
-      this.#unchecked.delete(feedUrl);
+      if (!this.#unchecked.has(feed) && this.#read(UNCHECKED_KEY + feed) === null) return;
+      this.#write(UNCHECKED_KEY + feed, null);
+      this.#unchecked.delete(feed);
       return;
     }
-    const read = [...new Set(part.read.map(itemKey))];
-    this.#unchecked.set(feedUrl, { show: part.show, read: new Set(read) });
-    if (this.#write(UNCHECKED_KEY + feedUrl, JSON.stringify({ at: this.#now(), show: part.show, read }))) {
+    const read = [...new Set(part.read.map((guid) => digest(itemKey(guid))))];
+    this.#unchecked.set(feed, { show: part.show, read: new Set(read) });
+    if (this.#write(UNCHECKED_KEY + feed, JSON.stringify({ at: this.#now(), show: part.show, read }))) {
       for (const gone of this.#evict(UNCHECKED_KEY, MAX_UNCHECKED)) this.#unchecked.delete(gone);
     }
     this.#stopAll((l) => l.showKey === feedUrl && this.feedUnchecked(feedUrl, l.itemGuid));
@@ -442,9 +448,9 @@ export class Comments {
    * (no `itemGuid`), or for this episode: unless it was among those read. Reactive.
    */
   feedUnchecked(feedUrl: string, itemGuid?: string): boolean {
-    const part = this.#unchecked.get(feedUrl);
+    const part = this.#unchecked.get(digest(feedUrl));
     if (!part) return false;
-    return part.show || (itemGuid !== undefined && !part.read.has(itemKey(itemGuid)));
+    return part.show || (itemGuid !== undefined && !part.read.has(digest(itemKey(itemGuid))));
   }
 
   /**
@@ -532,7 +538,7 @@ export class Comments {
         const part = uncheckedFrom(this.#read(UNCHECKED_KEY + feed));
         // A whole storage clear (key null) clears nothing here: what this tab knows still holds.
         if (part) this.#unchecked.set(feed, part); else if (key !== null) this.#unchecked.delete(feed);
-        if (part) this.#stopAll((l) => l.showKey === feed && this.feedUnchecked(feed, l.itemGuid));
+        if (part) this.#stopAll((l) => digest(l.showKey) === feed && this.feedUnchecked(l.showKey, l.itemGuid));
       }
     }
     if (key === null || key.startsWith(PUBLISHER_OFF_KEY)) {

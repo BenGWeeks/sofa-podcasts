@@ -445,7 +445,9 @@ checked; any other episode's can't, nor any of them if some of the show's own de
 too. Those episodes' Details don't ask Nostr for comments and say so in one plain line, and On
 Nostr now leaves them out when the rows are next made, as for any show that can't be checked;
 From people you follow still shows them, and a card already shown or open stays. This is saved,
-so it holds after a restart, until a read of the whole feed checks it again. Such a read can add
+so it holds after a restart, until a read of the whole feed checks it again; it is saved under a
+SHA-256 digest of the feed's address, with digests of the episodes' guids, never the address
+itself (a private feed's holds its subscriber's token). Such a read can add
 a no, but never lifts one: only a read of the whole feed can. Names and pictures are asked for
 only for the people the shown cards display.
 
@@ -961,11 +963,14 @@ All rare, and left for later:
   it was left when played again, not at the beginning.
 - An earlier version read no guid in some broken feeds, so it saved those episodes under their
   audio address. The first read of each feed under this version moves what was saved to the
-  episode's own guid, once (it is marked `ids-v2:<feed address>`, and a feed first followed under
-  this version is marked on its first read and never moved). It moves only when exactly one
-  episode has that address and every copy held has its title and date. Two limits: a Details
-  dialog left open across that one first read still acts on the old id, and "exactly one" is
-  checked only among the 300 newest episodes read from a feed.
+  episode's own guid, once (it is marked `ids-v2:<SHA-256 of the feed's address>`, never the
+  address, and a feed first followed under this version is marked on its first read and never
+  moved). It moves only when exactly one episode has that address and every copy held has its
+  title and date. Two limits: a Details dialog left open across that one first read still acts on
+  the old id, and "exactly one" is checked only among the 300 newest episodes read from a feed.
+  If, before the update, the earlier version had already read a newer guid-less episode onto a
+  played one's address, that played mark was already the newer episode's (it has the same id, so
+  it showed as played then), and the move keeps it on that episode.
 
 ## Contributing and security
 

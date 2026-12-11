@@ -8,10 +8,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { nip19 } from 'nostr-tools';
 import type { Filter } from 'nostr-tools/filter';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
+import { digest } from '../src/lib/digest.ts';
 import { Comments, ENABLED_KEY, FALLBACK_RELAYS, LISTED_KEY, PUBLISHER_OFF_KEY, RETRY_AFTER_MS, SHOW_KEY, UNCHECKED_KEY, commentTarget, readRelays, type CommentsStorage } from '../src/lib/comments.svelte.ts';
 import { memoryKV } from '../src/lib/kv.ts';
 import { Library } from '../src/lib/library/library.svelte.ts';
-import { parseFeed } from '../src/lib/feed/parse.ts';
+import { FeedTooBig, parseFeed } from '../src/lib/feed/parse.ts';
 import type { KV } from '../src/lib/kv.ts';
 import {
   MAX_COMMENTS, MAX_EVENTS_PER_RELAY, MAX_NAME, MAX_TEXT, SocketReader, abortError, commentFilters, fetchComments, isCommentOn,
@@ -1376,6 +1377,42 @@ describe('the one gate, partial reads and unchecked feeds (too big to read whole
     expect(library.queue[0]!.commentsOff).toBeUndefined();
   });
 
+  it('a private feed only looked at (read whole, too big to read whole, refused as too big): after a restart, no key or value saved holds its address or token; what was saved still counts', async () => {
+    const TOKEN = 's3cr3t-subscriber-token';
+    const PRIVATE = `https://private.example.com/feed.xml?token=${TOKEN}`;
+    // Guid-less: each episode's guid is its audio address, which holds the token too.
+    const episodes = (n: number, pad: number) => Array.from({ length: n }, (_, i) => `<item><title>E${i}</title><description>${'x'.repeat(pad)}</description><enclosure url="https://private.example.com/${i}.mp3?token=${TOKEN}" type="audio/mpeg" length="1"/></item>`).join('');
+    const feed = (items: string) => `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Members</title><podcast:guid>${SHOW_GUID}</podcast:guid>${items}</channel></rss>`;
+    const storage = new MemoryStorage(), kv = memoryKV(), reader = new FakeReader();
+    const saved = async () => JSON.stringify([...storage.map.entries(), ...Object.entries(await kv.list(''))]);
+    const c1 = new Comments({ storage, relays, reader });
+    let read = (): ReturnType<typeof parseFeed> => parseFeed(feed(episodes(2, 10)), PRIVATE);
+    const lib1 = new Library(kv, async () => read());
+    lib1.onRead = (parsed) => c1.noteRead(parsed);
+    lib1.onTooBig = (url) => c1.noteUnchecked(url, { show: true, read: [] });
+    await lib1.load();
+    await lib1.openShow(PRIVATE); // read whole
+    expect(await kv.get(`ids-v2:${digest(PRIVATE)}`)).toBe(true);
+    read = () => { throw new FeedTooBig('too big'); };
+    await expect(lib1.openShow(PRIVATE)).rejects.toBeInstanceOf(FeedTooBig);
+    expect(c1.feedUnchecked(PRIVATE)).toBe(true);
+    for (const at of [TOKEN, 'private.example.com']) expect(await saved()).not.toContain(at);
+    read = () => parseFeed(feed(episodes(260, 20_000)), PRIVATE); // too big to read whole: the part read is saved
+    const part = (await lib1.openShow(PRIVATE)).episodes;
+    expect(part[0]!.guid).toContain(TOKEN);
+    expect(c1.feedUnchecked(PRIVATE, part[0]!.guid)).toBe(false);
+    expect(c1.feedUnchecked(PRIVATE, 'https://private.example.com/259.mp3?token=' + TOKEN)).toBe(true);
+    await lib1.flush();
+    // A restart: what was saved.
+    const c2 = new Comments({ storage, relays, reader });
+    const lib2 = new Library(kv, async () => read());
+    await lib2.load();
+    for (const at of [TOKEN, 'private.example.com']) expect(await saved()).not.toContain(at);
+    expect(c2.feedUnchecked(PRIVATE)).toBe(false);
+    expect(c2.feedUnchecked(PRIVATE, part[0]!.guid)).toBe(false);
+    expect(c2.feedUnchecked(PRIVATE, 'https://private.example.com/259.mp3?token=' + TOKEN)).toBe(true);
+  });
+
   it('unchecked is saved: after a restart, Continue listening asks nothing; a read of the whole feed clears it', async () => {
     const storage = new MemoryStorage(), kv = memoryKV(), reader = new FakeReader();
     const c1 = store(storage, reader);
@@ -1400,7 +1437,7 @@ describe('the one gate, partial reads and unchecked feeds (too big to read whole
     expect(reader.asked).toHaveLength(0);
     c2.noteRead(parseFeed(smallFeed(), BIG_URL));
     expect(c2.feedUnchecked(BIG_URL)).toBe(false);
-    expect(storage.getItem(UNCHECKED_KEY + BIG_URL)).toBeNull();
+    expect(storage.getItem(UNCHECKED_KEY + digest(BIG_URL))).toBeNull();
   });
 
   it('the narrower rule: an episode in the part read still gets comments; one cut, or every one when the show’s details were cut, can’t be checked', async () => {

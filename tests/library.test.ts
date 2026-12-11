@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { dequeue, enqueue, formatClock, formatDuration, inProgress, isFinished, moveInQueue, newEpisodes, recordProgress, resumePosition, setPlayed } from '../src/lib/library/core.ts';
 import type { Episode, Progress } from '../src/lib/types.ts';
+import { digest } from '../src/lib/digest.ts';
 import { asEarlierVersion } from './earlier-version.ts';
 
 const ep = (id: string, pubDate: number, showKey = 's1'): Episode => ({
@@ -150,7 +151,7 @@ describe('an id corrected by a later read (GPT’s replay: a CDATA guid an earli
     const old = (await library.openShow(FEED)).episodes[0]!;
     library.updateProgress(old, 180, 600);
     await library.flush();
-    expect(await kv.get(`ids-v2:${FEED}`)).toBe(true);
+    expect(await kv.get(`ids-v2:${digest(FEED)}`)).toBe(true);
     read = () => parseFeed(rss, FEED);
     const now = (await library.openShow(FEED)).episodes[0]!;
     expect(library.progress[now.id]).toBeUndefined();
@@ -168,7 +169,7 @@ describe('an id corrected by a later read (GPT’s replay: a CDATA guid an earli
     await first.openShow(FEED);
     expect(first.progress[now.id]?.position).toBe(180);
     await first.flush();
-    expect(await updated.get(`ids-v2:${FEED}`)).toBe(true);
+    expect(await updated.get(`ids-v2:${digest(FEED)}`)).toBe(true);
   });
 });
 
@@ -322,7 +323,7 @@ describe('an id corrected only when it can be told which episode it was (GPT’s
     expect((await library.refreshAll()).failed).toEqual([]);
     expect(library.episodes[FEED]!.find((e) => e.title === 'Tuesday')!.id).toBe(monday.id);
     expect(library.progress[`${FEED}\u0001Monday`]).toBeUndefined();
-    expect(await kv.get(`ids-v2:${FEED}`)).toBe(true);
+    expect(await kv.get(`ids-v2:${digest(FEED)}`)).toBe(true);
     // The second: Tuesday's guid, on the same address. The cached copy is Tuesday now, but the
     // feed has been checked: nothing moves, now or after a restart.
     read = () => parseFeed(rss(tuesday('<guid>tue</guid>') + item('Monday', ARCHIVE, 5)), FEED);
