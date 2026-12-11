@@ -373,6 +373,21 @@ describe('Home’s rows from Nostr', () => {
       });
     });
 
+    it('a read of a feed too big to read whole (oversized): its show is left out of the rows, its comments flag untouched', async () => {
+      await toHome();
+      const { learnFromRead } = await import('../src/ui/nostr-home.ts');
+      const FEED_O = 'https://oversized.example.com/feed', GUID = '33333333-9999-5999-8999-999999999999';
+      const card = episode('ep-1', { feedUrl: FEED_O, showGuid: GUID });
+      nostrHome.everyone = [card];
+      await settle();
+      expect(nostrHome.shownEveryone).toHaveLength(1);
+      const show = { key: FEED_O, feedUrl: FEED_O, title: 'Huge', author: '', image: '', description: '', link: '', podcastGuid: GUID };
+      learnFromRead({ show, episodes: [], deniedItems: [], oversized: true });
+      await settle();
+      expect(nostrHome.shownEveryone).toEqual([]);
+      expect(comments.publisherSaysNo(FEED_O)).toBe(false);
+    });
+
     it('a no on an episode past the ones the TV keeps (a 301-episode feed, the no on the 301st): kept all the same', async () => {
       await toHome();
       const FEED_L = 'https://long.example.com/feed', GUID = '22222222-8888-5888-8888-888888888888';

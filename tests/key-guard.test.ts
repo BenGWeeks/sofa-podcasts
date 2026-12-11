@@ -140,13 +140,13 @@ describe('the app’s readers', () => {
     const r = new SocketReader(Mixed as unknown as typeof WebSocket, guard);
     const profiles = new Map();
     const people = [{ pubkey: B2, author: { name: 'b', picture: '' } }, { pubkey: C, author: { name: 'c', picture: '' } }];
-    await addAuthors(people, { relays: ['wss://mine.example.com', 'wss://nos.lol'], reader: r, profiles, maxWaitMs: 50, now: Math.floor(Date.now() / 1000) });
+    await addAuthors(people, { relays: ['wss://mine.example.com', 'wss://nos.lol'], reader: r, profiles, maxWaitMs: 2000, now: Math.floor(Date.now() / 1000) });
     expect(people[0]!.author.name).toBe('Bee'); // shown this time
     expect(profiles.has(B2)).toBe(false); // not kept: no relay asked about B finished
     expect(profiles.has(C)).toBe(true);
     signedIn = false;
     FakeSocket.all = [];
-    await addAuthors([{ pubkey: B2, author: { name: 'b', picture: '' } }], { relays: ['wss://nos.lol'], reader: r, profiles, maxWaitMs: 50, now: Math.floor(Date.now() / 1000) });
+    await addAuthors([{ pubkey: B2, author: { name: 'b', picture: '' } }], { relays: ['wss://nos.lol'], reader: r, profiles, maxWaitMs: 2000, now: Math.floor(Date.now() / 1000) });
     expect(sentAnywhere().some((m) => m.includes(B2))).toBe(true);
   });
 

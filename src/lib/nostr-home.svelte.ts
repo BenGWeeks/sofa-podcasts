@@ -153,6 +153,12 @@ export class NostrHome {
    */
   #deniedFeeds = new SvelteSet<string>();
   #deniedFeedItems = new SvelteSet<string>();
+  /**
+   * Every show guid each feed address has been known by this session (its own podcast:guid on any
+   * read, or a match by the library or Podcast Index): a later read without the guid still counts
+   * for it. Kept apart from #feedsOf (which keeps only a few feeds per guid).
+   */
+  #guidsOfFeed = new Map<string, Set<string>>();
   /** Cards open in a dialog now (holdOpen): re-checked against the library at every refresh. */
   #open = new Set<NostrEpisode>();
 
@@ -227,13 +233,16 @@ export class NostrHome {
     // By the feed's address, always (a feed with no podcast:guid of its own included).
     if (showOff) this.#deniedFeeds.add(feedUrl);
     for (const item of deniedItems) this.#deniedFeedItems.add(`${feedUrl}\u0001${itemKey(item)}`);
-    // By the guid notes name it by, if it has one shaped as notes have them.
-    const guids = new Set<string>(isShowGuid(showGuid) ? [showGuid] : []);
-    // And by every show guid already matched to this feed (library or Podcast Index).
-    for (const [guid, shows] of this.#feedsOf) if (shows.some((s) => s.feedUrl === feedUrl)) guids.add(guid);
-    // Every no this address has given so far, this read's and earlier ones' (an earlier read may
-    // have said no without a guid, and this one, with it, may no longer have the episode).
-    for (const guid of guids) this.#feedDenialsTo(guid, feedUrl);
+    // By the guid notes name it by, if it has one shaped as notes have them: remembered.
+    if (isShowGuid(showGuid)) this.#rememberGuid(feedUrl, showGuid);
+    // Every guid this address has been known by (this read's, an earlier read's, a match) takes
+    // every no it has given so far, this read's and earlier ones'.
+    for (const guid of this.#guidsOfFeed.get(feedUrl) ?? []) this.#feedDenialsTo(guid, feedUrl);
+  }
+
+  #rememberGuid(feedUrl: string, showGuid: string): void {
+    const guids = this.#guidsOfFeed.get(feedUrl);
+    if (guids) guids.add(showGuid.toLowerCase()); else this.#guidsOfFeed.set(feedUrl, new Set([showGuid.toLowerCase()]));
   }
 
   /** A show guid matched to a feed: any no read from that feed (by its address) is the guid's too, for good. */
@@ -295,6 +304,7 @@ export class NostrHome {
   #knowFeed(showGuid: string, show: KnownShow): void {
     const shows = this.#feedsOf.get(showGuid) ?? [];
     if (shows.some((s) => s.feedUrl === show.feedUrl)) return;
+    this.#rememberGuid(show.feedUrl, showGuid);
     this.#feedDenialsTo(showGuid, show.feedUrl);
     this.#feedsOf.delete(showGuid);
     this.#feedsOf.set(showGuid, [...shows, show].slice(-4));

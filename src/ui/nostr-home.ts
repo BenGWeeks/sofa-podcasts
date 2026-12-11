@@ -5,6 +5,7 @@ import { readRelays } from '../lib/comments.svelte.ts';
 import { NostrHome } from '../lib/nostr-home.svelte.ts';
 import { localFinder, sameItemGuid, type LocalShow } from '../lib/nostr-local.ts';
 import { SocketReader } from '../lib/nostr/comments.ts';
+import type { ParsedFeed } from '../lib/feed/parse.ts';
 import type { Episode } from '../lib/types.ts';
 import { comments } from './comments.ts';
 import { ownKeyGuard } from './key-guard.ts';
@@ -46,10 +47,15 @@ export const nostrHome = new NostrHome({
 // the library), tells the rows its no's at once: kept even if no card is open, the reader went
 // elsewhere meanwhile, or the episode a card is about isn't in the feed. By the feed's address,
 // and by the guid notes name the show by (as libraryShows has it), if it has one.
-app.library.whenRead((parsed) => nostrHome.learnFeed(
-  parsed.show.key,
-  parsed.show.podcastGuid || comments.listedGuid(parsed.show.key, parsed.show),
-  parsed.show.commentsOff === true,
-  // Every item's no, past the episodes kept too (a parser's own list, else what it kept).
-  parsed.deniedItems ?? parsed.episodes.filter((e) => e.commentsOff).map((e) => e.guid),
-));
+export function learnFromRead(parsed: ParsedFeed): void {
+  nostrHome.learnFeed(
+    parsed.show.key,
+    parsed.show.podcastGuid || comments.listedGuid(parsed.show.key, parsed.show),
+    // The show's no; or a feed too big to read whole (a no may be in what wasn't read): the rows
+    // leave it out (fail closed). The app's own comments flag for the show is left as it is.
+    parsed.show.commentsOff === true || parsed.oversized === true,
+    // Every item's no, past the episodes kept too (a parser's own list, else what it kept).
+    parsed.deniedItems ?? parsed.episodes.filter((e) => e.commentsOff).map((e) => e.guid),
+  );
+}
+app.library.whenRead(learnFromRead);

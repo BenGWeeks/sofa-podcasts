@@ -419,14 +419,17 @@ and a note opened before that match: it closes once the match shows a no for its
 note again). A no read from any feed a show guid is matched to, by the library or Podcast
 Index, is remembered for that show (or episode) until the app restarts, however many feeds
 share the guid. So is every no any read of a feed finds (the whole show's and each
-episode's, read from the whole feed as it came: past the episodes the TV keeps, past the
-cut a very large feed gets, and from repeats and items with nothing to play), by the feed's
+episode's: every item and live item, past the episodes the TV keeps, repeats and items with
+nothing to play included; a repeat's no is the kept episode's too), by the feed's
 address and by the guid notes name the show by (a feed with no `podcast:guid` of its own
-counts through the show guids matched to it, and every no an address has given goes to a
-guid matched to it later), however the read came about (a show page, a
+counts through every show guid that address has been known by this session, and every no
+an address has given goes to a guid it is known by later), however the read came about (a show page, a
 card opened from Home, a refresh) and whatever happens next: a later read that no longer has
-the episode, or no longer says no, doesn't bring the card back. Names and pictures are asked for only for
-the people the shown cards display.
+the episode, or no longer says no, doesn't bring the card back. A feed too big to read whole
+(past 5 MB of text, so the app reads only part of it) counts as a no for its show in these
+rows, as a no could be in the part not read; the show's own comments setting elsewhere in the
+app is unchanged. Such feeds are rare. Names and pictures are asked for only for the people
+the shown cards display.
 
 A note on a show the TV has never matched to a feed can't be checked against its publisher's
 no. **On Nostr now** (strangers) leaves such notes out: it shows only what could be checked,

@@ -540,38 +540,63 @@ describe('the rows', () => {
     expect(parsed.deniedItems).toEqual([`g-${MAX_EPISODES}`]);
   });
 
-  it('every explicit no is read from the feed as it came: a repeat that says no, an item with no enclosure, a guid in CDATA or with entities', async () => {
-    const { parseFeed, scanOptOuts } = await import('../src/lib/feed/parse.ts');
+  it('every explicit no is read from the feed (namespace-correct): repeats, no enclosure, a guid-less item past 300, live items', async () => {
+    const { parseFeed, MAX_EPISODES } = await import('../src/lib/feed/parse.ts');
     const off = '<podcast:socialInteract protocol="disabled"/>';
     const enc = (n: string) => `<enclosure url="https://example.com/${n}.mp3" type="audio/mpeg" length="1"/>`;
-    const rss = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>S</title>
+    const filler = Array.from({ length: MAX_EPISODES }, (_, i) => `<item><guid>f-${i}</guid>${enc(`f${i}`)}</item>`).join('');
+    const rss = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:other="https://example.com/not-podcast"><channel><title>S</title>
+      <other:socialInteract protocol="disabled"/>
       <item><guid>dup</guid>${enc('a')}</item><item><guid>dup</guid>${off}${enc('b')}</item>
       <item><guid>no-enclosure</guid>${off}</item>
-      <item><guid><![CDATA[c&d]]></guid><pi:socialInteract xmlns:pi="https://podcastindex.org/namespace/1.0" protocol='Disabled' />${enc('c')}</item>
-      <item><guid>e&amp;f</guid>${off}${enc('e')}</item>
-      <item><guid>notes</guid><description><![CDATA[Turn off: <podcast:socialInteract protocol="disabled"/>]]></description><!-- ${off} -->${enc('n')}</item>
-      <item>${off}${enc('x')}</item>
+      <item><guid><![CDATA[c&d]]></guid><pi:socialInteract xmlns:pi="https://podcastindex.org/namespace/1.0" protocol="disabled"/>${enc('c')}</item>
+      <item><guid>foreign</guid><other:socialInteract protocol="disabled"/>${enc('o')}</item>
+      <item><guid>spaced</guid>${off}${enc('s')}</item >
+      <item><guid>notes</guid><description><![CDATA[Turn off: ${off}]]></description><!-- ${off} -->${enc('n')}</item>
       <podcast:liveItem status="live"><guid>live</guid>${off}</podcast:liveItem>
+      ${filler}
+      <item>${off}${enc('x')}</item>
     </channel></rss>`;
     const parsed = parseFeed(rss, 'https://feeds.example.com/s');
-    // The scan's (guid-less "x" skipped), then the parser's own: "x" by the guid the parser gives it (its enclosure).
-    expect(parsed.deniedItems).toEqual(['dup', 'no-enclosure', 'c&d', 'e&f', 'https://example.com/x.mp3']);
-    expect(parsed.show.commentsOff).toBeUndefined(); // a live item's no is its own, not the show's
-    expect(parsed.episodes.map((e) => e.guid)).not.toContain('no-enclosure');
-    expect(scanOptOuts(`<rss><channel>${off}<item><guid>a</guid></item></channel></rss>`)).toEqual({ show: true, items: [] });
+    // The guid-less item comes 301st+ and isn't kept, but its no counts by the id it gets (its enclosure).
+    expect(parsed.episodes.some((e) => e.guid === 'https://example.com/x.mp3')).toBe(false);
+    expect(parsed.deniedItems).toEqual(['dup', 'no-enclosure', 'c&d', 'spaced', 'https://example.com/x.mp3', 'live']);
+    expect(parsed.show.commentsOff).toBeUndefined(); // the foreign namespace's, an item's or a live item's no is not the show's
+    // The repeat kept is the first, without its own no: it takes the merged no (Details doesn't ask for comments).
+    expect(parsed.episodes.find((e) => e.guid === 'dup')!.commentsOff).toBe(true);
+    expect(parsed.oversized).toBeUndefined();
   });
 
-  it('a feed past the size cut (over 5 MB): an episode’s no past the cut, and the show’s no in a long tail the cut drops, are both read', async () => {
+  it('a self-closing live item before the channel’s own no: the show’s no is still read', async () => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    const rss = `<rss version="2.0" xmlns:pc="https://podcastindex.org/namespace/1.0"><channel><title>S</title><pc:liveItem status="ended" /><pc:socialInteract protocol="disabled"/><item><guid>a</guid><enclosure url="https://example.com/a.mp3" type="audio/mpeg" length="1"/></item></channel></rss>`;
+    expect(parseFeed(rss, 'https://feeds.example.com/s').show.commentsOff).toBe(true);
+  });
+
+  it('a feed too big to read whole (past MAX_FEED_CHARS): flagged oversized, so the rows leave its show out (fail closed)', async () => {
     const { parseFeed, MAX_FEED_CHARS } = await import('../src/lib/feed/parse.ts');
     const pad = 'x'.repeat(20_000);
-    const items = Array.from({ length: 260 }, (_, i) => `<item><title>E${i}</title><guid>big-${i}</guid><description>${pad}</description>${i === 259 ? '<podcast:socialInteract protocol="disabled"/>' : ''}<enclosure url="https://example.com/${i}.mp3" type="audio/mpeg" length="1"/></item>`).join('');
-    const tail = `<itunes:summary>${'y'.repeat(150_000)}</itunes:summary><podcast:socialInteract protocol="disabled"/>`;
-    const rss = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Big</title>${items}${tail}</channel></rss>`;
+    const items = Array.from({ length: 260 }, (_, i) => `<item><title>E${i}</title><guid>big-${i}</guid><description>${pad}</description><enclosure url="https://example.com/${i}.mp3" type="audio/mpeg" length="1"/></item>`).join('');
+    const rss = `<rss version="2.0"><channel><title>Big</title>${items}</channel></rss>`;
     expect(rss.length).toBeGreaterThan(MAX_FEED_CHARS);
     const parsed = parseFeed(rss, 'https://feeds.example.com/big');
-    expect(parsed.episodes.some((e) => e.guid === 'big-259')).toBe(false); // cut
-    expect(parsed.deniedItems).toEqual(['big-259']);
-    expect(parsed.show.commentsOff).toBe(true);
+    expect(parsed.oversized).toBe(true);
+    expect(parsed.show.commentsOff).toBeUndefined(); // the app's own flag is left as it is
+    // The rows: an oversized read is a no for the whole show, by address and by its guids.
+    const { home } = setup({ pubkey: () => null });
+    await home.refresh();
+    home.learnFeed('https://feeds.example.com/aaaa', undefined, parsed.oversized === true, parsed.deniedItems ?? []);
+    expect(home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-2', 'unknown']);
+  });
+
+  it('hostile feed text (a megabyte of unclosed socialInteract or guid tags) is dealt with quickly', async () => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    for (const junk of ['<podcast:socialInteract ', '<guid ', '<socialInteract ']) {
+      const rss = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>S</title><item><guid>a</guid>${junk.repeat(Math.ceil(1_000_000 / junk.length))}</item></channel></rss>`;
+      const t = performance.now();
+      try { parseFeed(rss, 'https://feeds.example.com/s'); } catch { /* refused is fine */ }
+      expect(performance.now() - t).toBeLessThan(2000);
+    }
   });
 
   it('On Nostr now without a key: a dozen and more episodes of shows it can’t check don’t crowd out an older one from the library', async () => {
@@ -814,6 +839,19 @@ describe('the rows', () => {
     home.learnFeed(PRIVATE, undefined, false, ['ep-1']); // a private feed, no guid: matched to nothing yet
     expect(open.value).toBe(true);
     home.learnFeed(PRIVATE, SHOW_A, false, []); // now with show A's guid, and ep-1 gone from it
+    expect(open.value).toBe(false);
+    open.stop();
+  });
+
+  it('an address that gave the guid once, then says no on a read without it: the no still goes to that guid (an open note closes)', async () => {
+    const { home } = setup({ pubkey: () => null });
+    await home.refresh();
+    const card = home.shownEveryone.find((e) => e.itemGuid === 'ep-1')!;
+    const open = watch(() => home.stillShown(card));
+    const PRIVATE = 'https://private.example.com/feed';
+    home.learnFeed(PRIVATE, SHOW_A, false, []); // the private feed, with show A's guid, no no's yet
+    expect(open.value).toBe(true);
+    home.learnFeed(PRIVATE, undefined, false, ['ep-1']); // read again: no guid this time, and a no for ep-1
     expect(open.value).toBe(false);
     open.stop();
   });
