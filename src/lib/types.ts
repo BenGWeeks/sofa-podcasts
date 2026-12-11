@@ -30,6 +30,8 @@ export interface Episode {
   showKey: string;
   guid: string;
   title: string;
+  /** The feed gave it no title: `title` is our placeholder (UNTITLED_EPISODE), not the publisher's. */
+  untitled?: true;
   /** Plain text, no HTML. */
   description: string;
   /** Milliseconds since the epoch (0 when unknown). */

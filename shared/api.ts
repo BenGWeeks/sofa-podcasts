@@ -36,7 +36,8 @@ export const UNTITLED_EPISODE = 'Untitled episode';
 
 export interface GuidEpisode {
   show: PodcastSummary;
-  episode: { guid: string; title: string };
+  /** `untitled`: Podcast Index had no title for it (`title` is our placeholder). */
+  episode: { guid: string; title: string; untitled?: true };
 }
 
 /** Home's row of value-enabled shows from Podcast Index (only with a key). */

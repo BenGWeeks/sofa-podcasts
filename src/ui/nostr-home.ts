@@ -3,7 +3,7 @@ import { api } from '../lib/api.ts';
 import { app } from '../lib/app.svelte.ts';
 import { readRelays } from '../lib/comments.svelte.ts';
 import { NostrHome } from '../lib/nostr-home.svelte.ts';
-import { localFinder, type LocalShow } from '../lib/nostr-local.ts';
+import { localFinder, sameItemGuid, type LocalShow } from '../lib/nostr-local.ts';
 import { SocketReader } from '../lib/nostr/comments.ts';
 import type { Episode } from '../lib/types.ts';
 import { comments } from './comments.ts';
@@ -35,4 +35,6 @@ export const nostrHome = new NostrHome({
   canResolve: () => app.config.discovery === 'podcastindex' && app.sources.lightning,
   resolve: (guid, item, signal) => api.episodeByGuid(guid, item, signal),
   publisherOff: (feedUrl) => comments.publisherSaysNo(feedUrl),
+  // The episode as the library holds it now (a feed read when its card was opened included).
+  episodeOff: (feedUrl, itemGuid) => !!app.library.episodes[feedUrl]?.find((x) => sameItemGuid(itemGuid, x.guid))?.commentsOff,
 });

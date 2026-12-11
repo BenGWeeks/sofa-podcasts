@@ -440,7 +440,8 @@ export class Discovery {
       stop?.throwIfAborted();
       const episode = (await this.#pi(`/episodes/byguid?guid=${encodeURIComponent(item)}&feedid=${feed!.id}`, undefined, BY_GUID_MAX_BYTES, stop) as { episode?: Record<string, unknown> } | null)?.episode;
       if (episode && !Array.isArray(episode) && str(episode.guid) === item.trim()) {
-        found = { show, episode: { guid: item, title: str(episode.title).slice(0, MAX_KEPT_TEXT) || UNTITLED_EPISODE } };
+        const title = str(episode.title).slice(0, MAX_KEPT_TEXT);
+        found = { show, episode: { guid: item, title: title || UNTITLED_EPISODE, ...(title ? {} : { untitled: true as const }) } };
       }
     }
     this.#byGuid.delete(key);

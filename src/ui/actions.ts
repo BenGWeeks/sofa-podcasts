@@ -4,7 +4,9 @@ import { api } from '../lib/api.ts';
 import { app } from '../lib/app.svelte.ts';
 import type { Episode, Show } from '../lib/types.ts';
 import type { NostrEpisode } from '../lib/nostr-home.svelte.ts';
+import { sameItemGuid } from '../lib/nostr-local.ts';
 import { comments } from './comments.ts';
+import { nostrHome } from './nostr-home.ts';
 
 export function playEpisode(episode: Episode, show?: Show, openPlayer = true): void {
   void app.player.play(episode, show);
@@ -49,16 +51,21 @@ export async function openNostrShow(e: NostrEpisode, account?: string | null): P
   const nostr = { episode: e, ...(account !== undefined ? { account } : {}) };
   if (e.from === 'index' || e.listed) comments.markListed(e.feedUrl, 'podcastindex', e.showGuid);
   openShow(e.feedUrl, e.showTitle, e.image);
-  if (e.saved) { app.router.openDialog({ kind: 'episode', episode: app.library.latest(e.saved.episode), show: e.saved.show, nostr }); return; }
+  // The episode is opened only if its card could still be shown: its feed, as just read, may say
+  // no to comments on it (then the card goes too), or comments were switched off meanwhile.
+  const open = (episode: Episode, show: Show | undefined) => {
+    if (episode.commentsOff) { app.toast('The podcaster turned comments off for that episode'); return; }
+    if (!nostrHome.stillShown(e, account)) return;
+    app.router.openDialog({ kind: 'episode', episode, show, nostr });
+  };
+  if (e.saved) { open(app.library.latest(e.saved.episode), e.saved.show); return; }
   const at = app.router.current;
   let parsed;
   try { parsed = await app.library.openShow(e.feedUrl); } catch { return; } // the show page says so
   if (app.router.current !== at || app.router.dialogs.length) return; // gone elsewhere meanwhile
-  // As the library names it: the guid exactly, a UUID in any case.
-  const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(e.itemGuid) ? e.itemGuid.toLowerCase() : null;
-  const episode = parsed.episodes.find((x) => x.guid === e.itemGuid || (uuid !== null && x.guid.toLowerCase() === uuid));
+  const episode = parsed.episodes.find((x) => sameItemGuid(e.itemGuid, x.guid));
   if (!episode) { app.toast(e.from === 'note' ? 'That episode isn’t in the show’s feed' : 'That episode isn’t in the show’s feed any more'); return; }
-  app.router.openDialog({ kind: 'episode', episode, show: parsed.show, nostr });
+  open(episode, parsed.show);
 }
 
 export function toggleQueue(episode: Episode): void {

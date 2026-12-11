@@ -10,12 +10,14 @@ vi.mock('../src/lib/kv.ts', async (original) => {
 });
 const FEED = 'https://feeds.example.com/show';
 const RSS = `<rss version="2.0"><channel><title>The Show</title><item><title>The One</title><guid>ep-1</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/></item><item><title>Another</title><guid>ep-2</guid><enclosure url="https://example.com/2.mp3" type="audio/mpeg" length="1"/></item></channel></rss>`;
+// A feed whose publisher turned comments off on one episode (podcast:socialInteract "disabled").
+const RSS_OFF = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Off Show</title><item><title>Quiet one</title><guid>ep-1</guid><podcast:socialInteract protocol="disabled"/><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/></item></channel></rss>`;
 vi.stubGlobal('fetch', (path: string) => {
   const url = new URL(path, 'http://app');
   // Podcast Index can be asked (the rows show only then); it knows nothing here.
   if (url.pathname === '/api/config') return Promise.resolve(new Response(JSON.stringify({ discovery: 'podcastindex', sources: { apple: false, lightning: true }, nostrRelays: [], dictation: false, version: 't' })));
   if (url.pathname === '/api/lightning') return Promise.resolve(new Response(JSON.stringify({ results: [] })));
-  if (url.pathname === '/api/fetch') return Promise.resolve(new Response(RSS));
+  if (url.pathname === '/api/fetch') return Promise.resolve(new Response(url.searchParams.get('url')?.includes('/off') ? RSS_OFF : RSS));
   return Promise.resolve(new Response('{}', { status: 404 }));
 });
 // No relay is ever reached: every connection fails at once.
@@ -194,6 +196,63 @@ describe('Home’s rows from Nostr', () => {
     app.unpairNostr();
     await settle(200);
     expect(app.router.dialogs.some((d) => d.dialog.kind === 'nostr-note')).toBe(false);
+  });
+
+  const savedCard = (item: string) => {
+    const show = { key: FEED, feedUrl: FEED, title: 'The Show', author: '', image: '', description: '', link: '' };
+    const saved = { id: `${FEED}\u0001${item}`, showKey: FEED, guid: item, title: `Kept ${item}`, description: '', pubDate: 0, duration: 0, enclosure: { url: 'https://example.com/k.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false };
+    return { card: episode(item, { from: 'local', title: `Kept ${item}`, saved: { episode: saved, show } }), saved, show };
+  };
+
+  it('a held episode closes by who it is: a Boost or Share opened over it goes with it, and nothing else', async () => {
+    for (const over of ['boost', 'share'] as const) {
+      await toHome();
+      if (over === 'share') {
+        app.nostr.adopt({ getPublicKey: async () => ME, signEvent: vi.fn() } as never, { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: [], secret: null }, userPubkey: ME });
+        app.nostrChanged();
+        await settle();
+      }
+      const { card, saved, show } = savedCard(`held-${over}`);
+      nostrHome.everyone = [card];
+      await settle();
+      document.querySelector<HTMLElement>(`[data-key="home-nostr-guid:held-${over}"]`)!.click();
+      await settle(200);
+      app.router.openDialog(over === 'boost' ? { kind: 'boost', episode: saved, show } : { kind: 'share', episode: saved, show, pairing: app.pairing });
+      await settle(100);
+      expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['episode', over]);
+      comments.setEnabled(false);
+      await settle(300);
+      expect(app.router.dialogs).toHaveLength(0); // both: never the top one alone, leaving the episode
+      comments.setEnabled(true);
+      if (over === 'share') { app.unpairNostr(); await settle(); }
+    }
+  });
+
+  it('an episode dialog from a card closes when its show’s publisher says no', async () => {
+    await toHome();
+    const { card } = savedCard('pub-no');
+    nostrHome.everyone = [card];
+    await settle();
+    document.querySelector<HTMLElement>('[data-key="home-nostr-guid:pub-no"]')!.click();
+    await settle(200);
+    expect(app.router.dialogs.at(-1)?.dialog.kind).toBe('episode');
+    comments.notePublisher(FEED, true);
+    await settle(200);
+    expect(app.router.dialogs).toHaveLength(0);
+    comments.notePublisher(FEED, false);
+  });
+
+  it('a card whose feed, read on opening, says no to comments on that episode: not opened (a short toast), and the card goes', async () => {
+    await toHome();
+    const OFF = 'https://feeds.example.com/off';
+    nostrHome.everyone = [episode('ep-1', { feedUrl: OFF, showTitle: 'Off Show', title: 'Quiet one' })];
+    await settle();
+    document.querySelector<HTMLElement>('[data-key="home-nostr-guid:ep-1"]')!.click();
+    await settle(300);
+    expect(app.router.current.screen).toMatchObject({ name: 'show', feedUrl: OFF });
+    expect(app.router.dialogs).toHaveLength(0); // never flashed open
+    expect(app.toasts.map((t) => t.text)).toContain('The podcaster turned comments off for that episode');
+    expect(nostrHome.shownEveryone).toEqual([]);
   });
 
   it('the episode opened from a full card closes too: comments switched off, or (from the friends row) signed out', async () => {

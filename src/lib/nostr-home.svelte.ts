@@ -8,8 +8,9 @@
  * A show whose publisher said no to comments is left out of both rows, as soon as the TV knows. Asked at most every few minutes,
  * each time within one deadline; comments switched off asks nothing and shows neither row.
  */
-import { UNTITLED_EPISODE, type GuidEpisode } from '../../shared/api.ts';
-import { fetchActivity, fetchFollows, type Activity } from './nostr/activity.ts';
+import { SvelteMap } from 'svelte/reactivity';
+import type { GuidEpisode } from '../../shared/api.ts';
+import { fetchActivity, fetchFollows, MAX_ACTIVITY, type Activity } from './nostr/activity.ts';
 import { addAuthors, shortKey, type Author, type RelayReader } from './nostr/comments.ts';
 import type { LocalFinder, LocalHit } from './nostr-local.ts';
 import type { Episode, Show } from './types.ts';
@@ -57,11 +58,17 @@ export type NostrRow = 'everyone' | 'friends';
  */
 export const SHOW_UNMAPPED_NOTES: Readonly<Record<NostrRow, boolean>> = { friends: true, everyone: false };
 
-/** An episode's real title, or '' (a placeholder for a missing one is no title). */
-export function realTitle(title: string | undefined): string {
-  const t = (title ?? '').trim();
-  return t && t !== UNTITLED_EPISODE ? t : '';
+/**
+ * An episode's real title, or '': one the feed (or Podcast Index) didn't give is no title, so
+ * the card is the note. Told by the flag our parser or resolver sets, never by the words: an
+ * episode its publisher really called "Untitled episode" keeps that title.
+ */
+export function realTitle(episode: { title: string; untitled?: true } | undefined): string {
+  return episode && !episode.untitled ? episode.title.trim() : '';
 }
+
+/** A show a guid was matched to (by the library or Podcast Index): its feed, and how to show it. */
+interface KnownShow { feedUrl: string; title: string; image: string; listed: boolean }
 
 export interface NostrHomeDeps {
   reader: RelayReader;
@@ -87,6 +94,8 @@ export interface NostrHomeDeps {
   resolve: (showGuid: string, itemGuid: string, signal: AbortSignal) => Promise<GuidEpisode | null>;
   /** The show's publisher said no to comments (by its feed address). */
   publisherOff: (feedUrl: string) => boolean;
+  /** The feed, as the library holds it now, says no to comments on this episode (by guid: sameItemGuid). */
+  episodeOff?: (feedUrl: string, itemGuid: string) => boolean;
   /** SHOW_UNMAPPED_NOTES unless given (tests). */
   unmappedNotes?: Readonly<Record<NostrRow, boolean>>;
   now?: () => number;
@@ -96,9 +105,13 @@ export interface NostrHomeDeps {
 export const NOSTR_HOME_DEADLINE_MS = 15_000;
 /** Asked again only after this long. */
 export const NOSTR_HOME_FRESH_MS = 5 * 60_000;
-/** Episodes shown in a row, at most. Podcast Index is asked about at most MAX_RESOLVED_TRIES for one. */
+/** Episodes shown in a row, at most. */
 export const ROW_SIZE = 10;
-const MAX_RESOLVED_TRIES = 16;
+/**
+ * Podcast Index questions for one row, at most: every episode read (fetchActivity keeps at most
+ * MAX_ACTIVITY, a couple more than a row, for those left out).
+ */
+const MAX_RESOLVED_TRIES = MAX_ACTIVITY;
 /** Show guids whose feeds are remembered (for publishers' no), at most. */
 const MAX_KNOWN_SHOWS = 500;
 const RESOLVING_AT_ONCE = 4;
@@ -115,8 +128,11 @@ export class NostrHome {
   #running: AbortController | null = null;
   /** Who the running refresh is for (null: signed out). */
   #runningFor: string | null = null;
-  /** The feeds a show guid was named as (library or Podcast Index), so a publisher's no also covers its notes no one could name. */
-  #feedsOf = new Map<string, string[]>();
+  /**
+   * The shows a show guid was named as (library or Podcast Index), so a publisher's no also covers
+   * its notes no one could name. Reactive: a dialog open on one of those notes sees a new match at once.
+   */
+  #feedsOf = new SvelteMap<string, KnownShow[]>();
 
   constructor(deps: NostrHomeDeps) {
     this.#deps = deps;
@@ -152,7 +168,11 @@ export class NostrHome {
 
   /** Left out of this row: its publisher said no, or (SHOW_UNMAPPED_NOTES off for the row) it is a note whose show no feed is known for. */
   #withheld(e: NostrEpisode, which: NostrRow): boolean {
-    return this.#saidNo(e) || (!(this.#deps.unmappedNotes ?? SHOW_UNMAPPED_NOTES)[which] && this.#unmapped(e));
+    return this.#saidNo(e) || this.#episodeSaysNo(e) || (!this.#unmappedShown(which) && this.#unmapped(e));
+  }
+
+  #unmappedShown(which: NostrRow): boolean {
+    return (this.#deps.unmappedNotes ?? SHOW_UNMAPPED_NOTES)[which];
   }
 
   /** A note on a show the TV has never matched to a feed: no publisher's no can be checked for it. */
@@ -160,17 +180,37 @@ export class NostrHome {
     return e.from === 'note' && !e.feedUrl && !(this.#feedsOf.get(e.showGuid)?.length);
   }
 
+  /** The feed, as now held, says no to comments on this very episode. */
+  #episodeSaysNo(e: NostrEpisode): boolean {
+    return !!e.feedUrl && (this.#deps.episodeOff?.(e.feedUrl, e.itemGuid) ?? false);
+  }
+
   /** Its show's publisher said no: its own feed, or any feed its show guid was named as. */
   #saidNo(e: NostrEpisode): boolean {
     const off = this.#deps.publisherOff;
-    return (!!e.feedUrl && off(e.feedUrl)) || (this.#feedsOf.get(e.showGuid) ?? []).some(off);
+    return (!!e.feedUrl && off(e.feedUrl)) || (this.#feedsOf.get(e.showGuid) ?? []).some((s) => off(s.feedUrl));
   }
 
-  #knowFeed(showGuid: string, feedUrl: string): void {
-    const feeds = this.#feedsOf.get(showGuid) ?? [];
+  #knowFeed(showGuid: string, show: KnownShow): void {
+    const shows = this.#feedsOf.get(showGuid) ?? [];
+    if (shows.some((s) => s.feedUrl === show.feedUrl)) return;
     this.#feedsOf.delete(showGuid);
-    this.#feedsOf.set(showGuid, feeds.includes(feedUrl) ? feeds : [...feeds, feedUrl].slice(-4));
-    for (const old of this.#feedsOf.keys()) { if (this.#feedsOf.size <= MAX_KNOWN_SHOWS) break; this.#feedsOf.delete(old); }
+    this.#feedsOf.set(showGuid, [...shows, show].slice(-4));
+    for (const old of [...this.#feedsOf.keys()]) { if (this.#feedsOf.size <= MAX_KNOWN_SHOWS) break; this.#feedsOf.delete(old); }
+  }
+
+  #local(): LocalFinder | null {
+    try { return this.#deps.local(); } catch { return null; } // the library can't be read: named by others, or shown as notes
+  }
+
+  /**
+   * Only shows whose notes could be shown, when that is few: a row that leaves out notes it
+   * can't check, with no Podcast Index to name more, reads only the shows the library has or a
+   * guid was matched to before. Global traffic then can't crowd them out of the cap.
+   */
+  #wanted(which: NostrRow, find: LocalFinder | null): ((showGuid: string) => boolean) | undefined {
+    if (this.#unmappedShown(which) || this.#deps.canResolve()) return undefined;
+    return (guid) => !!find?.knows(guid) || !!this.#feedsOf.get(guid)?.length;
   }
 
   /**
@@ -233,7 +273,8 @@ export class NostrHome {
     const follows = await fetchFollows(me, { relays, reader: this.#deps.reader, now, signal });
     signal.throwIfAborted();
     if (!follows.length) return [];
-    const row = await this.#row(fetchActivity({ relays, reader: this.#deps.reader, now, signal, authors: follows }), signal, 'friends');
+    const find = this.#local();
+    const row = await this.#row(fetchActivity({ relays, reader: this.#deps.reader, now, signal, authors: follows, wanted: this.#wanted('friends', find) }), signal, 'friends', find);
     if (signal.aborted) return row; // the deadline: what was found, without names
     // Who: names and pictures of the people shown (their own profiles), as for comments.
     await this.#names(row.flatMap((e) => [e.people[0], e.note?.who]), relays, now, signal);
@@ -242,7 +283,8 @@ export class NostrHome {
 
   /** On Nostr now: the names asked for are only those of the notes shown as notes (a named episode shows a count). */
   async #everyoneRow(relays: string[], now: number, signal: AbortSignal): Promise<NostrEpisode[]> {
-    const row = await this.#row(fetchActivity({ relays, reader: this.#deps.reader, now, signal }), signal, 'everyone');
+    const find = this.#local();
+    const row = await this.#row(fetchActivity({ relays, reader: this.#deps.reader, now, signal, wanted: this.#wanted('everyone', find) }), signal, 'everyone', find);
     if (signal.aborted) return row; // the deadline: what was found, without names
     await this.#names(row.map((e) => (e.from === 'note' ? e.note?.who : undefined)), relays, now, signal);
     return row;
@@ -261,10 +303,8 @@ export class NostrHome {
    * whose feed said no, is left out, named or not: a note no one could name included, if its
    * show guid was ever named as that feed.
    */
-  async #row(activity: Promise<Activity[]>, signal: AbortSignal, which: NostrRow): Promise<NostrEpisode[]> {
+  async #row(activity: Promise<Activity[]>, signal: AbortSignal, which: NostrRow, find: LocalFinder | null): Promise<NostrEpisode[]> {
     const list = (await activity).slice(0, MAX_RESOLVED_TRIES);
-    let find: LocalFinder | null = null;
-    try { find = this.#deps.local(); } catch { /* the library can't be read: named by others, or shown as notes */ }
     const canResolve = this.#deps.canResolve();
     const found: (NostrEpisode | null)[] = new Array(list.length).fill(null);
     let next = 0;
@@ -281,10 +321,10 @@ export class NostrHome {
         };
         let held: LocalHit | null = null;
         try { held = find?.(a.showGuid, a.itemGuid) ?? null; } catch { /* not named here */ }
-        if (held) this.#knowFeed(a.showGuid, held.show.key);
+        if (held) this.#knowFeed(a.showGuid, { feedUrl: held.show.key, title: held.show.title, image: held.show.image, listed: false });
         if (held && (held.episode?.commentsOff || this.#deps.publisherOff(held.show.key))) continue;
-        // A placeholder title ("Untitled episode") names nothing: the card is the note.
-        const localTitle = realTitle(held?.episode?.title);
+        // An episode the feed gave no title names nothing: the card is the note.
+        const localTitle = realTitle(held?.episode);
         if (held?.episode && localTitle) {
           found[i] = { ...base, from: 'local', feedUrl: held.show.key, showTitle: held.show.title, image: held.episode.image || held.show.image, title: localTitle, saved: { episode: held.episode, show: held.show } };
           continue;
@@ -292,9 +332,9 @@ export class NostrHome {
         if (canResolve && !signal.aborted) {
           try {
             const hit = await this.#deps.resolve(a.showGuid, a.itemGuid, signal);
-            if (hit) this.#knowFeed(a.showGuid, hit.show.feedUrl);
+            if (hit) this.#knowFeed(a.showGuid, { feedUrl: hit.show.feedUrl, title: hit.show.title, image: hit.show.image, listed: true });
             if (hit && this.#deps.publisherOff(hit.show.feedUrl)) continue;
-            const title = realTitle(hit?.episode.title);
+            const title = realTitle(hit?.episode);
             if (hit && title) {
               found[i] = { ...base, from: 'index', feedUrl: hit.show.feedUrl, showTitle: hit.show.title, image: hit.show.image, title };
               continue;
@@ -311,7 +351,12 @@ export class NostrHome {
       }
     };
     await Promise.all(Array.from({ length: RESOLVING_AT_ONCE }, worker));
+    // A note whose show another note's lookup matched to a feed: that show, to open (Open the show).
+    const mapped = found.map((e) => {
+      const known = e && e.from === 'note' && !e.feedUrl ? this.#feedsOf.get(e.showGuid)?.[0] : undefined;
+      return e && known ? { ...e, feedUrl: known.feedUrl, showTitle: known.title, image: known.image, ...(known.listed ? { listed: true as const } : {}) } : e;
+    });
     // A note on a show another note's lookup found the publisher's no for: left out too.
-    return found.filter((e): e is NostrEpisode => !!e && !this.#withheld(e, which)).slice(0, ROW_SIZE);
+    return mapped.filter((e): e is NostrEpisode => !!e && !this.#withheld(e, which)).slice(0, ROW_SIZE);
   }
 }

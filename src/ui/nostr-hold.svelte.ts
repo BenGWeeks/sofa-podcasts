@@ -5,12 +5,19 @@
  * dialog when that stops being so, and its `allowed` says so at once (for hiding the words).
  */
 import { app } from '../lib/app.svelte.ts';
-import type { NostrFrom } from '../lib/nav/router.svelte.ts';
+import type { Dialog, NostrFrom } from '../lib/nav/router.svelte.ts';
 import { nostrHome } from './nostr-home.ts';
 
-export function holdWhileShown(from: () => NostrFrom | undefined): { readonly allowed: boolean } {
+/**
+ * `dialog`: this dialog, as the router holds it. It is closed by who it is, with any dialog
+ * opened over it (a Boost or Share for that episode), never just whichever is on top.
+ */
+export function holdWhileShown(dialog: () => Dialog, from: () => NostrFrom | undefined): { readonly allowed: boolean } {
   const allowed = $derived.by(() => { const f = from(); return !f || nostrHome.stillShown(f.episode, f.account); });
-  let closing = false;
-  $effect(() => { if (!allowed && !closing) { closing = true; app.router.closeDialog(); } });
+  $effect(() => {
+    if (allowed) return;
+    const at = app.router.dialogs.findIndex((d) => d.dialog === dialog());
+    if (at >= 0) app.router.closeDialogsFrom(at);
+  });
   return { get allowed() { return allowed; } };
 }

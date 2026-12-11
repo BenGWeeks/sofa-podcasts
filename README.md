@@ -381,29 +381,34 @@ Each episode a note names (by its show's `podcast:guid` and its own guid) is nam
 
 1. **From the library first**: the shows you follow, and those opened lately, played or in Up
    next, with the episodes the TV already holds for them. Nothing is asked of anyone. The card
-   is the episode, with its artwork and how many notes; OK opens it as the library has it (one
+   is the episode, with its artwork and how many comments; OK opens it as the library has it (one
    still in Up next or part-played opens even if its feed has dropped it since).
 2. **Then Podcast Index, only with a key** (and its switch on in Settings → Discovery): it is
    asked about what the library can't name, and the episodes it names get the same cards.
    Without a key it is never asked.
 3. **Anything left is shown as its newest note**: who wrote it (their name and picture from
    their own profile, kind 0), what they wrote (plain text, cleaned as comments are) and when.
-   Its title is never made up from the note, and an episode with no title of its own (shown
-   elsewhere as "Untitled episode") is shown as its note too. OK opens the note. If the library
-   has the show but not that episode, the note offers **Open the show**, which opens it and the
-   episode, if its feed has it. A note with no words is left out, and so is one in On Nostr
-   now that can't be checked (below).
+   Its title is never made up from the note, and an episode its feed gave no title (shown
+   elsewhere as "Untitled episode") is shown as its note too; one whose publisher really
+   titled it "Untitled episode" keeps that title. OK opens the note. If its show is known (the
+   library has it, or Podcast Index named it for another note), the note offers **Open the
+   show**, which opens it and the episode, if its feed has it. A note with no words, or only
+   links (web addresses, `nostr:` references), is left out, and so is one in On Nostr now that
+   can't be checked (below).
 
 So without a key, episodes from shows you have are full cards; in From people you follow the
-rest are notes, and in On Nostr now only notes on shows you have. With a key, more of them are
-full cards, and more notes can be checked. If Podcast Index is slow, what was found by the deadline is
-shown, and the rows are asked for again the next time Home opens, not five minutes later.
+rest are notes, and in On Nostr now only notes on shows you have. Without a key, On Nostr now
+reads only notes about the shows it could show (the library's, or ones matched before), so
+busy shows elsewhere can't crowd yours out. With a key, more of them are full cards, and more
+notes can be checked. If Podcast Index is slow, what was found by the deadline is shown, and
+the rows are asked for again the next time Home opens, not five minutes later.
 Opening a Podcast Index card marks its show as one from a public directory; a show from your
 library stays as it was (one added by its address stays so).
 
 A publisher's no to comments (`podcast:socialInteract protocol="disabled"`) is honoured however
-an episode is named. An episode whose feed says no is left out, and so is a show whose feed
-said no when the TV last read it. That includes the notes no one could name on a show whose
+an episode is named. An episode whose feed says no is left out (also one whose feed, read when
+its card is opened, says so: it isn't opened, a short message says why, and its card goes), and
+so is a show whose feed said no when the TV last read it. That includes the notes no one could name on a show whose
 `podcast:guid` the library or Podcast Index has matched to that feed since the app started.
 
 A note on a show the TV has never matched to a feed can't be checked against its publisher's
@@ -412,7 +417,8 @@ against a feed the library has or one Podcast Index named. **From people you fol
 them: they are from people you chose. A publisher's known no hides a note in both rows.
 
 A note or episode opened from either row closes by itself if comments are switched off, its
-publisher says no, or (from the friends row) that account is no longer signed in.
+publisher says no, or (from the friends row) that account is no longer signed in, along with
+anything opened over it (a Boost or a Share for that episode).
 
 Everything is read only, within the comments' limits (relays, events, characters, time), every
 note signature-checked, and shown as plain text.

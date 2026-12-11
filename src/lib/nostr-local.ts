@@ -20,7 +20,16 @@ export interface LocalHit {
   episode?: Episode;
 }
 
-export type LocalFinder = (showGuid: string, itemGuid: string) => LocalHit | null;
+export interface LocalFinder {
+  (showGuid: string, itemGuid: string): LocalHit | null;
+  /** Does the library have a show by this guid (any case)? */
+  knows(showGuid: string): boolean;
+}
+
+/** The one rule for "the same episode guid": exactly as the feed has it, or a UUID in any case (as comments ask for both). */
+export function sameItemGuid(a: string, b: string): boolean {
+  return a === b || (UUID.test(a) && a.toLowerCase() === b.toLowerCase());
+}
 
 /**
  * Find a note's show (by guid, in any case) and episode (by guid exactly as the feed has it; a
@@ -34,14 +43,14 @@ export function localFinder(shows: Iterable<LocalShow>): LocalFinder {
     const guid = s.guid.toLowerCase();
     byGuid.set(guid, [...(byGuid.get(guid) ?? []), s]);
   }
-  return (showGuid, itemGuid) => {
+  const find = (showGuid: string, itemGuid: string): LocalHit | null => {
     const list = byGuid.get(showGuid.toLowerCase());
     if (!list) return null;
-    const uuid = UUID.test(itemGuid) ? itemGuid.toLowerCase() : null;
     for (const s of list) {
-      const episode = s.episodes.find((e) => e.guid === itemGuid || (uuid !== null && e.guid.toLowerCase() === uuid));
+      const episode = s.episodes.find((e) => sameItemGuid(itemGuid, e.guid));
       if (episode) return { show: s.show, episode };
     }
     return { show: list[0]!.show };
   };
+  return Object.assign(find, { knows: (showGuid: string) => byGuid.has(showGuid.toLowerCase()) });
 }

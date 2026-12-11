@@ -7,7 +7,8 @@ import type { Filter } from 'nostr-tools/filter';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
 import { ACTIVITY_WINDOW_S, MAX_ACTIVITY, MAX_FOLLOWS, aboutEpisode, activityFilters, fetchActivity, fetchFollows, podcastNote } from '../src/lib/nostr/activity.ts';
 import { NOSTR_HOME_DEADLINE_MS, NostrHome, ROW_SIZE, SHOW_UNMAPPED_NOTES, realTitle, type NostrHomeDeps } from '../src/lib/nostr-home.svelte.ts';
-import { localFinder, type LocalShow } from '../src/lib/nostr-local.ts';
+import { localFinder, sameItemGuid, type LocalShow } from '../src/lib/nostr-local.ts';
+import { watch } from './watch.svelte.ts';
 import type { Episode, Show } from '../src/lib/types.ts';
 import type { QueryOptions, QueryResult, RelayReader } from '../src/lib/nostr/comments.ts';
 import { BY_GUID_MAX_BYTES, Discovery } from '../server/discovery.ts';
@@ -83,6 +84,22 @@ describe('notes about episodes', () => {
     expect(got!.note).toEqual({ pubkey: getPublicKey(people[1]!), text: 'Loved it\nso good', at: NOW - 20 });
   });
 
+  it('an episode guid is trimmed; a note that is only links is no note to show', async () => {
+    const tagged = (content: string, item: string, at: number, key = people[0]!) => finalizeEvent({ kind: 1, created_at: at, tags: [['k', 'podcast:item:guid'], ['i', `podcast:item:guid:${item}`], ['i', `podcast:guid:${SHOW_A}`]], content }, key);
+    const events = [tagged('https://example.com/a  nostr:npub1qqqqqqqq', ' ep-1 ', NOW - 10), tagged('nostr:nevent1abc', 'ep-2', NOW - 20), tagged('Worth it https://example.com', 'ep-2', NOW - 30, people[1]!)];
+    const got = await fetchActivity({ relays: ['wss://a'], reader: new FakeReader(() => events), now: NOW });
+    expect(got.map((a) => [a.itemGuid, a.count, a.note?.text])).toEqual([['ep-1', 1, undefined], ['ep-2', 2, 'Worth it https://example.com']]);
+    expect([sameItemGuid('ep-1', 'ep-1'), sameItemGuid('ep-1', 'EP-1'), sameItemGuid(SHOW_A, SHOW_A.toUpperCase())]).toEqual([true, false, true]);
+  });
+
+  it('only wanted shows count, before the cap and before any signature is checked', async () => {
+    const others = Array.from({ length: 20 }, (_, i) => note(people[i % 4]!, SHOW_B, `b-${i}`, NOW - i));
+    const mine = { ...note(people[0]!, SHOW_A, 'ep-1', NOW - 500), sig: 'f'.repeat(128) }; // forged: the check must still run on it
+    const real = note(people[1]!, SHOW_A, 'ep-2', NOW - 600);
+    const got = await fetchActivity({ relays: ['wss://a'], reader: new FakeReader(() => [...others, mine, real]), now: NOW, wanted: (g) => g === SHOW_A });
+    expect(got.map((a) => a.itemGuid)).toEqual(['ep-2']);
+  });
+
   it('are capped: at most a dozen episodes', async () => {
     const events = Array.from({ length: 30 }, (_, i) => note(people[i % 4]!, SHOW_A, `ep-${i}`, NOW - i));
     const got = await fetchActivity({ relays: ['wss://a'], reader: new FakeReader(() => events), now: NOW });
@@ -148,7 +165,7 @@ describe('the rows', () => {
     expect(home.shownEveryone.map((e) => [e.from, e.title, e.showTitle, e.count, e.feedUrl])).toEqual([
       ['index', 'Episode ep-1', 'Show aaaa', 1, 'https://feeds.example.com/aaaa'],
       ['index', 'Episode ep-2', 'Show bbbb', 1, 'https://feeds.example.com/bbbb'],
-      ['note', '', '', 1, ''],
+      ['note', '', 'Show bbbb', 1, 'https://feeds.example.com/bbbb'], // its show, as ep-2's lookup matched it: Open the show
     ]);
     expect(home.shownEveryone.length).toBeLessThanOrEqual(ROW_SIZE);
   });
@@ -446,17 +463,71 @@ describe('the rows', () => {
     }
   });
 
-  it('a placeholder title names nothing: the library’s or Podcast Index’s “Untitled episode” is shown as the note', async () => {
-    expect([realTitle('Untitled episode'), realTitle('  '), realTitle(undefined), realTitle(' Real ')]).toEqual(['', '', '', 'Real']);
+  it('no title given names nothing: the library’s or Podcast Index’s placeholder (flagged) is shown as the note', async () => {
+    expect([realTitle({ title: 'Untitled episode', untitled: true }), realTitle(undefined), realTitle({ title: ' Real ' })]).toEqual(['', '', 'Real']);
     const mine = show(SHOW_A);
-    const untitled = (guid: string, item: string): GuidEpisode => ({ ...resolved(guid, item), episode: { guid: item, title: 'Untitled episode' } });
-    const { home } = setup({ pubkey: () => null, resolve: vi.fn(async (g: string, i: string) => (i === 'ep-2' ? untitled(g, i) : null)), local: library({ show: mine, guid: SHOW_A, episodes: [ep(mine, 'ep-1', { title: 'Untitled episode' })] }) });
+    const untitled = (guid: string, item: string): GuidEpisode => ({ ...resolved(guid, item), episode: { guid: item, title: 'Untitled episode', untitled: true } });
+    const { home } = setup({ pubkey: () => null, resolve: vi.fn(async (g: string, i: string) => (i === 'ep-2' ? untitled(g, i) : null)), local: library({ show: mine, guid: SHOW_A, episodes: [ep(mine, 'ep-1', { title: 'Untitled episode', untitled: true })] }) });
     await home.refresh();
     expect(home.shownEveryone.map((e) => [e.itemGuid, e.from, e.title, e.feedUrl, !!e.listed, !!e.saved])).toEqual([
       ['ep-1', 'note', '', mine.key, false, false], // the library's show: open it, kept as it was
       ['ep-2', 'note', '', 'https://feeds.example.com/bbbb', true, false], // Podcast Index's show: a public one
-      ['unknown', 'note', '', '', false, false],
+      // No one named it, but its show guid was matched (by ep-2's lookup): that show, to open.
+      ['unknown', 'note', '', 'https://feeds.example.com/bbbb', true, false],
     ]);
+  });
+
+  it('an episode its publisher really called “Untitled episode” keeps its title (only our flag means none)', async () => {
+    const mine = show(SHOW_A);
+    const { home } = setup({ pubkey: () => null, canResolve: () => false, local: library({ show: mine, guid: SHOW_A, episodes: [ep(mine, 'ep-1', { title: 'Untitled episode' })] }) });
+    await home.refresh();
+    expect([home.shownEveryone[0]!.from, home.shownEveryone[0]!.title]).toEqual(['local', 'Untitled episode']);
+  });
+
+  it('the feed parser and Podcast Index flag a missing title; a given one, even “Untitled episode”, is not flagged', async () => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    const rss = `<rss version="2.0"><channel><title>S</title><item><guid>a</guid><enclosure url="https://example.com/a.mp3" type="audio/mpeg" length="1"/></item><item><title>Untitled episode</title><guid>b</guid><enclosure url="https://example.com/b.mp3" type="audio/mpeg" length="1"/></item></channel></rss>`;
+    const { episodes } = parseFeed(rss, 'https://feeds.example.com/s');
+    expect(episodes.map((e) => [e.guid, e.title, e.untitled])).toEqual([['a', 'Untitled episode', true], ['b', 'Untitled episode', undefined]]);
+  });
+
+  it('On Nostr now without a key: a dozen and more episodes of shows it can’t check don’t crowd out an older one from the library', async () => {
+    const strangers = Array.from({ length: 15 }, (_, i) => note(people[i % 4]!, SHOW_B, `b-${i}`, NOW - i));
+    const ours = note(people[1]!, SHOW_A, 'ep-1', NOW - 900);
+    const mine = show(SHOW_A);
+    const { home } = setup({ pubkey: () => null, canResolve: () => false, reader: new FakeReader((f) => (f[0]!.kinds!.includes(0) ? [] : [...strangers, ours])), local: library({ show: mine, guid: SHOW_A, episodes: [ep(mine, 'ep-1')] }) });
+    await home.refresh();
+    expect(home.shownEveryone.map((e) => [e.itemGuid, e.from])).toEqual([['ep-1', 'local']]);
+    // With Podcast Index to name them, or in the friends row (which shows unchecked notes), every show is read.
+    const resolve = vi.fn(async () => null);
+    const withKey = setup({ pubkey: () => null, resolve, reader: new FakeReader((f) => (f[0]!.kinds!.includes(0) ? [] : [...strangers, ours])), local: library({ show: mine, guid: SHOW_A, episodes: [ep(mine, 'ep-1')] }) });
+    await withKey.home.refresh();
+    expect(resolve).toHaveBeenCalledTimes(MAX_ACTIVITY); // every show read, the newest dozen kept: at most MAX_ACTIVITY questions
+  });
+
+  it('an episode its feed says no to (read since, as the library holds it now): left out, and stillShown says so', async () => {
+    const offEp = new Set<string>();
+    const { home } = setup({ pubkey: () => null, episodeOff: (feed, item) => offEp.has(`${feed} ${item}`) });
+    await home.refresh();
+    const card = home.shownEveryone.find((e) => e.itemGuid === 'ep-1')!;
+    expect(home.stillShown(card)).toBe(true);
+    offEp.add('https://feeds.example.com/aaaa ep-1');
+    expect(home.shownEveryone.map((e) => e.itemGuid)).not.toContain('ep-1');
+    expect(home.stillShown(card)).toBe(false);
+  });
+
+  it('a show guid newly matched to a feed whose publisher said no: an open note on it sees that at once (reactive)', async () => {
+    let index = false;
+    const { home } = setup({ canResolve: () => index, publisherOff: (url) => url === 'https://feeds.example.com/aaaa' });
+    await home.refresh();
+    const [friendNote] = home.shownFriends; // on show A, which no feed is known for yet
+    expect(friendNote!.feedUrl).toBe('');
+    const open = watch(() => home.stillShown(friendNote!, MY_KEY));
+    expect(open.value).toBe(true);
+    index = true;
+    await home.refresh(true); // Podcast Index matches show A to its feed, which said no
+    expect(open.value).toBe(false);
+    open.stop();
   });
 
   it('a card the library named carries the library’s own episode and show (OK opens those)', async () => {

@@ -17,7 +17,7 @@
   // Checked while open, as the rows are as they are shown: comments switched off (here or in
   // another window), the publisher's no for its show, or (from the friends row) another account
   // or none: it closes, and its words go with it.
-  const hold = holdWhileShown(() => dialog);
+  const hold = holdWhileShown(() => dialog, () => dialog);
 </script>
 
 <Frame title="On Nostr">
@@ -26,7 +26,7 @@
     <p class="text" data-note-text><bdi>{note.text}</bdi></p>
   {/if}
   <p class="muted small">
-    {#if e.showTitle}About an episode of <bdi>{e.showTitle}</bdi>{:else}About a podcast episode this TV can’t name{/if}{e.count > 1 ? ` (${e.count} notes about it)` : ''}.
+    {#if e.showTitle}About an episode of <bdi>{e.showTitle}</bdi>{:else}About a podcast episode this TV can’t name{/if}{e.count > 1 ? ` (${e.count} comments)` : ''}.
   </p>
   <div class="row">
     {#if e.feedUrl}<button class="btn primary" data-focusable data-autofocus data-key="note-open-show" onclick={() => app.router.closeDialog(() => void openNostrShow(e, dialog.account))}>Open the show</button>{/if}

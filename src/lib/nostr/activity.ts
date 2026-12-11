@@ -78,7 +78,7 @@ export function aboutEpisode(event: Pick<Event, 'tags'>): { showGuid: string; it
   const items = new Set<string>(), shows = new Set<string>();
   for (const [name, value] of event.tags) {
     if ((name !== 'i' && name !== 'I') || !value) continue;
-    if (value.startsWith(ITEM)) items.add(value.slice(ITEM.length));
+    if (value.startsWith(ITEM)) items.add(value.slice(ITEM.length).trim());
     else if (value.startsWith(SHOW)) shows.add(value.slice(SHOW.length).toLowerCase());
   }
   const [itemGuid] = items, [showGuid] = shows;
@@ -91,7 +91,14 @@ export function aboutEpisode(event: Pick<Event, 'tags'>): { showGuid: string; it
  * Episodes people wrote about lately, newest activity first, at most MAX_ACTIVITY. `authors`:
  * only notes by them (and only they are asked about). Rejects if no relay answered at all.
  */
-export async function fetchActivity({ relays, reader, now = Math.floor(Date.now() / 1000), signal, maxWaitMs = QUERY_WAIT_MS, authors }: ReadOptions & { authors?: string[] }): Promise<Activity[]> {
+/** A note that is only links (web addresses, nostr: references): nothing to read on a card. */
+const ONLY_LINKS = /^(?:\s*(?:https?:\/\/|nostr:)\S*)+\s*$/i;
+
+/**
+ * `wanted`: only episodes of these shows count (by show guid), checked before the cap and before
+ * any signature check, so shows that can't be shown don't crowd out those that can.
+ */
+export async function fetchActivity({ relays, reader, now = Math.floor(Date.now() / 1000), signal, maxWaitMs = QUERY_WAIT_MS, authors, wanted }: ReadOptions & { authors?: string[]; wanted?: (showGuid: string) => boolean }): Promise<Activity[]> {
   if (!relays.length || (authors && !authors.length)) return [];
   const since = now - ACTIVITY_WINDOW_S;
   const { events } = await reader.query(relays, activityFilters(authors, ACTIVITY_LIMIT, since), { maxWaitMs, signal, maxEventsPerRelay: ACTIVITY_LIMIT * 2, maxChars: MAX_RECEIVED_CHARS });
@@ -107,7 +114,7 @@ export async function fetchActivity({ relays, reader, now = Math.floor(Date.now(
     signal?.throwIfAborted();
     if (seen.has(e.id)) continue;
     const about = aboutEpisode(e);
-    if (!about) continue;
+    if (!about || (wanted && !wanted(about.showGuid))) continue;
     const key = `${about.showGuid}\u0001${about.itemGuid}`;
     // Only episodes that could still make the row are checked: past the cap, a new one can't.
     if (!byEpisode.has(key) && byEpisode.size >= MAX_ACTIVITY) continue;
@@ -117,7 +124,7 @@ export async function fetchActivity({ relays, reader, now = Math.floor(Date.now(
     const a = byEpisode.get(key) ?? { ...about, count: 0, latest: e.created_at, people: [] };
     a.count++;
     if (!a.people.includes(e.pubkey)) a.people.push(e.pubkey);
-    if (!a.note) { const text = plainComment(e.content); if (text) a.note = { pubkey: e.pubkey, text, at: e.created_at }; }
+    if (!a.note) { const text = plainComment(e.content); if (text && !ONLY_LINKS.test(e.content)) a.note = { pubkey: e.pubkey, text, at: e.created_at }; }
     byEpisode.set(key, a);
   }
   return [...byEpisode.values()].sort((a, b) => b.latest - a.latest);
