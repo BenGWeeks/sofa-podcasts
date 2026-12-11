@@ -100,6 +100,12 @@ export interface NostrHomeDeps {
   publisherOff: (feedUrl: string) => boolean;
   /** The feed, as the library holds it now, says no to comments on this episode (by guid: sameItemGuid). */
   episodeOff?: (feedUrl: string, itemGuid: string) => boolean;
+  /**
+   * The feed's latest read was too big to read whole (comments.feedUnchecked): unchecked, not a
+   * no. On Nostr now leaves such a show out as the rows are made (as it does a show no feed is
+   * known for); From people you follow shows it; a card already shown, or open, stays.
+   */
+  feedUnchecked?: (feedUrl: string) => boolean;
   /** SHOW_UNMAPPED_NOTES unless given (tests). */
   unmappedNotes?: Readonly<Record<NostrRow, boolean>>;
   now?: () => number;
@@ -159,6 +165,8 @@ export class NostrHome {
    * for it. Kept apart from #feedsOf (which keeps only a few feeds per guid).
    */
   #guidsOfFeed = new Map<string, Set<string>>();
+  /** The same links, the other way: each show guid's feed addresses. */
+  #feedsByGuid = new Map<string, Set<string>>();
   /** Cards open in a dialog now (holdOpen): re-checked against the library at every refresh. */
   #open = new Set<NostrEpisode>();
 
@@ -241,8 +249,19 @@ export class NostrHome {
   }
 
   #rememberGuid(feedUrl: string, showGuid: string): void {
+    const guid = showGuid.toLowerCase();
     const guids = this.#guidsOfFeed.get(feedUrl);
-    if (guids) guids.add(showGuid.toLowerCase()); else this.#guidsOfFeed.set(feedUrl, new Set([showGuid.toLowerCase()]));
+    if (guids) guids.add(guid); else this.#guidsOfFeed.set(feedUrl, new Set([guid]));
+    const feeds = this.#feedsByGuid.get(guid);
+    if (feeds) feeds.add(feedUrl); else this.#feedsByGuid.set(guid, new Set([feedUrl]));
+  }
+
+  /** A show (by guid, and a card's own feed) any of whose feeds is unchecked (too big to read whole). */
+  #guidUnchecked(showGuid: string, feedUrl = ''): boolean {
+    const check = this.#deps.feedUnchecked;
+    if (!check) return false;
+    const guid = showGuid.toLowerCase();
+    return (!!feedUrl && check(feedUrl)) || (this.#feedsOf.get(guid) ?? []).some((s) => check(s.feedUrl)) || [...this.#feedsByGuid.get(guid) ?? []].some(check);
   }
 
   /** A show guid matched to a feed: any no read from that feed (by its address) is the guid's too, for good. */
@@ -330,6 +349,8 @@ export class NostrHome {
       this.#learnLibrary(guid, find);
       const known = this.#feedsOf.get(guid) ?? [];
       if (this.#deniedShows.has(guid.toLowerCase()) || known.some((s) => this.#deniedFeeds.has(s.feedUrl) || this.#deps.publisherOff(s.feedUrl))) return false;
+      // A row that leaves unchecked shows out: not let in to fill the cap.
+      if (!this.#unmappedShown(which) && this.#guidUnchecked(guid)) return false;
       return !knownOnly || known.length > 0;
     };
   }
@@ -340,7 +361,10 @@ export class NostrHome {
    * note isn't dropped for want of a match the other row's lookup was about to make.
    */
   #finish(row: NostrEpisode[], which: NostrRow): NostrEpisode[] {
-    return row.map((e) => this.#withKnownFeed(e)).filter((e) => !this.#withheld(e, which)).slice(0, ROW_SIZE);
+    // A show whose feed is unchecked (too big to read whole) is left out where unchecked notes are
+    // (SHOW_UNMAPPED_NOTES): only as the rows are made, so a card shown or open stays.
+    const unchecked = (e: NostrEpisode) => !this.#unmappedShown(which) && this.#guidUnchecked(e.showGuid, e.feedUrl);
+    return row.map((e) => this.#withKnownFeed(e)).filter((e) => !this.#withheld(e, which) && !unchecked(e)).slice(0, ROW_SIZE);
   }
 
   /**

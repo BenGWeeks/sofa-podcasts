@@ -560,11 +560,37 @@ describe('the rows', () => {
     const parsed = parseFeed(rss, 'https://feeds.example.com/s');
     // The guid-less item comes 301st+ and isn't kept, but its no counts by the id it gets (its enclosure).
     expect(parsed.episodes.some((e) => e.guid === 'https://example.com/x.mp3')).toBe(false);
-    expect(parsed.deniedItems).toEqual(['dup', 'no-enclosure', 'c&d', 'spaced', 'https://example.com/x.mp3', 'live']);
+    expect(parsed.deniedItems).toEqual(['dup', 'no-enclosure', 'c&d', 'spaced', 'live', 'https://example.com/x.mp3']); // document order
     expect(parsed.show.commentsOff).toBeUndefined(); // the foreign namespace's, an item's or a live item's no is not the show's
     // The repeat kept is the first, without its own no: it takes the merged no (Details doesn't ask for comments).
     expect(parsed.episodes.find((e) => e.guid === 'dup')!.commentsOff).toBe(true);
     expect(parsed.oversized).toBeUndefined();
+  });
+
+  it('a feed the XML reader has to recover (“Arts & Culture”): an episode’s no after its self-closed enclosure, and the show’s, are still read', async () => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    const rss = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Arts & Culture</title><item><title>One</title><guid>ep-1</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/><podcast:socialInteract protocol="disabled"/></item></channel></rss>`;
+    expect(rss.length).toBeLessThan(400);
+    const parsed = parseFeed(rss, 'https://feeds.example.com/arts');
+    expect(parsed.deniedItems).toEqual(['ep-1']);
+    expect(parsed.episodes.map((e) => [e.guid, e.commentsOff])).toEqual([['ep-1', true]]);
+    expect(parsed.show.commentsOff).toBeUndefined(); // the item's, not the show's
+    const showWide = rss.replace('</item></channel>', '</item><podcast:socialInteract protocol="disabled"/></channel>').replace('<podcast:socialInteract protocol="disabled"/></item>', '</item>');
+    expect(parseFeed(showWide, 'https://feeds.example.com/arts').show.commentsOff).toBe(true);
+  });
+
+  it('a repeat or live item that says no, its UUID in another case: the kept episode says no too (Details asks nothing)', async () => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    const U = 'cccccccc-3333-4333-8333-333333333333', V = 'dddddddd-4444-4444-8444-444444444444';
+    const off = '<podcast:socialInteract protocol="disabled"/>';
+    const rss = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>S</title>
+      <item><guid>${U.toUpperCase()}</guid><enclosure url="https://example.com/u.mp3" type="audio/mpeg" length="1"/></item>
+      <item><guid>${U}</guid>${off}</item>
+      <item><guid>${V.toUpperCase()}</guid><enclosure url="https://example.com/v.mp3" type="audio/mpeg" length="1"/></item>
+      <podcast:liveItem status="ended"><guid>${V}</guid>${off}</podcast:liveItem>
+    </channel></rss>`;
+    const parsed = parseFeed(rss, 'https://feeds.example.com/s');
+    expect(parsed.episodes.map((e) => [e.guid, e.commentsOff])).toEqual([[U.toUpperCase(), true], [V.toUpperCase(), true]]);
   });
 
   it('a self-closing live item before the channel’s own no: the show’s no is still read', async () => {
@@ -573,7 +599,7 @@ describe('the rows', () => {
     expect(parseFeed(rss, 'https://feeds.example.com/s').show.commentsOff).toBe(true);
   });
 
-  it('a feed too big to read whole (past MAX_FEED_CHARS): flagged oversized, so the rows leave its show out (fail closed)', async () => {
+  it('a feed too big to read whole (past MAX_FEED_CHARS) is flagged oversized, not a no: the app’s own flag untouched', async () => {
     const { parseFeed, MAX_FEED_CHARS } = await import('../src/lib/feed/parse.ts');
     const pad = 'x'.repeat(20_000);
     const items = Array.from({ length: 260 }, (_, i) => `<item><title>E${i}</title><guid>big-${i}</guid><description>${pad}</description><enclosure url="https://example.com/${i}.mp3" type="audio/mpeg" length="1"/></item>`).join('');
@@ -581,12 +607,26 @@ describe('the rows', () => {
     expect(rss.length).toBeGreaterThan(MAX_FEED_CHARS);
     const parsed = parseFeed(rss, 'https://feeds.example.com/big');
     expect(parsed.oversized).toBe(true);
-    expect(parsed.show.commentsOff).toBeUndefined(); // the app's own flag is left as it is
-    // The rows: an oversized read is a no for the whole show, by address and by its guids.
-    const { home } = setup({ pubkey: () => null });
+    expect(parsed.show.commentsOff).toBeUndefined();
+  });
+
+  it('an unchecked feed (too big to read whole): left out of On Nostr now, still in From people you follow; a card shown stays, and opens', async () => {
+    const unchecked = new Set<string>();
+    const { home } = setup({ feedUnchecked: (url) => unchecked.has(url) });
     await home.refresh();
-    home.learnFeed('https://feeds.example.com/aaaa', undefined, parsed.oversized === true, parsed.deniedItems ?? []);
-    expect(home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-2', 'unknown']);
+    const card = home.shownEveryone.find((e) => e.itemGuid === 'ep-1')!; // Podcast Index matched show A to feeds.example.com/aaaa
+    expect(card.feedUrl).toBe('https://feeds.example.com/aaaa');
+    unchecked.add('https://feeds.example.com/aaaa');
+    // Already shown: not a no, so it neither goes nor closes.
+    expect(home.shownEveryone.map((e) => e.itemGuid)).toContain('ep-1');
+    expect(home.stillShown(card)).toBe(true);
+    await home.refresh(true);
+    expect(home.shownEveryone.map((e) => e.itemGuid)).not.toContain('ep-1');
+    expect(home.shownFriends.map((e) => [e.itemGuid, e.from])).toEqual([['ep-1', 'index']]); // a large followed show stays
+    // Read whole again: checked again, back in On Nostr now.
+    unchecked.clear();
+    await home.refresh(true);
+    expect(home.shownEveryone.map((e) => e.itemGuid)).toContain('ep-1');
   });
 
   it('hostile feed text (a megabyte of unclosed socialInteract or guid tags) is dealt with quickly', async () => {

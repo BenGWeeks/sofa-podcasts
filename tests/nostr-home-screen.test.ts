@@ -373,19 +373,33 @@ describe('Home’s rows from Nostr', () => {
       });
     });
 
-    it('a read of a feed too big to read whole (oversized): its show is left out of the rows, its comments flag untouched', async () => {
+    it('a card on a feed too big to read whole: it opens (not a no), and Details says comments can’t be checked, asking nothing', async () => {
       await toHome();
-      const { learnFromRead } = await import('../src/ui/nostr-home.ts');
       const FEED_O = 'https://oversized.example.com/feed', GUID = '33333333-9999-5999-8999-999999999999';
-      const card = episode('ep-1', { feedUrl: FEED_O, showGuid: GUID });
+      const pad = 'x'.repeat(20_000);
+      // The newest first; the channel's own no in a long tail the cut drops.
+      const items = Array.from({ length: 260 }, (_, i) => `<item><title>T ${i}</title><guid>o-${i}</guid><description>${pad}</description><enclosure url="https://example.com/o${i}.mp3" type="audio/mpeg" length="1"/></item>`).join('');
+      served.set(FEED_O, `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Huge</title><podcast:guid>${GUID}</podcast:guid>${items}<itunes:summary>${'y'.repeat(150_000)}</itunes:summary><podcast:socialInteract protocol="disabled"/></channel></rss>`);
+      const card = episode('o-0', { feedUrl: FEED_O, showGuid: GUID, title: 'T 0' });
       nostrHome.everyone = [card];
       await settle();
-      expect(nostrHome.shownEveryone).toHaveLength(1);
-      const show = { key: FEED_O, feedUrl: FEED_O, title: 'Huge', author: '', image: '', description: '', link: '', podcastGuid: GUID };
-      learnFromRead({ show, episodes: [], deniedItems: [], oversized: true });
+      document.querySelector<HTMLElement>('[data-key="home-nostr-guid:o-0"]')!.click();
+      await settle(1500);
+      expect(comments.feedUnchecked(FEED_O)).toBe(true);
+      expect(comments.publisherSaysNo(FEED_O)).toBe(false); // not read: not taken as a no either
+      const top = app.router.dialogs.at(-1)?.dialog;
+      expect(top?.kind === 'episode' && top.episode.guid).toBe('o-0');
+      expect(document.querySelector('[data-key="comments-status"]')?.getAttribute('data-status')).toBe('unchecked');
+      expect(document.querySelector('[data-key="comments-status"]')?.textContent).toBe('Comments can’t be checked: this show’s feed is too large to read whole.');
+      app.router.closeDialogsFrom(0);
       await settle();
-      expect(nostrHome.shownEveryone).toEqual([]);
-      expect(comments.publisherSaysNo(FEED_O)).toBe(false);
+    });
+
+    it('a feed too big to read even in part (live items only): marked unchecked before the error', async () => {
+      const FEED_L = 'https://liveonly.example.com/feed';
+      served.set(FEED_L, `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Live</title><description>${'z'.repeat(5_100_000)}</description><podcast:liveItem status="live"><guid>l</guid></podcast:liveItem></channel></rss>`);
+      await expect(app.library.openShow(FEED_L)).rejects.toThrow('That feed is too big');
+      expect(comments.feedUnchecked(FEED_L)).toBe(true);
     });
 
     it('a no on an episode past the ones the TV keeps (a 301-episode feed, the no on the 301st): kept all the same', async () => {

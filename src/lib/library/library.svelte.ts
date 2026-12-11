@@ -3,7 +3,7 @@
  * queue. Kept in this app's browser profile (IndexedDB), so it survives restarts.
  */
 import { api } from '../api.ts';
-import { parseFeed, type ParsedFeed } from '../feed/parse.ts';
+import { FeedTooBig, parseFeed, type ParsedFeed } from '../feed/parse.ts';
 import type { OpmlFeed } from '../feed/opml.ts';
 import type { KV } from '../kv.ts';
 import type { Episode, Progress, Show } from '../types.ts';
@@ -189,6 +189,9 @@ export class Library {
     return () => { this.#readListeners.delete(listener); };
   }
 
+  /** Told of a feed too big to read even in part (FeedTooBig): its comments can't be checked. */
+  onTooBig?: (feedUrl: string) => void;
+
   #told(parsed: ParsedFeed): ParsedFeed {
     this.onRead?.(parsed);
     for (const listener of this.#readListeners) { try { listener(parsed); } catch { /* one listener's trouble isn't the read's */ } }
@@ -198,7 +201,9 @@ export class Library {
   #fetch(feedUrl: string): Promise<ParsedFeed> {
     let fetching = this.#fetching.get(feedUrl);
     if (!fetching) {
-      fetching = this.#load(feedUrl).then((parsed) => this.#told(parsed)).finally(() => this.#fetching.delete(feedUrl));
+      fetching = this.#load(feedUrl)
+        .then((parsed) => this.#told(parsed), (e: unknown) => { if (e instanceof FeedTooBig) this.onTooBig?.(feedUrl); throw e; })
+        .finally(() => this.#fetching.delete(feedUrl));
       this.#fetching.set(feedUrl, fetching);
     }
     return fetching;

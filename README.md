@@ -420,15 +420,19 @@ note again). A no read from any feed a show guid is matched to, by the library o
 Index, is remembered for that show (or episode) until the app restarts, however many feeds
 share the guid. So is every no any read of a feed finds (the whole show's and each
 episode's: every item and live item, past the episodes the TV keeps, repeats and items with
-nothing to play included; a repeat's no is the kept episode's too), by the feed's
+nothing to play included, also in a feed the XML reader had to recover; a repeat's no is the
+kept episode's too, a UUID in any case), by the feed's
 address and by the guid notes name the show by (a feed with no `podcast:guid` of its own
 counts through every show guid that address has been known by this session, and every no
 an address has given goes to a guid it is known by later), however the read came about (a show page, a
 card opened from Home, a refresh) and whatever happens next: a later read that no longer has
 the episode, or no longer says no, doesn't bring the card back. A feed too big to read whole
-(past 5 MB of text, so the app reads only part of it) counts as a no for its show in these
-rows, as a no could be in the part not read; the show's own comments setting elsewhere in the
-app is unchanged. Such feeds are rare. Names and pictures are asked for only for the people
+(past 5 MB of text, as shows with thousands of episodes have, so the app reads only part of
+it) is unchecked, not a no: a no could be in the part not read. Its episodes' Details don't ask
+Nostr for comments and say so in one plain line, and On Nostr now leaves its show out when the
+rows are next made, as for any show that can't be checked; From people you follow still shows
+it, and a card already shown or open stays. A later read of the feed that is read whole checks
+it again. Names and pictures are asked for only for the people
 the shown cards display.
 
 A note on a show the TV has never matched to a feed can't be checked against its publisher's

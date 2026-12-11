@@ -6,9 +6,12 @@ import { UNTITLED_EPISODE, untitledFlag } from '../../../shared/api.ts';
 import type { Episode, Show, TranscriptLink } from '../types.ts';
 import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../value.ts';
 import { namedPodcast } from './strict.ts';
-import { attr, child, children, parseXml, plainText, safeUrl, text } from './xml.ts';
+import { attr, child, children, isNamed, parseXml, plainText, safeUrl, text } from './xml.ts';
+import { itemKey } from '../nostr-local.ts';
 
 export class FeedError extends Error {}
+/** A feed too big to read even in part (trimFeed can't cut it at whole episodes). */
+export class FeedTooBig extends FeedError {}
 
 export const MAX_EPISODES = 300;
 /** Parsing happens on the page: more than this would freeze it for seconds. Plenty for MAX_EPISODES. */
@@ -44,7 +47,7 @@ export function trimFeed(xml: string, max = MAX_FEED_CHARS): string {
   if (xml.length <= max) return xml;
   const { starts, ends } = itemTags(xml);
   const first = starts[0] ?? -1, close = ends.at(-1) ?? -1, end = close + '</item>'.length;
-  if (first < 0 || first > max || close < first) throw new FeedError('That feed is too big');
+  if (first < 0 || first > max || close < first) throw new FeedTooBig('That feed is too big');
   const dateAt = (from: number) => Date.parse(/<pubDate[^>]*>\s*(?:<!\[CDATA\[)?([^<\]]+)/i.exec(xml.slice(from, from + 100_000))?.[1]?.trim() ?? '') || 0;
   // The newest of a few at each end: one old trailer pinned to the top says nothing about the rest.
   const newest = (some: number[]) => Math.max(...some.map(dateAt));
@@ -55,7 +58,7 @@ export function trimFeed(xml: string, max = MAX_FEED_CHARS): string {
   const newestLast = newest(starts.slice(-SAMPLE)) > newest(starts.slice(0, SAMPLE));
   const from = newestLast ? starts.find((s) => end - s <= room) : first;
   const to = newestLast || end - first <= room ? end : starts.findLast((s) => s > first && s - first <= room);
-  if (room <= 0 || from === undefined || to === undefined) throw new FeedError('That feed is too big');
+  if (room <= 0 || from === undefined || to === undefined) throw new FeedTooBig('That feed is too big');
   return xml.slice(0, first) + xml.slice(from, to) + tail;
 }
 
@@ -155,6 +158,27 @@ const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv)(\?|$)/i;
 /** An item's (or live item's) enclosure address, if it has a usable one. */
 const enclosureOf = (item: Element, base: string): string | undefined => safeUrl(attr(child(item, '', 'enclosure'), 'url'), base);
 
+/**
+ * For each element under `channel`: the nearest <item> or podcast <liveItem> it is in, or null.
+ * Remembered as it goes, so even a feed nested thousands deep (as a broken one recovered may be)
+ * is walked once.
+ */
+function holders(channel: Element): (el: Element) => Element | null {
+  const known = new Map<Element, Element | null>();
+  const isHolder = (el: Element) => isNamed(el, '', 'item') || isNamed(el, 'podcast', 'liveItem');
+  return (el) => {
+    const path: Element[] = [];
+    let found: Element | null = null;
+    for (let p = el.parentElement; p && p !== channel; p = p.parentElement) {
+      if (known.has(p)) { found = known.get(p)!; break; }
+      if (isHolder(p)) { found = p; break; }
+      path.push(p);
+    }
+    for (const p of path) known.set(p, found);
+    return found;
+  };
+}
+
 /** The one rule for an episode's id: its guid, else its enclosure's address ('' if it has neither). */
 function episodeGuid(item: Element, base: string): string {
   return text(child(item, '', 'guid')).slice(0, MAX_GUID) || enclosureOf(item, base) || '';
@@ -210,13 +234,16 @@ export interface ParsedFeed {
   deniedItems?: string[];
   /**
    * The feed as it came was past MAX_FEED_CHARS, so it was cut (trimFeed) and some of it was never
-   * read: a no may be in what wasn't. Home's rows from Nostr then leave the show out (fail closed).
+   * read: a no may be in what wasn't. Its comments can't be checked (unchecked, not a no): Details
+   * doesn't ask Nostr about them, and On Nostr now leaves the show out.
    */
   oversized?: true;
 }
 
 /** Parse a feed. `feedUrl` is the address it was subscribed by (the show's key). */
 export function parseFeed(xml: string, feedUrl: string): ParsedFeed {
+  // Known before anything can fail: a feed too big to cut throws FeedTooBig (see Library).
+  const oversized = xml.length > MAX_FEED_CHARS;
   const doc = parseXml(trimFeed(xml));
   const channel = doc.querySelector('channel') ?? doc.getElementsByTagName('channel')[0];
   if (!channel) throw new FeedError('That is not a podcast feed');
@@ -235,17 +262,22 @@ export function parseFeed(xml: string, feedUrl: string): ParsedFeed {
   if (medium) show.medium = medium;
   const value = lightningValue(channel);
   if (value) show.value = value;
-  // The whole show's no: only the channel's own podcast:socialInteract (its direct children, in
-  // the podcast namespace), never one inside an item or live item.
+  // The publisher's no's, read so that a feed the XML reader had to recover (a bare "&", say,
+  // which can leave a later tag nested inside a self-closed <enclosure/>) loses none: every
+  // podcast:socialInteract under the channel counts for the nearest item or live item it is in
+  // (by the same id the episodes get, episodeGuid), and one in neither is the whole show's.
+  // Before repeats are merged, those with nothing to play are dropped, or the list is cut.
+  const denied = new Map<string, string>(); // itemKey -> the id as the feed has it
+  const holderOf = holders(channel);
+  for (const el of Array.from(channel.getElementsByTagName('*'))) {
+    if (!isNamed(el, 'podcast', 'socialInteract') || attr(el, 'protocol').toLowerCase() !== 'disabled') continue;
+    const holder = holderOf(el);
+    if (!holder) { show.commentsOff = true; continue; }
+    const guid = episodeGuid(holder, feedUrl);
+    if (guid) denied.set(itemKey(guid), guid);
+  }
   if (commentsDisabled(children(channel, 'podcast', 'socialInteract'))) show.commentsOff = true;
   const items = children(channel, '', 'item');
-  // Each episode's no, from every item and live item as read, before anything is dropped, merged
-  // or cut, by the same id the episodes get (episodeGuid).
-  const denied = new Set<string>();
-  for (const item of [...items, ...children(channel, 'podcast', 'liveItem')]) {
-    const guid = episodeGuid(item, feedUrl);
-    if (guid && commentsDisabled(children(item, 'podcast', 'socialInteract'))) denied.add(guid);
-  }
   const seen = new Set<string>();
   const episodes = items
     .map((item) => parseItem(item, show, feedUrl))
@@ -256,7 +288,8 @@ export function parseFeed(xml: string, feedUrl: string): ParsedFeed {
     })
     .sort((a, b) => b.pubDate - a.pubDate)
     .slice(0, MAX_EPISODES);
-  // A repeat (or a live item) that says no makes the kept episode say no too: its comments aren't asked for.
-  for (const e of episodes) if (denied.has(e.guid) && !e.commentsOff) { e.commentsOff = true; delete e.nostrThread; }
-  return { show, episodes, deniedItems: [...denied], ...(xml.length > MAX_FEED_CHARS ? { oversized: true as const } : {}) };
+  // A repeat (or a live item) that says no makes the kept episode say no too, compared as Home
+  // compares episode ids (itemKey: a UUID in any case): its comments aren't asked for.
+  for (const e of episodes) if (denied.has(itemKey(e.guid)) && !e.commentsOff) { e.commentsOff = true; delete e.nostrThread; }
+  return { show, episodes, deniedItems: [...denied.values()], ...(oversized ? { oversized: true as const } : {}) };
 }

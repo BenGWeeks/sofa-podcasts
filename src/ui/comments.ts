@@ -16,4 +16,10 @@ export const comments = new Comments({
 
 // Every read of a feed says whether its publisher wants comments for the whole show: remembered,
 // so it holds for every copy of its episodes (a kept one too) until a later read says otherwise.
-app.library.onRead = (parsed) => comments.notePublisher(parsed.show.key, parsed.show.commentsOff === true);
+// And whether it could be read whole: one too big can't have its comments checked (a no may be
+// in the part not read), until a later read is read whole.
+app.library.onRead = (parsed) => {
+  comments.notePublisher(parsed.show.key, parsed.show.commentsOff === true);
+  comments.noteUnchecked(parsed.show.key, parsed.oversized === true);
+};
+app.library.onTooBig = (feedUrl) => comments.noteUnchecked(feedUrl, true);

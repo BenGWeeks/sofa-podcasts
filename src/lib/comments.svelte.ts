@@ -16,7 +16,7 @@
  * showing it going away (closed, or another episode) stops it at once.
  */
 import { untrack } from 'svelte';
-import { SvelteMap } from 'svelte/reactivity';
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { fetchComments, rootNoteId, type Author, type Comment, type CommentTarget, type RelayReader } from './nostr/comments.ts';
 import { derivedPodcastGuid } from './feed/podcast-guid.ts';
 import { publicGuid, publicShowGuid } from './public-links.ts';
@@ -59,7 +59,7 @@ export type Directory = 'itunes' | 'podcastindex';
  * the feed says no comments. unavailable: nothing safe to ask. Then loading, ready, failed, or
  * ready-partial: no relay finished in time, but some checked comments came (asked again later).
  */
-export type CommentsStatus = 'off' | 'show-off' | 'publisher-off' | 'unavailable' | 'loading' | 'ready' | 'ready-partial' | 'failed';
+export type CommentsStatus = 'off' | 'show-off' | 'publisher-off' | 'unchecked' | 'unavailable' | 'loading' | 'ready' | 'ready-partial' | 'failed';
 
 export interface CommentsState {
   status: CommentsStatus;
@@ -362,6 +362,24 @@ export class Comments {
   }
 
   /** Has this show's publisher said no to comments (its feed, as last read)? */
+  /**
+   * Feeds too big to read whole (ParsedFeed.oversized, or FeedTooBig) on their latest read this
+   * session: a publisher's no may be in the part not read, so their comments can't be checked.
+   * Not a no, and not kept: a later read that is read whole clears it. Reactive.
+   */
+  #unchecked = new SvelteSet<string>();
+
+  /** The latest read of this feed was (`on`) or wasn't too big to read whole. */
+  noteUnchecked(showKey: string, on: boolean): void {
+    if (!showKey) return;
+    if (on) this.#unchecked.add(showKey); else this.#unchecked.delete(showKey);
+  }
+
+  /** The latest read of this feed was too big to read whole: its comments can't be checked. */
+  feedUnchecked(showKey: string): boolean {
+    return this.#unchecked.has(showKey);
+  }
+
   publisherSaysNo(showKey: string): boolean {
     return this.#isPublisherOff(showKey);
   }
@@ -449,6 +467,8 @@ export class Comments {
     // from the latest read of its feed is the one word: never a show copy, which may be old
     // (and could bring back a no since lifted, or miss a newer one). Nothing outweighs it.
     if (episode.commentsOff || this.#isPublisherOff(showKey) || this.#isPublisherOff(episode.showKey)) return fixed('publisher-off');
+    // A feed too big to read whole: a no may be in what wasn't read. Nothing is asked.
+    if (this.feedUnchecked(showKey) || this.feedUnchecked(episode.showKey)) return fixed('unchecked');
     if (!this.showAllowed(showKey) || !this.#storedAllowed(showKey)) return fixed('show-off');
     // A feed with no podcast:guid of its own: a directory show's guid (stored, so as listed now).
     const target = commentTarget(episode, show, listedShowGuid(listedFrom(this.#read(LISTED_KEY + showKey)), showKey, show));
