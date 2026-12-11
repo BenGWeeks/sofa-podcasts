@@ -38,11 +38,6 @@ export const loadFeedViaServer: FeedLoader = async (feedUrl) => {
   return parseFeed(xml, feedUrl);
 };
 
-/** An address without its query or fragment ('' if it isn't one): the same file, whatever an expiring token says. */
-function bareUrl(url: string): string {
-  try { const u = new URL(url); u.search = ''; u.hash = ''; return u.href; } catch { return ''; }
-}
-
 /** Run `fn` over `items`, `limit` at a time. */
 async function pool<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
@@ -167,6 +162,7 @@ export class Library {
     const showKey = parsed.show.key;
     const latest = new Map(parsed.episodes.map((e) => [e.id, e]));
     this.#correctIds(showKey, parsed.episodes, latest);
+    this.#current.set(showKey, new Set(latest.keys()));
     for (const e of this.episodes[showKey] ?? []) this.#keepStarted(e);
     const denied = new Set((parsed.deniedItems ?? []).map(itemKey));
     const changed = (old: Episode): Episode | undefined => {
@@ -185,9 +181,19 @@ export class Library {
     if (this.queue.some(changed)) this.#setQueue(this.queue.map((e) => changed(e) ?? e));
   }
 
-  /** Ids corrected this session (old -> new): anything still holding an old copy saves to the new id. */
+  /** Ids corrected this session (old -> new): anything still holding an old copy saves to the new id (#idOf). */
   #corrected = new Map<string, string>();
   #idListeners = new Set<(oldId: string, episode: Episode) => void>();
+  /** Each show's episode ids, as its latest read had them: an old id one of these is that episode's, never followed. */
+  #current = new Map<string, Set<string>>();
+  /** Episodes held outside the library (what the player has), so a read can correct their ids too. */
+  #held = new Set<() => Episode | null>();
+
+  /** An episode held outside the library (the player's): its id is corrected as a saved one is. Returns the call that stops it. */
+  hold(episode: () => Episode | null): () => void {
+    this.#held.add(episode);
+    return () => { this.#held.delete(episode); };
+  }
 
   /**
    * Told when a saved id is corrected (#correctIds), with the episode as now read: the player, so
@@ -198,42 +204,38 @@ export class Library {
     return () => { this.#idListeners.delete(listener); };
   }
 
-  /** The id an episode is saved under now (following this session's corrections). */
+  /**
+   * The id an episode is saved under now: this session's corrections followed, but never past an
+   * id that is an episode's own in its show's latest read (a guid-less episode now on that address).
+   */
   #idOf(id: string): string {
-    for (let i = 0; i < 8 && this.#corrected.has(id); i++) id = this.#corrected.get(id)!;
+    for (let i = 0; i < 8 && this.#corrected.has(id) && !this.#current.get(id.slice(0, id.indexOf('\u0001')))?.has(id); i++) id = this.#corrected.get(id)!;
     return id;
   }
 
   /**
    * An id corrected: an episode saved under its audio address (the id when no guid of it was read,
-   * as an earlier version read some broken feeds) whose read now finds its own guid. A saved id
-   * (progress, Continue listening, Up next) no episode in this read has is matched to the one
-   * episode whose audio address it is, exactly, or else, its query cut off (addresses that
-   * expire), the one whose address is the same but for that. Never when more than one would match
-   * (a bulletin whose every episode is latest.mp3): which one it was can't be told. And only when
-   * it is the same episode by its title too (trimmed, any case), as a copy saved with it (Continue
-   * listening, Up next) has it; a place saved with no copy (progress alone) has no title to tell
-   * by, so it moves only on its exact address. What is saved under the old id moves to the new
-   * one, merged with anything already there (the later progress; Up next once), so the same
+   * as an earlier version read some broken feeds) whose read now finds its own guid. A one-off for
+   * those, kept narrow: a saved id (progress, Continue listening, Up next, or what the player
+   * holds) no episode in this read has moves only to the one episode whose audio address it is,
+   * exactly (never when several are on it, as a bulletin's latest.mp3; an address with a token
+   * that has changed since is not matched), and only if it is the same episode by its title too
+   * (trimmed, any case), where a copy of it is held. What is saved under the old id moves to the
+   * new one, merged with anything already there (the later progress; Up next once), so the same
    * recording is never two episodes.
    */
   #correctIds(showKey: string, next: Episode[], latest: Map<string, Episode>): void {
     const prefix = `${showKey}\u0001`;
-    const stale = new Set([...Object.keys(this.progress), ...Object.keys(this.#started), ...this.queue.map((q) => q.id)].filter((id) => id.startsWith(prefix) && !latest.has(id)));
+    const held = [...this.#held].map((h) => { try { return h(); } catch { return null; } }).filter((e): e is Episode => !!e);
+    const stale = new Set([...Object.keys(this.progress), ...Object.keys(this.#started), ...this.queue.map((q) => q.id), ...held.map((e) => e.id)].filter((id) => id.startsWith(prefix) && !latest.has(id)));
     if (!stale.size) return;
-    const group = (key: (e: Episode) => string) => {
-      const map = new Map<string, Episode[]>();
-      for (const e of next) { const k = key(e); if (k) map.set(k, [...(map.get(k) ?? []), e]); }
-      return map;
-    };
-    const byAudio = group((e) => e.enclosure.url), byBare = group((e) => bareUrl(e.enclosure.url));
+    const byAudio = new Map<string, Episode[]>();
+    for (const e of next) byAudio.set(e.enclosure.url, [...(byAudio.get(e.enclosure.url) ?? []), e]);
     const titled = (e: { title: string }) => e.title.trim().toLowerCase();
     for (const old of stale) {
-      const audio = old.slice(prefix.length);
-      const copy = this.#started[old]?.episode ?? this.queue.find((q) => q.id === old);
-      const exact = byAudio.get(audio) ?? [];
-      const found = exact.length || !copy ? exact : (bareUrl(audio) && byBare.get(bareUrl(audio))) || [];
+      const found = byAudio.get(old.slice(prefix.length)) ?? [];
       if (found.length !== 1) continue;
+      const copy = this.#started[old]?.episode ?? this.queue.find((q) => q.id === old) ?? held.find((e) => e.id === old);
       if (copy && titled(copy) !== titled(found[0]!)) continue; // another episode on that file
       this.#moveId(old, found[0]!);
     }

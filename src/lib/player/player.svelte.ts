@@ -75,6 +75,7 @@ export class Player {
     this.#events = events;
     // A read corrected the id of what is playing: hold it by the new id (the audio plays on), so
     // its place is saved there, never again under the old one.
+    library.hold(() => this.episode); // corrected even with nothing saved for it yet
     library.whenIdCorrected((oldId, episode) => { if (this.episode?.id === oldId) this.episode = episode; });
   }
 

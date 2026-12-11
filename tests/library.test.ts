@@ -202,20 +202,36 @@ describe('an id corrected only when it can be told which episode it was (GPT’s
   });
 
   it('the same title in another case, or spaced: the same episode, still moved', async () => {
-    const { library, refresh } = await start(asBefore(rss(item('Arts Forty-Two', 'https://cdn.example.com/42.mp3?expires=1', 5))));
-    const now = (await refresh(() => parseFeed(rss(item('arts-42', 'https://cdn.example.com/42.mp3?expires=2', 5)).replace('<title>arts-42</title>', '<title>  arts forty-two </title>'), FEED))).episodes[0]!;
+    const { library, refresh } = await start(asBefore(rss(item('Arts Forty-Two', 'https://cdn.example.com/42.mp3', 5))));
+    const now = (await refresh(() => parseFeed(rss(item('arts-42', 'https://cdn.example.com/42.mp3', 5)).replace('<title>arts-42</title>', '<title>  arts forty-two </title>'), FEED))).episodes[0]!;
     expect(library.progress[now.id]?.position).toBe(180);
     expect(library.queue.map((e) => e.id)).toEqual([now.id]);
   });
 
-  it('an address that expires (only its query changed): matched without the query, when only one episode is that file', async () => {
+  it('an address that expires (only its query changed): not matched (the migration is exact only); the old record stays as it was', async () => {
     const { library, old, refresh } = await start(asBefore(rss(item('arts-42', 'https://cdn.example.com/42.mp3?expires=1', 5))));
     expect(old.id).toBe(`${FEED}\u0001https://cdn.example.com/42.mp3?expires=1`);
     const now = (await refresh(() => parseFeed(rss(item('arts-42', 'https://cdn.example.com/42.mp3?expires=2', 5) + item('arts-41', 'https://cdn.example.com/41.mp3?expires=2', 4)), FEED))).episodes.find((e) => e.guid === 'arts-42')!;
-    expect(library.progress[now.id]?.position).toBe(180);
-    expect(library.progress[old.id]).toBeUndefined();
-    expect(library.queue.map((e) => e.id)).toEqual([now.id]);
-    library.addToQueue(now);
-    expect(library.queue).toHaveLength(1); // Up next offers to take it out, never to add it twice
+    expect(library.progress[now.id]).toBeUndefined();
+    expect(library.progress[old.id]?.position).toBe(180);
+    expect(library.queue.map((e) => e.id)).toEqual([old.id]);
+  });
+
+  it('a guid-less episode now on an address an id was corrected from: that address is its own (marked played, saved, looked up as itself)', async () => {
+    const { library, old, refresh } = await start(asBefore(rss(item('Monday', 'https://example.com/latest.mp3', 5))));
+    const mon = (await refresh(() => parseFeed(rss(item('Monday', 'https://example.com/latest.mp3', 5)), FEED))).episodes[0]!;
+    expect(mon.id).toBe(`${FEED}\u0001Monday`);
+    expect(library.progress[mon.id]?.position).toBe(180); // moved
+    // Tuesday, with no guid, on latest.mp3 (its id the old one); Monday archived elsewhere.
+    const tuesdayItem = `<item><title>Tuesday</title><pubDate>${new Date(Date.UTC(2026, 0, 6)).toUTCString()}</pubDate><enclosure url="https://example.com/latest.mp3" type="audio/mpeg" length="1"/></item>`;
+    const third = await refresh(() => parseFeed(rss(tuesdayItem + item('Monday', 'https://example.com/archive/mon.mp3', 5)), FEED));
+    const tuesday = third.episodes.find((e) => e.title === 'Tuesday')!;
+    expect(tuesday.id).toBe(old.id);
+    library.markPlayed(tuesday, true);
+    expect(library.progress[tuesday.id]?.played).toBe(true);
+    expect(library.progress[mon.id]).toMatchObject({ position: 180, played: false });
+    expect(library.latest(tuesday).title).toBe('Tuesday');
+    library.updateProgress(tuesday, 30, 600);
+    expect(library.progress[mon.id]?.position).toBe(180);
   });
 });

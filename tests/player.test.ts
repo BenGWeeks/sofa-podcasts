@@ -208,6 +208,37 @@ describe('paused', () => {
 });
 
 describe('an id corrected while it plays (GPT’s replay)', () => {
+  it('nothing saved for it yet: played, the feed read again while it loads, paused at 240; after a restart arts-42 resumes at 240', async () => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    const FEED = 'https://feeds.example.com/arts', AUDIO = 'https://example.com/42.mp3';
+    const rss = `<rss version="2.0"><channel><title>Arts</title><item><title>Forty-two</title><enclosure url="${AUDIO}" type="audio/mpeg" length="1"/><guid>arts-42</guid></item></channel></rss>`;
+    let read = () => { const p = parseFeed(rss, FEED); p.episodes = p.episodes.map((e) => ({ ...e, guid: AUDIO, id: `${FEED}\u0001${AUDIO}` })); return p; };
+    const kv = memoryKV();
+    library = new Library(kv, async () => read());
+    fresh();
+    const old = (await library.openShow(FEED)).episodes[0]!;
+    await player.play(old); // no progress, no Up next, no Continue listening yet
+    read = () => parseFeed(rss, FEED);
+    await library.openShow(FEED); // while it loads
+    const now = `${FEED}\u0001arts-42`;
+    expect(player.episode?.id).toBe(now);
+    media.loaded(3600);
+    media.at(240);
+    player.pause();
+    await library.flush();
+    expect(library.progress[old.id]).toBeUndefined();
+    // A restart: the library as saved; arts-42 from the show page.
+    library = new Library(kv, async () => read());
+    await library.load();
+    fresh();
+    const episode = (await library.openShow(FEED)).episodes[0]!;
+    expect(episode.id).toBe(now);
+    expect(library.progress[now]?.position).toBe(240);
+    await player.play(episode);
+    media.loaded(3600);
+    expect(media.currentTime).toBeGreaterThan(230); // resumed there (a little before), not from the start
+  });
+
   it('playing at 190, the feed read again finds its guid, paused at 240: one Continue listening entry, at 240, under the new id', async () => {
     const { parseFeed } = await import('../src/lib/feed/parse.ts');
     const FEED = 'https://feeds.example.com/arts', AUDIO = 'https://example.com/42.mp3';
