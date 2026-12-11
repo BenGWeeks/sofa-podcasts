@@ -959,6 +959,13 @@ All rare, and left for later:
   episodes instead of the newest.
 - An episode marked played by hand in an early version (commit 14f3243 or before) starts near where
   it was left when played again, not at the beginning.
+- An earlier version read no guid in some broken feeds, so it saved those episodes under their
+  audio address. The first read of each feed under this version moves what was saved to the
+  episode's own guid, once (it is marked `ids-v2:<feed address>`, and a feed first followed under
+  this version is marked on its first read and never moved). It moves only when exactly one
+  episode has that address and every copy held has its title and date. Two limits: a Details
+  dialog left open across that one first read still acts on the old id, and "exactly one" is
+  checked only among the 300 newest episodes read from a feed.
 
 ## Contributing and security
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { dequeue, enqueue, formatClock, formatDuration, inProgress, isFinished, moveInQueue, newEpisodes, recordProgress, resumePosition, setPlayed } from '../src/lib/library/core.ts';
 import type { Episode, Progress } from '../src/lib/types.ts';
+import { asEarlierVersion } from './earlier-version.ts';
 
 const ep = (id: string, pubDate: number, showKey = 's1'): Episode => ({
   id, showKey, guid: id, title: id, description: '', pubDate, duration: 3600,
@@ -90,18 +91,26 @@ describe('an id corrected by a later read (GPT’s replay: a CDATA guid an earli
     return parsed;
   };
 
-  it('progress at 180 s, Up next and Continue listening move to the new id: nothing lost, nothing twice, after a restart too', async () => {
+  /** What an earlier version saved: 42 under its audio address, at 180 s and in Up next. */
+  const saved = async () => {
     const kv = memoryKV();
-    let read = asBefore;
+    const before = new Library(kv, async () => asBefore());
+    await before.load();
+    const old = (await before.openShow(FEED)).episodes[0]!;
+    expect(old.id).toBe(`${FEED}\u0001${AUDIO}`);
+    before.addToQueue(old);
+    before.updateProgress(old, 180, 600);
+    await before.flush();
+    await asEarlierVersion(kv);
+    return { kv, old };
+  };
+
+  it('progress at 180 s, Up next and Continue listening move to the new id: nothing lost, nothing twice, after a restart too', async () => {
+    const { kv, old } = await saved();
+    // Updated: the same feed, read now, finds its guid.
+    const read = () => parseFeed(rss, FEED);
     const library = new Library(kv, async () => read());
     await library.load();
-    const old = (await library.openShow(FEED)).episodes[0]!;
-    expect(old.id).toBe(`${FEED}\u0001${AUDIO}`);
-    library.addToQueue(old);
-    library.updateProgress(old, 180, 600);
-    await library.flush();
-    // The same feed, read now: its guid is found.
-    read = () => parseFeed(rss, FEED);
     const now = (await library.openShow(FEED)).episodes[0]!;
     expect(now.id).toBe(`${FEED}\u0001arts-42`);
     expect(library.progress[now.id]?.position).toBe(180);
@@ -121,12 +130,9 @@ describe('an id corrected by a later read (GPT’s replay: a CDATA guid an earli
   });
 
   it('already queued under both ids: Up next keeps one; the later progress wins', async () => {
-    let read = asBefore;
-    const library = new Library(memoryKV(), async () => read());
-    const old = (await library.openShow(FEED)).episodes[0]!;
-    library.addToQueue(old);
-    library.updateProgress(old, 180, 600);
-    read = () => parseFeed(rss, FEED);
+    const { kv, old } = await saved();
+    const library = new Library(kv, async () => parseFeed(rss, FEED));
+    await library.load();
     const now = parseFeed(rss, FEED).episodes[0]!;
     library.addToQueue(now); // queued again under the new id before the feed was read
     library.updateProgress(now, 30, 600);
@@ -134,6 +140,35 @@ describe('an id corrected by a later read (GPT’s replay: a CDATA guid an earli
     await library.openShow(FEED);
     expect(library.queue.map((e) => e.id)).toEqual([now.id]);
     expect(library.progress[now.id]?.position).toBe(180);
+  });
+
+  it('once per feed: a feed first read under this build is marked then, and its ids are never corrected afterwards', async () => {
+    const kv = memoryKV();
+    let read = asBefore;
+    const library = new Library(kv, async () => read());
+    await library.load();
+    const old = (await library.openShow(FEED)).episodes[0]!;
+    library.updateProgress(old, 180, 600);
+    await library.flush();
+    expect(await kv.get(`ids-v2:${FEED}`)).toBe(true);
+    read = () => parseFeed(rss, FEED);
+    const now = (await library.openShow(FEED)).episodes[0]!;
+    expect(library.progress[now.id]).toBeUndefined();
+    expect(library.progress[old.id]?.position).toBe(180);
+    await library.flush();
+    const restarted = new Library(kv, async () => read()); // the mark is kept
+    await restarted.load();
+    await restarted.openShow(FEED);
+    expect(restarted.progress[now.id]).toBeUndefined();
+    expect(restarted.progress[old.id]?.position).toBe(180);
+    // An update's one read corrects, and is marked: nothing is corrected again, after a restart too.
+    const { kv: updated } = await saved();
+    const first = new Library(updated, async () => parseFeed(rss, FEED));
+    await first.load();
+    await first.openShow(FEED);
+    expect(first.progress[now.id]?.position).toBe(180);
+    await first.flush();
+    expect(await updated.get(`ids-v2:${FEED}`)).toBe(true);
   });
 });
 
@@ -150,12 +185,19 @@ describe('an id corrected only when it can be told which episode it was (GPT’s
     parsed.episodes = parsed.episodes.map((e) => ({ ...e, guid: e.enclosure.url, id: `${FEED}\u0001${e.enclosure.url}` }));
     return parsed;
   };
+  /** An earlier version read `first` and saved its first episode at 180 s, in Up next; then this build. */
   const start = async (first: () => ReturnType<typeof parseFeed>) => {
+    const kv = memoryKV();
+    const before = new Library(kv, async () => first());
+    await before.load();
+    const old = (await before.openShow(FEED)).episodes[0]!;
+    before.addToQueue(old);
+    before.updateProgress(old, 180, 600);
+    await before.flush();
+    await asEarlierVersion(kv);
     let read = first;
-    const library = new Library(memoryKV(), async () => read());
-    const old = (await library.openShow(FEED)).episodes[0]!;
-    library.addToQueue(old);
-    library.updateProgress(old, 180, 600);
+    const library = new Library(kv, async () => read());
+    await library.load();
     return { library, old, refresh: (next: () => ReturnType<typeof parseFeed>) => { read = next; return library.openShow(FEED); } };
   };
 
@@ -195,11 +237,13 @@ describe('an id corrected only when it can be told which episode it was (GPT’s
       const kv = memoryKV();
       let read = asBefore(rss(item('Morning news', 'https://example.com/latest.mp3', 5)));
       const first = new Library(kv, async () => read());
+      await first.load();
       const parsed = await first.openShow(FEED);
       await first.subscribe(parsed);
       const morning = parsed.episodes[0]!;
       first.markPlayed(morning, true);
       await first.flush();
+      await asEarlierVersion(kv);
       const library = new Library(kv, async () => read()); // a restart: the feed as cached
       await library.load();
       expect(library.episodes[FEED]?.map((e) => e.id)).toEqual([morning.id]);
@@ -216,6 +260,7 @@ describe('an id corrected only when it can be told which episode it was (GPT’s
     for (const was of ['https://cdn.example.com/42.mp3', 'https://cdn.example.com/42.mp3?expires=1']) {
       const library = new Library(memoryKV(), async () => parseFeed(rss(item('arts-42', 'https://cdn.example.com/42.mp3', 5)), FEED));
       const oldId = `${FEED}\u0001${was}`;
+      await library.load();
       library.progress[oldId] = { position: 180, duration: 600, played: true, updatedAt: 1 };
       await library.openShow(FEED);
       expect(library.progress[`${FEED}\u0001arts-42`]).toBeUndefined();
@@ -255,5 +300,37 @@ describe('an id corrected only when it can be told which episode it was (GPT’s
     expect(library.latest(tuesday).title).toBe('Tuesday');
     library.updateProgress(tuesday, 30, 600);
     expect(library.progress[mon.id]?.position).toBe(180);
+  });
+
+  it('GPT’s two-refresh replay: Monday marked played; Tuesday, guid-less, takes latest.mp3; then Tuesday gets a guid there: Monday keeps its flag, Tuesday is never played', async () => {
+    const LATEST = 'https://example.com/latest.mp3', ARCHIVE = 'https://example.com/archive/mon.mp3';
+    const tuesday = (guid: string) => `<item><title>Tuesday</title><pubDate>${new Date(Date.UTC(2026, 0, 6)).toUTCString()}</pubDate><enclosure url="${LATEST}" type="audio/mpeg" length="1"/>${guid}</item>`;
+    const kv = memoryKV();
+    let read = asBefore(rss(item('Monday', LATEST, 5)));
+    const before = new Library(kv, async () => read());
+    await before.load();
+    const parsed = await before.openShow(FEED);
+    await before.subscribe(parsed);
+    const monday = parsed.episodes[0]!;
+    before.markPlayed(monday, true);
+    await before.flush();
+    await asEarlierVersion(kv);
+    const library = new Library(kv, async () => read());
+    await library.load();
+    // The first read under this build: Tuesday, guid-less, holds the old id, so nothing moves.
+    read = () => parseFeed(rss(tuesday('') + item('Monday', ARCHIVE, 5)), FEED);
+    expect((await library.refreshAll()).failed).toEqual([]);
+    expect(library.episodes[FEED]!.find((e) => e.title === 'Tuesday')!.id).toBe(monday.id);
+    expect(library.progress[`${FEED}\u0001Monday`]).toBeUndefined();
+    expect(await kv.get(`ids-v2:${FEED}`)).toBe(true);
+    // The second: Tuesday's guid, on the same address. The cached copy is Tuesday now, but the
+    // feed has been checked: nothing moves, now or after a restart.
+    read = () => parseFeed(rss(tuesday('<guid>tue</guid>') + item('Monday', ARCHIVE, 5)), FEED);
+    await library.refreshAll();
+    for (const lib of [library, new Library(kv, async () => read())]) {
+      if (lib !== library) { await lib.load(); await lib.refreshAll(); }
+      expect(lib.progress[`${FEED}\u0001tue`]).toBeUndefined();
+      expect(lib.progress[monday.id]?.played).toBe(true);
+    }
   });
 });

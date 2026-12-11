@@ -14,6 +14,8 @@ import { dequeue, enqueue, inProgress, isPartHeard, KEEP_STARTED, moveInQueue, n
 export const KEEP_BROWSED = 5;
 const PROGRESS = 'progress:';
 const STARTED = 'started:';
+/** A feed read under this build: ids from before it have been put right, once (#follow). */
+const IDS_CHECKED = 'ids-v2:';
 /** After a failed save. */
 const SAVE_RETRY_MS = 30_000;
 
@@ -64,7 +66,9 @@ export class Library {
   #load: FeedLoader;
   #saveTimer: ReturnType<typeof setTimeout> | null = null;
   /** What has changed since it was last saved, by episode id. It stays here until a save succeeds. */
-  #unsaved = { progress: new Set<string>(), started: new Set<string>(), queue: false };
+  #unsaved = { progress: new Set<string>(), started: new Set<string>(), queue: false, checked: new Set<string>() };
+  /** Feeds whose ids have been put right (or needed nothing): by feed address, as saved under IDS_CHECKED. */
+  #idsChecked = new Set<string>();
   /** Feeds being fetched: whoever asks for one meanwhile gets the same answer. */
   #fetching = new Map<string, Promise<ParsedFeed>>();
 
@@ -86,13 +90,15 @@ export class Library {
   continueListening = $derived(inProgress(this.progress, this.episodeIndex));
 
   async load(): Promise<void> {
-    const [shows, progress, old, queue, started] = await Promise.all([
+    const [shows, progress, old, queue, started, checked] = await Promise.all([
       this.#kv.get<Record<string, Show>>('shows'),
       this.#kv.list<Progress>(PROGRESS),
       this.#kv.get<Record<string, Progress>>('progress'),
       this.#kv.get<Episode[]>('queue'),
       this.#kv.list<Started>(STARTED),
+      this.#kv.list<true>(IDS_CHECKED),
     ]);
+    for (const feedUrl of Object.keys(checked)) this.#idsChecked.add(feedUrl);
     this.shows = shows ?? {};
     this.progress = { ...old, ...progress };
     this.queue = queue ?? [];
@@ -161,7 +167,13 @@ export class Library {
   #follow(parsed: ParsedFeed): void {
     const showKey = parsed.show.key;
     const latest = new Map(parsed.episodes.map((e) => [e.id, e]));
-    this.#correctIds(showKey, parsed.episodes, latest);
+    // Ids made by earlier versions are put right on the first read of a feed under this one, and
+    // never again: a later read could take another episode, now at the same address, for it.
+    if (this.loaded && !this.#idsChecked.has(showKey)) {
+      this.#correctIds(showKey, parsed.episodes, latest);
+      this.#idsChecked.add(showKey);
+      this.#unsaved.checked.add(showKey);
+    }
     for (const e of this.episodes[showKey] ?? []) this.#keepStarted(e);
     const denied = new Set((parsed.deniedItems ?? []).map(itemKey));
     const changed = (old: Episode): Episode | undefined => {
@@ -203,7 +215,8 @@ export class Library {
   /**
    * An id corrected: an episode saved under its audio address (the id when no guid of it was read,
    * as an earlier version read some broken feeds) whose read now finds its own guid. A one-off for
-   * those, kept narrow, and done only as a feed is read (nothing remembers it afterwards): a saved
+   * those, kept narrow, done on a feed's first read under this build only (#follow), with the
+   * copies held from before it (nothing remembers a correction afterwards): a saved
    * id no episode in this read has moves only to the one episode whose audio address it is,
    * exactly (never when several are on it, as a bulletin's latest.mp3), and only if it is
    * certainly the same episode: every copy of it held (the feed's list as last read, Continue
@@ -429,17 +442,19 @@ export class Library {
     if (this.#saveTimer) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
     const going = this.#unsaved;
-    if (!going.progress.size && !going.started.size && !going.queue && !Object.keys(more).length) return;
-    this.#unsaved = { progress: new Set(), started: new Set(), queue: false };
+    if (!going.progress.size && !going.started.size && !going.queue && !going.checked.size && !Object.keys(more).length) return;
+    this.#unsaved = { progress: new Set(), started: new Set(), queue: false, checked: new Set() };
     const save = $state.snapshot(more) as Record<string, unknown>, remove: string[] = [];
     const put = (key: string, value: unknown) => { if (value) save[key] = $state.snapshot(value); else remove.push(key); };
     for (const id of going.progress) put(PROGRESS + id, this.progress[id]);
     for (const id of going.started) put(STARTED + id, this.#started[id]);
     if (going.queue) save.queue = $state.snapshot(this.queue);
+    for (const feedUrl of going.checked) save[IDS_CHECKED + feedUrl] = true;
     try { await this.#kv.change(save, remove); } catch (e) {
       for (const id of going.progress) this.#unsaved.progress.add(id);
       for (const id of going.started) this.#unsaved.started.add(id);
       this.#unsaved.queue ||= going.queue;
+      for (const feedUrl of going.checked) this.#unsaved.checked.add(feedUrl);
       this.#saveSoon(SAVE_RETRY_MS);
       if (Object.keys(more).length) throw e;
     }
