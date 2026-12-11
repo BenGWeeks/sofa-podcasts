@@ -418,7 +418,9 @@ and a note opened before that match: it closes once the match shows a no for its
 (an open note's show is looked up in the library at every refresh, even if no relay sends the
 note again). A no read from any feed a show guid is matched to, by the library or Podcast
 Index, is remembered for that show (or episode) until the app restarts, however many feeds
-share the guid. Names and pictures are asked for only for the cards that are shown.
+share the guid, and so is a no found when opening a card reads its feed (a later read that
+no longer has the episode doesn't bring it back). Names and pictures are asked for only for
+the people the shown cards display.
 
 A note on a show the TV has never matched to a feed can't be checked against its publisher's
 no. **On Nostr now** (strangers) leaves such notes out: it shows only what could be checked,

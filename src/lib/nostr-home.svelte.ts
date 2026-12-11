@@ -198,6 +198,16 @@ export class NostrHome {
       || this.#saidNo(e) || this.#episodeSaysNo(e) || (!this.#unmappedShown(which) && this.#unmapped(e));
   }
 
+  /**
+   * A no found elsewhere (opening a card read its feed): with `itemGuid`, to that episode; without,
+   * to the whole show. Kept for good, like any other, so a later read of the feed that no longer
+   * has the episode can't bring its notes back.
+   */
+  deny(showGuid: string, itemGuid?: string): void {
+    if (itemGuid === undefined) this.#deniedShows.add(showGuid.toLowerCase());
+    else this.#deniedEpisodes.add(episodeKey(showGuid, itemGuid));
+  }
+
   /** A feed `showGuid` (and `itemGuid`, if given) was matched to: any no it says now is kept for good. */
   #noteDenials(showGuid: string, feedUrl: string, itemGuid?: string): void {
     if (this.#deps.publisherOff(feedUrl)) this.#deniedShows.add(showGuid.toLowerCase());
@@ -332,13 +342,14 @@ export class NostrHome {
       // in both opens the same show whichever row finished first; only then is each row cut.
       const shownAll = all.status === 'fulfilled' ? this.#finish(all.value, 'everyone') : null;
       const shownMine = mine.status === 'fulfilled' && mine.value ? this.#finish(mine.value, 'friends') : null;
-      // Who: names and pictures (their own profiles, as for comments) of the cards that will be
-      // shown, and only those. On Nostr now: the notes shown as notes (a named episode shows a
-      // count), from its relays; From people you follow: who wrote each, from your relays only.
+      // Who: names and pictures (their own profiles, as for comments) of the people the cards that
+      // will be shown display, and no one else. A note card shows its note's writer; a named card
+      // in From people you follow, who wrote the newest (people[0]); one in On Nostr now, no one
+      // (a count). On Nostr now's from its relays; From people you follow's from your relays only.
       if (!signal.aborted) {
         await Promise.all([
           shownAll ? this.#names(shownAll.map((e) => (e.from === 'note' ? e.note?.who : undefined)), relays, seconds, signal) : undefined,
-          shownMine ? this.#names(shownMine.flatMap((e) => [e.people[0], e.note?.who]), this.#deps.accountRelays(), seconds, signal) : undefined,
+          shownMine ? this.#names(shownMine.map((e) => (e.from === 'note' ? e.note?.who : e.people[0])), this.#deps.accountRelays(), seconds, signal) : undefined,
         ]);
         if (signal.aborted && this.#running !== controller) return;
       }

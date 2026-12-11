@@ -725,6 +725,41 @@ describe('the rows', () => {
     }
   });
 
+  it('a no found on opening a card (deny): kept through later refreshes, for the episode or the whole show', async () => {
+    const { home } = setup({ pubkey: () => null });
+    await home.refresh();
+    expect(home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-1', 'ep-2', 'unknown']);
+    home.deny(SHOW_A, 'ep-1');
+    home.deny(SHOW_B.toUpperCase());
+    await home.refresh(true);
+    expect(home.shownEveryone).toEqual([]);
+  });
+
+  it('profiles are asked for only for who a card shows: a newer link-only post’s writer and an older readable one’s, one lookup each way', async () => {
+    const other = people[2]!;
+    const linkOnly = finalizeEvent({ kind: 1, created_at: NOW - 10, tags: [['k', 'podcast:item:guid'], ['i', 'podcast:item:guid:ep-1'], ['i', `podcast:guid:${SHOW_A}`]], content: 'https://example.com/x' }, other);
+    const readable = note(friend, SHOW_A, 'ep-1', NOW - 60);
+    const profilesAsked = (r: FakeReader) => r.asked.filter((q) => q.filters.some((f) => f.kinds?.includes(0))).flatMap((q) => q.filters.flatMap((f) => f.authors ?? []));
+    const reader = () => new FakeReader((f) => {
+      if (f[0]!.kinds!.includes(3)) return [finalizeEvent({ kind: 3, created_at: NOW - 60, tags: [['p', FRIEND], ['p', getPublicKey(other)]], content: '' }, ME)];
+      if (f[0]!.kinds!.includes(0)) return [];
+      return f[0]!.authors ? [linkOnly, readable] : [];
+    });
+    // Named (the library has it): the card shows who wrote the newest.
+    const mine = show(SHOW_A);
+    const namedReader = reader();
+    const named = setup({ reader: namedReader, canResolve: () => false, local: library({ show: mine, guid: SHOW_A, episodes: [ep(mine, 'ep-1')] }) });
+    await named.home.refresh();
+    expect(named.home.shownFriends.map((e) => [e.from, e.people[0]!.pubkey])).toEqual([['local', getPublicKey(other)]]);
+    expect(profilesAsked(namedReader)).toEqual([getPublicKey(other)]);
+    // A note: the card shows the readable note's writer.
+    const noteReader = reader();
+    const asNote = setup({ reader: noteReader, canResolve: () => false });
+    await asNote.home.refresh();
+    expect(asNote.home.shownFriends.map((e) => [e.from, e.note!.who.pubkey])).toEqual([['note', FRIEND]]);
+    expect(profilesAsked(noteReader)).toEqual([FRIEND]);
+  });
+
   it('profiles are asked for only for the cards that will be shown: none for notes left out', async () => {
     const { home, reader } = setup({ pubkey: () => null, resolve: vi.fn(async () => null) }); // nothing named: every note unchecked
     await home.refresh();

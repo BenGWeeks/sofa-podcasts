@@ -12,12 +12,14 @@ const FEED = 'https://feeds.example.com/show';
 const RSS = `<rss version="2.0"><channel><title>The Show</title><item><title>The One</title><guid>ep-1</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/></item><item><title>Another</title><guid>ep-2</guid><enclosure url="https://example.com/2.mp3" type="audio/mpeg" length="1"/></item></channel></rss>`;
 // A feed whose publisher turned comments off on one episode (podcast:socialInteract "disabled").
 const RSS_OFF = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Off Show</title><item><title>Quiet one</title><guid>ep-1</guid><podcast:socialInteract protocol="disabled"/><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/></item></channel></rss>`;
+// What the "off" feed says now (a later read may no longer have the episode at all).
+let offRss = RSS_OFF;
 vi.stubGlobal('fetch', (path: string) => {
   const url = new URL(path, 'http://app');
   // Podcast Index can be asked (the rows show only then); it knows nothing here.
   if (url.pathname === '/api/config') return Promise.resolve(new Response(JSON.stringify({ discovery: 'podcastindex', sources: { apple: false, lightning: true }, nostrRelays: [], dictation: false, version: 't' })));
   if (url.pathname === '/api/lightning') return Promise.resolve(new Response(JSON.stringify({ results: [] })));
-  if (url.pathname === '/api/fetch') return Promise.resolve(new Response(url.searchParams.get('url')?.includes('/off') ? RSS_OFF : RSS));
+  if (url.pathname === '/api/fetch') return Promise.resolve(new Response(url.searchParams.get('url')?.includes('/off') ? offRss : RSS));
   return Promise.resolve(new Response('{}', { status: 404 }));
 });
 // No relay is ever reached: every connection fails at once.
@@ -253,6 +255,28 @@ describe('Home’s rows from Nostr', () => {
     expect(app.router.dialogs).toHaveLength(0); // never flashed open
     expect(app.toasts.map((t) => t.text)).toContain('The podcaster turned comments off for that episode');
     expect(nostrHome.shownEveryone).toEqual([]);
+  });
+
+  it('that no is kept: a later read of the feed without the episode, and the note sent again, doesn’t bring the card back', async () => {
+    await toHome();
+    const OFF = 'https://feeds.example.com/off-again'; // a feed this TV hasn't read yet: the card shows
+    const card = episode('ep-1', { feedUrl: OFF, showTitle: 'Off Show', title: 'Quiet one', showGuid: 'cccccccc-3333-5333-8333-333333333333' });
+    nostrHome.everyone = [card];
+    await settle();
+    document.querySelector<HTMLElement>('[data-key="home-nostr-guid:ep-1"]')!.click();
+    await settle(300);
+    expect(app.toasts.map((t) => t.text)).toContain('The podcaster turned comments off for that episode');
+    expect(nostrHome.shownEveryone).toEqual([]);
+    // The feed read again, now without that episode (so no feed says no to it any more).
+    offRss = RSS_OFF.replace(/<item>.*<\/item>/s, '<item><title>Newer</title><guid>ep-9</guid><enclosure url="https://example.com/9.mp3" type="audio/mpeg" length="1"/></item>');
+    try {
+      await app.library.openShow(OFF);
+      expect(app.library.episodes[OFF]!.map((x) => x.guid)).toEqual(['ep-9']);
+      nostrHome.everyone = [{ ...card }]; // as a refresh would bring the note back
+      await settle();
+      expect(nostrHome.shownEveryone).toEqual([]);
+      expect(document.querySelector('[data-key="home-nostr-guid:ep-1"]')).toBeNull();
+    } finally { offRss = RSS_OFF; }
   });
 
   it('the episode opened from a full card closes too: comments switched off, or (from the friends row) signed out', async () => {
