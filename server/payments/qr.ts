@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { cleanBoostMessage, type QrBoostRequest, type QrInvoice, type ZapTarget } from '../../shared/payments.ts';
 import { cleanValueBlock, isUnusable, qrRecipient, UNUSABLE_MESSAGE, type ValueRecipient } from '../../src/lib/value.ts';
 import { clockSynced as systemClockSynced, type ClockSynced } from './clock-sync.ts';
-import { DEFAULT_EXPIRY_SECONDS, readPayParams, requestInvoice, type JsonFetch } from './lnurl.ts';
+import { DEFAULT_EXPIRY_SECONDS, readPayParams, requestInvoice, ZapNotAccepted, type JsonFetch, type LnurlInvoice } from './lnurl.ts';
 import { checkZapRequest, recipientKey, zapReceiptKey } from './zap.ts';
 
 export const MAX_QR_SATS = 1_000_000;
@@ -78,7 +78,19 @@ export class QrBoosts {
       const target = await this.zapTarget(req.value);
       if (target && checkZapRequest(req.zap, { p: target.pubkey, amountMsats: sats * 1000, message, now: this.#now() })) zapRequest = req.zap;
     }
-    const got = await requestInvoice(recipient.address, sats * 1000, message || undefined, this.#getJson, this.#now, zapRequest);
+    // A recipient that says it takes zaps but whose invoice doesn't describe this exact zap request:
+    // that invoice is dropped (never shown), and it is asked for once more as a plain boost, with
+    // the same amount and message and every check a plain boost gets. The page says so.
+    let got: LnurlInvoice;
+    let zapRefused = false;
+    try {
+      got = await requestInvoice(recipient.address, sats * 1000, message || undefined, this.#getJson, this.#now, zapRequest);
+    } catch (e) {
+      if (!(zapRequest && e instanceof ZapNotAccepted)) throw e;
+      // Never the invoice just dropped: a server that ignored `nostr` may send the same one again.
+      got = await requestInvoice(recipient.address, sats * 1000, message || undefined, this.#getJson, this.#now, undefined, e.paymentHash);
+      zapRefused = true;
+    }
     const now = this.#now();
     this.#sweep();
     const id = crypto.randomUUID();
@@ -88,7 +100,7 @@ export class QrBoosts {
     // Never shown for longer than the invoice's whole signed life (`x`) either: a PC clock that is
     // behind would otherwise think it has longer left than it ever had.
     const lifetimeMs = (got.decoded.expirySeconds ?? DEFAULT_EXPIRY_SECONDS) * 1000;
-    return { id, invoice: got.invoice, recipient: recipient.name || recipient.address, address: recipient.address, sats, expiresAt: got.expiresAt, expiresInMs, showForMs: Math.min(expiresInMs, lifetimeMs, MAX_QR_MS), verifiable: !!got.verify, zap: got.zap };
+    return { id, invoice: got.invoice, recipient: recipient.name || recipient.address, address: recipient.address, sats, expiresAt: got.expiresAt, expiresInMs, showForMs: Math.min(expiresInMs, lifetimeMs, MAX_QR_MS), verifiable: !!got.verify, zap: got.zap, ...(zapRefused ? { zapRefused: true as const } : {}) };
   }
 
   /**

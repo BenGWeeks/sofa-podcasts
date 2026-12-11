@@ -482,6 +482,8 @@ describe('a plain boost ("Boost to") whenever anything is missing', () => {
     expect(invoiceAsks[0]).not.toHaveProperty('zap');
     expect(byKey('qr-kind')!.textContent).toMatch(/^Boost to Alice/);
     expect(text()).not.toContain('rejected');
+    // A signer paired before zaps came may never have been allowed to sign one: it says how to fix that.
+    expect(byKey('zap-fallback')!.textContent).toBe('This code is a plain boost: your phone didn’t sign the zap. If your phone didn’t ask you, sign out here on the TV and sign in again, then approve on your phone, to allow zaps.');
     // No zap shown: the notice is still due next time.
     expect(localStorage.getItem('sofa-podcasts:zap-public-seen')).toBeNull();
   });
@@ -500,5 +502,41 @@ describe('a plain boost ("Boost to") whenever anything is missing', () => {
     expect(sign).toHaveBeenCalledTimes(1);
     expect(byKey('qr-kind')!.textContent).toMatch(/^Boost to Alice/);
     expect(localStorage.getItem('sofa-podcasts:zap-public-seen')).toBeNull();
+    expect(byKey('zap-fallback')).toBeNull(); // nothing to say: the address doesn't take zaps after all
+  });
+
+  /** The invoice the server answers with, made a plain boost the recipient refused as a zap. */
+  async function showRefusedCode() {
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+      const res = await realFetch(path, init);
+      if (!path.startsWith('/api/qr/invoice')) return res;
+      return new Response(JSON.stringify({ ...(await res.json()), zap: false, zapRefused: true }));
+    });
+    try {
+      await showCode();
+    } finally { vi.stubGlobal('fetch', realFetch); }
+  }
+
+  it('the recipient’s server didn’t accept the zap (zapRefused): a plain boost, and it says why', async () => {
+    await open();
+    await showRefusedCode();
+    expect(byKey('qr-kind')!.textContent).toMatch(/^Boost to Alice/);
+    expect(byKey('zap-fallback')!.textContent).toBe('This code is a plain boost, not a zap: the recipient’s server didn’t accept the zap.');
+  });
+
+  it('zapRefused with a message: it also says the message may be cut short or left out (the comment rules)', async () => {
+    await open();
+    await typeMessage('Great show');
+    await showRefusedCode();
+    expect(byKey('qr-kind')!.textContent).toMatch(/^Boost to Alice/);
+    expect(byKey('zap-fallback')!.textContent).toBe('This code is a plain boost, not a zap: the recipient’s server didn’t accept the zap. Your message may be shortened or left out.');
+  });
+
+  it('a zap that went through says nothing of the kind', async () => {
+    await open();
+    await showCode();
+    expect(byKey('qr-kind')!.textContent).toMatch(/^Zap Alice/);
+    expect(byKey('zap-fallback')).toBeNull();
   });
 });
