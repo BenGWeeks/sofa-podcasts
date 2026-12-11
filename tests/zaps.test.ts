@@ -188,7 +188,8 @@ describe('the signer’s requests wait 45 s (NIP-46), not the library’s 30', (
   it('every signer made here is given the timeout', async () => {
     const { resumeSession, startPairing, NIP46_TIMEOUT_MS } = await import('../src/lib/nostr/signer.ts');
     expect(NIP46_TIMEOUT_MS).toBe(45_000);
-    expect(ZAP_SIGN_TIMEOUT_MS).toBe(NIP46_TIMEOUT_MS);
+    // The boost's own wait ends just after the signer's, so a timed-out request marks the account first.
+    expect(ZAP_SIGN_TIMEOUT_MS).toBe(NIP46_TIMEOUT_MS + 2_000);
     resumeSession({ clientSecret: '01'.repeat(32), bunker: { pubkey: RECEIPTS, relays: RELAYS, secret: null }, userPubkey: LISTENER });
     expect(nip46.fromBunker).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ timeout: 45_000 }));
     // Paired by QR code: the signer pinned to the phone's answer is given it too.

@@ -10,10 +10,16 @@ vi.mock('../src/lib/kv.ts', async (original) => {
   return { ...kv, idbKV: () => kv.memoryKV() };
 });
 // Pairing shows a QR code and waits: the phone never answers here.
-const pairings: { cancel: ReturnType<typeof vi.fn> }[] = [];
+// `answer`: the phone answers it (a test says who with).
+const pairings: { cancel: ReturnType<typeof vi.fn>; answer: (done: { signer: Signer; saved: SavedSession }) => void }[] = [];
 vi.mock('../src/lib/nostr/signer.ts', async (original) => ({
   ...(await original<object>()),
-  startPairing: () => { const p = { uri: 'nostrconnect://' + 'a'.repeat(64) + '?relay=wss%3A%2F%2Fr.invalid&secret=x', session: new Promise<never>(() => {}), cancel: vi.fn() }; pairings.push(p); return p; },
+  startPairing: () => {
+    let answer!: (done: { signer: Signer; saved: SavedSession }) => void;
+    const p = { uri: 'nostrconnect://' + 'a'.repeat(64) + '?relay=wss%3A%2F%2Fr.invalid&secret=x', session: new Promise<{ signer: Signer; saved: SavedSession }>((r) => { answer = r; }), cancel: vi.fn(), answer };
+    pairings.push(p);
+    return p;
+  },
 }));
 
 vi.stubGlobal('fetch', (path: string) => {
@@ -92,7 +98,7 @@ afterAll(() => unmount(component));
 beforeEach(async () => {
   while (app.router.dialogs.length) { history.back(); await settle(); }
   if (app.router.current.screen.name !== 'home' || app.router.stack.length > 1) { app.router.openTab({ name: 'home' }); await settle(); }
-  if (app.nostrPaired) { app.unpairNostr(); await settle(); }
+  while (app.nostrPaired) { app.unpairNostr(); await settle(); }
   app.toasts = [];
 });
 
@@ -196,15 +202,19 @@ describe('the account menu', () => {
     expect(menu.textContent).toMatch(/npub1[0-9a-z]{5}…/);
     expect(menu.querySelector('img')!.getAttribute('src')).toBe('https://pics.example/ben.jpg');
     // Who it is: shown, not something to land on.
-    expect([...menu.querySelectorAll('[data-focusable]')].map((e) => (e as HTMLElement).dataset.key)).toEqual(['account-settings', 'account-sign-out']);
-    expect(focused()).toBe('account-settings');
+    // The account (signed in, marked so), its Sign out, then Add account and Nostr settings.
+    expect([...menu.querySelectorAll('[data-focusable]')].map((e) => (e as HTMLElement).dataset.key)).toEqual([`account-use-${ME}`, `account-sign-out-${ME}`, 'account-add', 'account-settings']);
+    expect(byKey(`account-use-${ME}`)!.querySelector('[data-tag="signed-in"]')!.textContent).toBe('✓ Signed in');
+    expect(byKey(`account-use-${ME}`)!.getAttribute('aria-checked')).toBe('true');
+    expect(byKey(`account-sign-out-${ME}`)!.getAttribute('aria-label')).toBe('Sign out of Ben W');
+    expect(focused()).toBe(`account-use-${ME}`);
     layOut();
     await press('ArrowDown');
-    expect(focused()).toBe('account-sign-out');
+    expect(focused()).toBe(`account-sign-out-${ME}`);
     await press('ArrowUp');
+    expect(focused()).toBe(`account-use-${ME}`);
+    for (let i = 0; i < 5; i++) await press('ArrowDown'); // nothing below: stays in the menu
     expect(focused()).toBe('account-settings');
-    await press('ArrowDown'); await press('ArrowDown'); // nothing below: stays in the menu
-    expect(focused()).toBe('account-sign-out');
     await back();
     expect(app.router.dialogs).toHaveLength(0);
     expect(focused()).toBe('account');
@@ -219,6 +229,7 @@ describe('the account menu', () => {
     await signIn();
     account().focus();
     await ok();
+    byKey('account-settings')!.focus();
     await ok(); // Nostr settings
     await settle(200);
     expect(app.router.current.screen.name).toBe('settings');
@@ -235,7 +246,7 @@ describe('the account menu', () => {
     await ok(); // Sign out
     await settle();
     expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['confirm']);
-    expect(document.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe('Sign out?');
+    expect(document.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe('Sign out of Ben W?');
     expect(document.activeElement!.textContent).toBe('Cancel'); // OK alone never signs out
     await ok();
     expect(app.router.dialogs).toHaveLength(0);
@@ -296,7 +307,7 @@ describe('a dialog for the signed-in account, when the account changes', () => {
     await press('ArrowDown');
     await ok();
     await settle();
-    expect(document.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe('Sign out?');
+    expect(document.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toMatch(/^Sign out of .+\?$/);
   }
 
   it('Sign out, open for one account, goes when another signs in elsewhere, and signs nobody out', async () => {
@@ -520,5 +531,178 @@ describe('a dialog for the signed-in account, when the account changes', () => {
       expect(saved().session?.userPubkey).toBe(OTHER);
       publish.mockRestore();
     });
+  });
+});
+
+describe('several accounts', () => {
+  const TIMEOUT = 'nostr-tools/nip46: timeout after 45000ms waiting for "sign_event"';
+  const keyOf = () => getPublicKey(generateSecretKey());
+  /** A pairing for `user`, its own client key each time (as each pairing has). */
+  let n = 0;
+  const pairingFor = (user: string): SavedSession => ({ ...session(user), clientSecret: (++n).toString(16).padStart(2, '0').repeat(32) });
+  const signerFor = (user: string, sign: Signer['signEvent'] = vi.fn()): Signer & { close: ReturnType<typeof vi.fn> } => ({ getPublicKey: async () => user, signEvent: sign, close: vi.fn(async () => {}) }) as never;
+  const keys = () => app.nostrAccounts.map((a) => [a.pubkey, a.active]);
+  async function openMenu() { account().focus(); await ok(); expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['account']); }
+  const click = async (key: string) => { byKey(key)!.click(); await settle(); };
+  const pressIn = async (label: string) => { [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((b) => b.textContent === label)!.click(); await settle(); };
+
+  it('migration: one account saved by an earlier version shows as the one account, signed in', async () => {
+    const saved = JSON.stringify({ session: session(), settings: { approvedAt: 5, shareStatus: false } });
+    localStorage.setItem(NOSTR_KEY, saved);
+    dispatchEvent(new StorageEvent('storage', { key: NOSTR_KEY, newValue: saved }));
+    await settle();
+    expect(keys()).toEqual([[ME, true]]);
+    expect(app.nostrApproved).toBe(true);
+    expect(localStorage.getItem(NOSTR_KEY)).toBe(saved); // nothing rewritten
+  });
+
+  it('Add account pairs another phone and signs in as it; OK on the first switches back at once; Sign out of one forgets only it', async () => {
+    await signIn();
+    const first = app.nostr.session;
+    await openMenu();
+    await click('account-add');
+    expect(app.router.dialogs.map((d) => d.dialog)).toEqual([expect.objectContaining({ kind: 'pair', add: true })]);
+    expect(document.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe('Add an account');
+    const OTHER = keyOf();
+    pairings.at(-1)!.answer({ signer: signerFor(OTHER), saved: pairingFor(OTHER) });
+    await settle();
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(keys()).toEqual([[OTHER, true], [ME, false]]);
+    expect(app.toasts.map((t) => t.text)).toEqual(['Signer paired']);
+    // Both in the menu, with their names and pictures; the signed-in one marked.
+    await openMenu();
+    expect(byKey(`account-use-${OTHER}`)!.querySelector('[data-tag="signed-in"]')).not.toBeNull();
+    expect(byKey(`account-use-${ME}`)!.querySelector('[data-tag="signed-in"]')).toBeNull();
+    expect(byKey(`account-use-${ME}`)!.textContent).toContain('Ben W');
+    expect(byKey(`account-use-${ME}`)!.querySelector('img')!.getAttribute('src')).toBe('https://pics.example/ben.jpg');
+    app.toasts = [];
+    const backs = vi.spyOn(history, 'back'), goes = vi.spyOn(history, 'go');
+    await click(`account-use-${ME}`); // no phone asked
+    expect(app.nostr.session).toEqual(first); // its own pairing, as it was
+    expect(keys()).toEqual([[ME, true], [OTHER, false]]);
+    expect(says()).toBe('Ben W');
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(app.toasts.map((t) => t.text)).toEqual(['Signed in as Ben W']); // not "Signed-in account changed" too
+    expect(backs.mock.calls.length + goes.mock.calls.length).toBe(1);
+    backs.mockRestore(); goes.mockRestore();
+    // Sign out of the other one: asked first, then only it goes.
+    await openMenu();
+    await click(`account-sign-out-${OTHER}`);
+    expect(document.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toMatch(/^Sign out of npub1.+\?$/);
+    await pressIn('Sign out');
+    expect(keys()).toEqual([[ME, true]]);
+    expect(JSON.parse(localStorage.getItem(NOSTR_KEY)!).accounts).toBeUndefined();
+  });
+
+  it('signing out of the one signed in switches to the most recently used other; of the last, signs out', async () => {
+    const [B, C] = [keyOf(), keyOf()];
+    await signIn();
+    app.adoptPairing(signerFor(B), pairingFor(B));
+    app.adoptPairing(signerFor(C), pairingFor(C));
+    app.switchAccount(B); // C used last, then ME
+    expect(keys()).toEqual([[B, true], [C, false], [ME, false]]);
+    await openMenu();
+    await click(`account-sign-out-${B}`);
+    expect(document.querySelector('[role="dialog"] p')!.textContent).toContain('switches to');
+    await pressIn('Sign out');
+    expect(keys()).toEqual([[C, true], [ME, false]]);
+    expect(app.toasts.at(-1)!.text).toMatch(/^Signed out of npub1/);
+    app.signOutOf(C); app.signOutOf(ME);
+    await settle();
+    expect(app.nostrPaired).toBe(false);
+    expect(says()).toBe('Sign in');
+  });
+
+  it('four at most: Add account says so and offers to sign out of one (never evicts one); a fifth key answering Pair again is refused, its signer closed', async () => {
+    await signIn();
+    const more = [keyOf(), keyOf(), keyOf()];
+    for (const k of more) app.adoptPairing(signerFor(k), pairingFor(k));
+    await settle();
+    expect(app.nostrAccounts).toHaveLength(4);
+    await openMenu();
+    await click('account-add');
+    expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['account']); // no pairing started
+    expect(byKey('account-full')!.textContent).toBe('Up to 4 accounts. Sign out of one to add another.');
+    expect(focused()).toBe(`account-sign-out-${app.nostrAccounts.at(-1)!.pubkey}`);
+    await back();
+    // Pair again for one, and a fifth account answers: refused, nothing changes.
+    const before = keys();
+    app.router.openDialog({ kind: 'pair', pairing: app.pairing, again: ME });
+    await settle();
+    const fifth = signerFor(keyOf());
+    pairings.at(-1)!.answer({ signer: fifth, saved: pairingFor(await fifth.getPublicKey()) });
+    await settle();
+    expect(keys()).toEqual(before);
+    expect(fifth.close).toHaveBeenCalled();
+    expect(app.toasts.map((t) => t.text)).toContain('Sofa Podcasts keeps up to 4 accounts. Sign out of one to add another.');
+    expect(() => app.adoptPairing(signerFor(keyOf()), pairingFor(keyOf()))).toThrow(/up to 4/);
+  });
+
+  it('a switch, here or in another window: dialogs acting for the old account close, Home’s friends row and the key guard follow', async () => {
+    const { nostrHome } = await import('../src/ui/nostr-home.ts');
+    const { ownKeyGuard } = await import('../src/ui/key-guard.ts');
+    const OTHER = keyOf();
+    await signIn();
+    app.adoptPairing(signerFor(OTHER), pairingFor(OTHER));
+    app.switchAccount(ME);
+    await settle();
+    // ME's friends row, as Home had it.
+    const card = { key: 'guid:x', from: 'index', feedUrl: 'https://f.example/feed', showGuid: 'aaaaaaaa-1111-5111-8111-111111111111', showTitle: 'S', image: '', itemGuid: 'x', title: 'X', count: 1, latest: 1, people: [] } as never;
+    nostrHome.friends = [card]; nostrHome.friendsOf = ME;
+    const publish = vi.spyOn(app.nostr, 'publish');
+    const episode = { id: 'e', showKey: 'https://example.com/feed', guid: 'e', title: 'One', description: '', pubDate: 0, duration: 60, enclosure: { url: 'https://example.com/1.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false };
+    app.router.openDialog({ kind: 'share', episode, pairing: app.pairing });
+    await settle();
+    // Another window switches to OTHER: it saves the whole record, this one follows its storage event.
+    const other = new (await import('../src/lib/nostr/client.ts')).NostrClient((await import('../src/lib/nostr/client.ts')).localNostrStorage(localStorage), { publish: async () => ({ ok: [], failed: [] }) }, () => []);
+    await other.switchTo(OTHER);
+    dispatchEvent(new StorageEvent('storage', { key: NOSTR_KEY, newValue: localStorage.getItem(NOSTR_KEY) }));
+    await settle();
+    expect(keys()).toEqual([[OTHER, true], [ME, false]]);
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(app.toasts.map((t) => t.text)).toContain('Signed-in account changed');
+    expect(publish).not.toHaveBeenCalled();
+    publish.mockRestore();
+    expect(nostrHome.shownFriends).toEqual([]); // ME's row is not OTHER's
+    // Neither account's key goes to a relay that isn't configured.
+    const filters = [{ kinds: [1], authors: [ME, OTHER, 'c'.repeat(64)] }];
+    expect(ownKeyGuard('wss://elsewhere.example', filters)).toEqual([{ kinds: [1], authors: ['c'.repeat(64)] }]);
+  });
+
+  it('the phone stops answering: the error says so, the account is marked in the menu (and Settings); Pair again with the same key keeps it, with another adds it', async () => {
+    const sign = vi.fn(async () => { throw new Error(TIMEOUT); });
+    app.nostr.adopt(signerFor(ME, sign), pairingFor(ME)); app.nostrChanged();
+    app.nostr.approve(); app.nostrChanged();
+    await settle();
+    await expect(app.nostr.publish({ kind: 1, created_at: 1, tags: [], content: 'hi' })).rejects.toThrow('Your phone didn’t answer. If you removed Sofa from your signer, pair again.');
+    await settle();
+    expect(app.nostrAccounts).toEqual([expect.objectContaining({ pubkey: ME, notAnswering: true })]);
+    await openMenu();
+    expect(byKey(`account-use-${ME}`)!.querySelector('[data-tag="not-answering"]')!.textContent).toBe('Phone not answering');
+    await click(`account-pair-again-${ME}`);
+    expect(app.router.dialogs.map((d) => d.dialog)).toEqual([expect.objectContaining({ kind: 'pair', again: ME })]);
+    expect(document.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe('Pair Ben W again');
+    const fresh = pairingFor(ME);
+    pairings.at(-1)!.answer({ signer: signerFor(ME), saved: fresh });
+    await settle();
+    expect(app.nostr.session).toEqual(fresh);
+    expect(keys()).toEqual([[ME, true]]);
+    expect(app.nostrAccounts[0]!.notAnswering).toBe(false);
+    expect(app.nostrApproved).toBe(true); // its account data kept
+    expect(app.toasts.map((t) => t.text)).toContain('Paired again');
+    // Marked again; Settings says so and offers Pair again too. Another key answers: added, as Add account.
+    const again = app.nostr.session!;
+    app.nostr.adopt(signerFor(ME, sign), again);
+    await expect(app.nostr.sign({ kind: 1, created_at: 1, tags: [], content: 'hi' })).rejects.toThrow(/pair again/);
+    await settle();
+    app.router.openTab({ name: 'settings' });
+    await settle();
+    expect(byKey('n-not-answering')!.textContent).toContain('Phone not answering');
+    await click('n-pair-again');
+    const OTHER = keyOf();
+    pairings.at(-1)!.answer({ signer: signerFor(OTHER), saved: pairingFor(OTHER) });
+    await settle();
+    expect(keys()).toEqual([[OTHER, true], [ME, false]]);
+    expect(app.nostrAccounts[1]!.notAnswering).toBe(true); // still ME's to put right
   });
 });

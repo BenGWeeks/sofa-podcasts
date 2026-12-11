@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BunkerSigner } from 'nostr-tools/nip46';
 import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent, type EventTemplate } from 'nostr-tools/pure';
-import { NostrCancelled, NostrClient, NostrNotReady, type NostrSettings, type NostrStorage, localNostrStorage } from '../src/lib/nostr/client.ts';
+import { NostrCancelled, NostrClient, NostrNotReady, PHONE_NOT_ANSWERING, PhoneNotAnswering, TooManyAccounts, type NostrSettings, type NostrStorage, localNostrStorage } from '../src/lib/nostr/client.ts';
 import { boostNote, shareNote } from '../src/lib/nostr/notes.ts';
 import { MockPublisher } from '../src/lib/nostr/publisher.ts';
 import { FakePool, codeParts, deliver, fakePool, phoneAnswer } from './pairing-fakes.ts';
@@ -197,7 +197,7 @@ describe('NostrClient posting rules', () => {
     const map = new Map<string, string>();
     const storage = localNostrStorage({ getItem: (k) => map.get(k) ?? null, setItem: (k, v) => { map.set(k, v); } });
     storage.save(saved, { approvedAt: 5, shareStatus: true });
-    expect(storage.load()).toEqual({ session: saved, settings: { approvedAt: 5, shareStatus: true } });
+    expect(storage.load()).toEqual({ session: saved, settings: { approvedAt: 5, shareStatus: true }, others: [] });
     expect([...map.values()].join()).not.toMatch(/nsec/);
   });
 
@@ -411,8 +411,193 @@ describe('NostrClient posting rules', () => {
   it('a secret saved by an earlier version is removed, and the pairing still works', () => {
     const map = new Map([['sofa-podcasts:nostr', JSON.stringify({ session: { ...saved, bunker: { ...saved.bunker, secret: 'hush' } }, settings: { approvedAt: 5, shareStatus: true } })]]);
     const storage = localNostrStorage({ getItem: (k) => map.get(k) ?? null, setItem: (k, v) => { map.set(k, v); } });
-    expect(storage.load()).toEqual({ session: saved, settings: { approvedAt: 5, shareStatus: true } });
+    expect(storage.load()).toEqual({ session: saved, settings: { approvedAt: 5, shareStatus: true }, others: [] });
     expect([...map.values()].join()).not.toContain('hush');
     expect(storage.load().session).toEqual(saved);
+  });
+});
+
+describe('several accounts on one TV (account switching)', () => {
+  /** An account: its key, a pairing for it (its own client key), and a signer that signs as it. */
+  const account = (n: number) => {
+    const sk = generateSecretKey(), pubkey = getPublicKey(sk);
+    const session: SavedSession = { clientSecret: n.toString(16).padStart(2, '0').repeat(32), bunker: { pubkey: '2'.repeat(64), relays: ['wss://relay.example.com'], secret: null }, userPubkey: pubkey };
+    const signer = (): Signer & { close: ReturnType<typeof vi.fn> } => ({ getPublicKey: async () => pubkey, signEvent: async (t) => finalizeEvent(t, sk), close: vi.fn(async () => {}) });
+    return { sk, pubkey, session, signer };
+  };
+  const localStore = () => {
+    const map = new Map<string, string>();
+    const storage = localNostrStorage({ getItem: (k) => map.get(k) ?? null, setItem: (k, v) => { map.set(k, v); } });
+    return { map, storage, raw: () => JSON.parse(map.get('sofa-podcasts:nostr') ?? 'null') as Record<string, unknown> | null };
+  };
+  const TIMEOUT = 'nostr-tools/nip46: timeout after 45000ms waiting for "sign_event"';
+
+  it('migration: one account saved by an earlier version is account 1, signed in, its settings as they were; nothing is written until something changes, and then in the same shape', () => {
+    const a = account(1);
+    const { map, storage, raw } = localStore();
+    const before = JSON.stringify({ session: a.session, settings: { approvedAt: 7, shareStatus: true } });
+    map.set('sofa-podcasts:nostr', before);
+    const client = new NostrClient(storage, new MockPublisher(), () => []);
+    expect(client.session).toEqual(a.session);
+    expect(client.settings).toEqual({ approvedAt: 7, shareStatus: true });
+    expect(client.others).toEqual([]);
+    expect(client.accountCount).toBe(1);
+    expect(map.get('sofa-podcasts:nostr')).toBe(before); // read, not rewritten
+    client.setShareStatus(false);
+    expect(raw()).toEqual({ session: a.session, settings: { approvedAt: 7, shareStatus: false } }); // no "accounts" while there is one
+  });
+
+  it('add, switch and sign out: each account keeps its own pairing and settings; the last used takes over when the signed-in one signs out', async () => {
+    const [a, b, c] = [account(1), account(2), account(3)];
+    const { storage, raw } = localStore();
+    const pub = new MockPublisher();
+    const client = new NostrClient(storage, pub, () => ['wss://r.example'], (s) => [a, b, c].find((x) => x.pubkey === s.userPubkey)!.signer());
+    const signerA = a.signer();
+    await client.adopt(signerA, a.session);
+    client.approve();
+    await client.adopt(b.signer(), b.session); // Add account: B signed in, A kept
+    expect(client.session?.userPubkey).toBe(b.pubkey);
+    expect(client.approved).toBe(false); // B hasn't allowed posting
+    expect(client.others.map((o) => [o.session.userPubkey, o.settings.approvedAt !== null])).toEqual([[a.pubkey, true]]);
+    expect(signerA.close).toHaveBeenCalled();
+    await client.adopt(c.signer(), c.session);
+    expect(client.others.map((o) => o.session.userPubkey)).toEqual([b.pubkey, a.pubkey]); // most recently used first
+    // Switch to A: no phone, A's approval back, C kept.
+    await client.switchTo(a.pubkey);
+    expect(client.session).toEqual(a.session);
+    expect(client.approved).toBe(true);
+    expect(client.others.map((o) => o.session.userPubkey)).toEqual([c.pubkey, b.pubkey]);
+    const { event } = await client.publish(shareNote(shared, 1)); // signed by A's own pairing, resumed
+    expect(event.pubkey).toBe(a.pubkey);
+    // Saved as one record, read back the same.
+    expect((raw()!.accounts as unknown[]).length).toBe(2);
+    const again = new NostrClient(storage, pub, () => []);
+    expect([again.session?.userPubkey, ...again.others.map((o) => o.session.userPubkey)]).toEqual([a.pubkey, c.pubkey, b.pubkey]);
+    // Sign out of B (not signed in): only B goes.
+    client.forget(b.pubkey);
+    expect([client.session?.userPubkey, ...client.others.map((o) => o.session.userPubkey)]).toEqual([a.pubkey, c.pubkey]);
+    // Sign out of A (signed in): C, the most recently used, takes over; A's settings go with it.
+    await client.unpair();
+    expect(client.session?.userPubkey).toBe(c.pubkey);
+    expect(client.others).toEqual([]);
+    await client.unpair();
+    expect(client.paired).toBe(false);
+    expect(raw()).toEqual({ session: null, settings: { approvedAt: null, shareStatus: false } });
+  });
+
+  it('a switch clears the old account’s live status with its own signer, then lets that signer go; nothing waiting for it is posted by the next', async () => {
+    const [a, b] = [account(1), account(2)];
+    const pub = new MockPublisher();
+    const client = new NostrClient(localStore().storage, pub, () => ['wss://r.example'], (s) => (s.userPubkey === a.pubkey ? a : b).signer());
+    const signerA = a.signer();
+    await client.adopt(b.signer(), b.session);
+    await client.adopt(signerA, a.session);
+    client.approve();
+    await client.switchTo(b.pubkey, clearedStatus(5));
+    expect(pub.sent.map((s) => [s.event.pubkey, s.event.kind, s.event.content])).toEqual([[a.pubkey, 30315, '']]);
+    expect(signerA.close).toHaveBeenCalled();
+    // B never allowed posting: nothing is sent for it.
+    await expect(client.publish(shareNote(shared, 1))).rejects.toThrow(/approved/);
+  });
+
+  it('at most four accounts: a fifth is refused and nothing changes; the same account again replaces its own pairing (keeping its settings)', async () => {
+    const all = [1, 2, 3, 4, 5].map(account);
+    const client = new NostrClient(localStore().storage, new MockPublisher(), () => []);
+    for (const x of all.slice(0, 4)) await client.adopt(x.signer(), x.session);
+    expect(client.accountCount).toBe(4);
+    expect(client.canAdopt(all[4]!.pubkey)).toBe(false);
+    const before = JSON.stringify([client.session, client.others]);
+    expect(() => client.adopt(all[4]!.signer(), all[4]!.session)).toThrow(TooManyAccounts);
+    expect(JSON.stringify([client.session, client.others])).toBe(before);
+    // One already paired: taken, even with four.
+    client.approve();
+    const fresh = { ...all[3]!.session, clientSecret: 'ab'.repeat(32) };
+    expect(client.canAdopt(all[3]!.pubkey)).toBe(true);
+    await client.adopt(all[3]!.signer(), fresh);
+    expect(client.session).toEqual(fresh);
+    expect(client.approved).toBe(true);
+    expect(client.accountCount).toBe(4);
+    // Read back with more than four saved (another version, by hand): four at most.
+    const { map, storage } = localStore();
+    map.set('sofa-podcasts:nostr', JSON.stringify({ session: all[0]!.session, settings: {}, accounts: all.slice(1).map((x, i) => ({ session: x.session, settings: {}, usedAt: i })) }));
+    expect(new NostrClient(storage, new MockPublisher(), () => []).accountCount).toBe(4);
+  });
+
+  it('the phone stops answering: the request times out, the account is marked “Phone not answering” and the person told to pair again; a signature clears it', async () => {
+    const a = account(1);
+    let away = true;
+    const signer: Signer = { getPublicKey: async () => a.pubkey, signEvent: async (t) => { if (away) throw new Error(TIMEOUT); return finalizeEvent(t, a.sk); } };
+    const { storage, raw } = localStore();
+    const client = new NostrClient(storage, new MockPublisher(), () => ['wss://r.example'], () => signer);
+    const marked = vi.fn();
+    client.onMarked = marked;
+    await client.adopt(signer, a.session);
+    client.approve();
+    await expect(client.publish(shareNote(shared, 1))).rejects.toThrow(PHONE_NOT_ANSWERING);
+    await expect(client.sign(shareNote(shared, 1))).rejects.toBeInstanceOf(PhoneNotAnswering);
+    expect(client.settings.notAnswering).toBe(true);
+    expect((raw()!.settings as NostrSettings).notAnswering).toBe(true); // every window sees it
+    expect(marked).toHaveBeenCalledTimes(1);
+    // Any other failure is not taken for it.
+    const other = new NostrClient(localStore().storage, new MockPublisher(), () => ['wss://r.example'], () => ({ getPublicKey: async () => a.pubkey, signEvent: async () => { throw new Error('rejected'); } }));
+    await other.adopt({ getPublicKey: async () => a.pubkey, signEvent: async () => { throw new Error('rejected'); } }, a.session);
+    other.approve();
+    await expect(other.publish(shareNote(shared, 1))).rejects.toThrow('rejected');
+    expect(other.settings.notAnswering).toBeUndefined();
+    // It answers again: the mark goes.
+    away = false;
+    await client.publish(shareNote(shared, 1));
+    expect(client.settings.notAnswering).toBeUndefined();
+    expect((raw()!.settings as NostrSettings).notAnswering).toBeUndefined();
+    expect(marked).toHaveBeenCalledTimes(2);
+  });
+
+  it('Pair again: the same account back replaces its pairing, keeps its settings and clears the mark; another account coming back is added instead', async () => {
+    const [a, b, c] = [account(1), account(2), account(3)];
+    const signer: Signer = { getPublicKey: async () => a.pubkey, signEvent: async () => { throw new Error(TIMEOUT); } };
+    const client = new NostrClient(localStore().storage, new MockPublisher(), () => ['wss://r.example'], () => signer);
+    await client.adopt(b.signer(), b.session);
+    await client.adopt(signer, a.session);
+    client.approve();
+    client.setShareStatus(true);
+    await expect(client.publish(shareNote(shared, 1))).rejects.toThrow(PhoneNotAnswering);
+    expect(client.settings.notAnswering).toBe(true);
+    const repaired = { ...a.session, clientSecret: 'cd'.repeat(32) };
+    await client.adopt(a.signer(), repaired);
+    expect(client.session).toEqual(repaired);
+    expect(client.settings).toEqual({ approvedAt: expect.any(Number), shareStatus: true });
+    expect(client.accountCount).toBe(2);
+    // Marked while not signed in, then paired again from the menu: it comes back signed in.
+    await client.switchTo(b.pubkey);
+    client.others = client.others.map((o) => ({ ...o, settings: { ...o.settings, notAnswering: true } }));
+    await client.adopt(a.signer(), { ...a.session, clientSecret: 'ef'.repeat(32) });
+    expect(client.session?.userPubkey).toBe(a.pubkey);
+    expect(client.settings.notAnswering).toBeUndefined();
+    expect(client.approved).toBe(true);
+    // Another key answered the Pair again: a new account, signed in, A kept as it was.
+    await client.adopt(c.signer(), c.session);
+    expect(client.session?.userPubkey).toBe(c.pubkey);
+    expect(client.approved).toBe(false);
+    expect(client.others.map((o) => o.session.userPubkey)).toEqual([a.pubkey, b.pubkey]);
+  });
+
+  it('another window: what it saved is the truth (signed-in account and the others), read as a whole', async () => {
+    const [a, b] = [account(1), account(2)];
+    const { map, storage } = localStore();
+    const here = new NostrClient(storage, new MockPublisher(), () => []);
+    const there = new NostrClient(storage, new MockPublisher(), () => []);
+    await there.adopt(a.signer(), a.session);
+    await there.adopt(b.signer(), b.session);
+    here.reload();
+    expect([here.session?.userPubkey, ...here.others.map((o) => o.session.userPubkey)]).toEqual([b.pubkey, a.pubkey]);
+    await there.switchTo(a.pubkey);
+    here.reload();
+    expect(here.session?.userPubkey).toBe(a.pubkey);
+    // Never others with nobody signed in (written by hand): the last used one is signed in.
+    map.set('sofa-podcasts:nostr', JSON.stringify({ session: null, settings: {}, accounts: [{ session: b.session, settings: { approvedAt: 3 }, usedAt: 9 }] }));
+    here.reload();
+    expect(here.session?.userPubkey).toBe(b.pubkey);
+    expect(here.approved).toBe(true);
+    expect(here.others).toEqual([]);
   });
 });

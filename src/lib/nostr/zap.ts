@@ -18,8 +18,11 @@ import { NIP46_TIMEOUT_MS } from './signer.ts';
 export const ZAP_REQUEST_KIND = 9734;
 /** As server/payments/zap.ts allows. */
 export const MAX_ZAP_RELAYS = 8;
-/** How long the phone's signer has to sign before the boost goes as a plain one: the signer's own request timeout. */
-export const ZAP_SIGN_TIMEOUT_MS = NIP46_TIMEOUT_MS;
+/**
+ * How long the phone's signer has to sign before the boost goes as a plain one: a little past the
+ * signer's own request timeout, so that one ends first and marks the account "Phone not answering".
+ */
+export const ZAP_SIGN_TIMEOUT_MS = NIP46_TIMEOUT_MS + 2_000;
 
 export interface ZapIds {
   /** The episode's guid, as it may be said in public. */

@@ -26,9 +26,13 @@ export type Dialog =
   | { kind: 'confirm'; title: string; body: string; confirmLabel: string; cancelLabel?: string; danger?: boolean; onConfirm: () => void | Promise<void>; pairing?: Pairing }
   | { kind: 'boost'; episode: Episode; show?: Show }
   | { kind: 'share'; episode: Episode; show?: Show; pairing: Pairing }
-  /** Pairing a signer, started under `pairing` (null: signed out): its result is dropped if that changes. */
-  | { kind: 'pair'; pairing: Pairing }
-  /** The header's account menu (signed in): who, Nostr settings, Sign out. */
+  /**
+   * Pairing a signer, started under `pairing` (null: signed out): its result is dropped if that
+   * changes. `add`: another account, from the account menu. `again`: that account's phone stopped
+   * answering, and it is being paired again (another account coming back is added instead).
+   */
+  | { kind: 'pair'; pairing: Pairing; add?: boolean; again?: string }
+  /** The header's account menu (signed in): the accounts paired, Add account, Nostr settings, Sign out. */
   | { kind: 'account'; pairing: Pairing }
   | { kind: 'add-wallet' }
   /** Sofa is listening for a search: Back (or Cancel) stops it. */

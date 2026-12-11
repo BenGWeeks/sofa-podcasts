@@ -304,7 +304,7 @@
       // short or not take at all (commentAllowed): said when there is one.
       const fallback = !ZAPS || got.zap ? ''
         : got.zapRefused ? ZAP_NOT_ACCEPTED
-        : unsigned ? ZAP_NOT_SIGNED
+        : unsigned ? (app.nostrAccounts.some((a) => a.active && a.notAnswering) ? ZAP_PHONE_AWAY : ZAP_NOT_SIGNED)
         : '';
       zapNote = fallback && asked.message.trim() ? `${fallback} ${MESSAGE_MAY_BE_CUT}` : fallback;
       codeNotice = ''; // a code that can be vouched for is on screen now
@@ -322,6 +322,7 @@
   // The code on screen is not yet paid or sent: these say what it is.
   const ZAP_NOT_ACCEPTED = 'This code is a plain boost, not a zap: the recipient’s server didn’t accept the zap.';
   const ZAP_NOT_SIGNED = 'This code is a plain boost: your phone didn’t sign the zap. If your phone didn’t ask you, sign out here on the TV and sign in again, then approve on your phone, to allow zaps.';
+  const ZAP_PHONE_AWAY = 'This code is a plain boost: your phone didn’t answer. If you removed Sofa from your signer, pair again.';
   const MESSAGE_MAY_BE_CUT = 'Your message may be shortened or left out.';
 
   /** Time up, Back or Home: the code is not shown again. */

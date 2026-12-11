@@ -2,6 +2,8 @@
   import { onMount, tick } from 'svelte';
   import { app } from '../../lib/app.svelte.ts';
   import type { Dialog } from '../../lib/nav/router.svelte.ts';
+  import { accountName } from '../../lib/nostr/account.ts';
+  import { TooManyAccounts } from '../../lib/nostr/client.ts';
   import { approvalPage, connectBunker, pairingAsks, startPairing, type Pairing, type SavedSession, type Signer } from '../../lib/nostr/signer.ts';
   import Approval from '../parts/Approval.svelte';
   import QrCode from '../parts/QrCode.svelte';
@@ -34,10 +36,15 @@
     if (gone || !app.stillSignedIn(dialog.pairing)) { void signer.close?.().catch(() => undefined); return; }
     app.acting = dialog; // this change is ours: closed here, once
     try {
-      app.nostr.adopt(signer, saved);
-      app.nostrChanged();
-      app.toast('Signer paired', 'ok');
+      // Pair again: the same account back keeps what was its; another account is added (if there is room).
+      const back = dialog.again === saved.userPubkey;
+      app.adoptPairing(signer, saved);
+      app.toast(back ? 'Paired again' : 'Signer paired', 'ok');
       await tick();
+    } catch (e) {
+      void signer.close?.().catch(() => undefined);
+      if (!(e instanceof TooManyAccounts)) throw e;
+      app.toast(e.message, 'error');
     } finally {
       app.acting = null;
     }
@@ -95,7 +102,7 @@
   }
 </script>
 
-<Frame title="Pair your Nostr signer" wide>
+<Frame title={dialog.again ? `Pair ${accountName(dialog.again, app.nostrAccounts.find((a) => a.pubkey === dialog.again)?.profile)} again` : dialog.add ? 'Add an account' : 'Pair your Nostr signer'} wide>
   <div class="pair">
     {#if approval}<Approval url={approval} />{:else if pairing}<QrCode text={pairing.uri} />{/if}
     <div class="side">

@@ -105,6 +105,7 @@
   // --- Nostr ---
 
   const npub = $derived(app.nostrPubkey ? nip19.npubEncode(app.nostrPubkey) : '');
+  const notAnswering = $derived(app.nostrAccounts.some((a) => a.active && a.notAnswering));
 
   function approvePosting() {
     router.openDialog({
@@ -248,9 +249,11 @@
     <div class="item">
       <div><h3>Signer</h3>
         <p class="muted small">{app.nostrPaired ? `Paired as ${npub.slice(0, 16)}…${npub.slice(-6)}` : 'Pair your phone’s signer app (such as Amber). Your key stays on the phone.'}</p>
+        {#if notAnswering}<p class="small away" data-key="n-not-answering">Phone not answering. If you removed Sofa from your signer, pair again.</p>{/if}
       </div>
       <div class="row">
         {#if app.nostrPaired}
+          {#if notAnswering}<button class="btn" data-focusable data-key="n-pair-again" onclick={() => router.openDialog({ kind: 'pair', pairing: app.pairing, again: app.nostrPubkey ?? undefined })}>Pair again</button>{/if}
           <button class="btn danger" data-focusable data-key="n-unpair" onclick={unpair}>Unpair</button>
         {:else}
           <button class="btn primary" data-focusable data-key="n-pair" onclick={() => router.openDialog({ kind: 'pair', pairing: app.pairing })}>Pair signer</button>
@@ -303,6 +306,7 @@
   .stepper .value { min-width: 13rem; text-align: center; font-weight: 650; font-variant-numeric: tabular-nums; }
   .btn:disabled { opacity: 0.4; }
   .needs { flex: none; color: var(--muted); }
+  .away { color: var(--danger); margin-top: 0.3rem; }
   .note { padding: 0 2rem; }
   .about { padding: 2rem 2.4rem; }
   .app { display: flex; gap: 2rem; align-items: center; }
