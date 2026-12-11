@@ -143,7 +143,8 @@ screen. Never commit `.env`.
 The key and secret stay on the local server, which signs each request and never lets a signed
 request follow a redirect (the key would go with it): neither is ever sent to the page, which
 is told only whether a key is set. Without a key, search uses Apple's iTunes Search API (while
-its switch is on). The charts always come from Apple's iTunes RSS feeds for `PODCAST_COUNTRY`
+its switch is on), and Home's rows from Nostr name episodes from your library alone (see
+[Nostr pairing](#nostr-pairing-optional)). The charts always come from Apple's iTunes RSS feeds for `PODCAST_COUNTRY`
 (default `gb`), then Apple's newer marketing feed if that fails.
 
 ### Boosts and a wallet (not in this version)
@@ -202,8 +203,14 @@ there is no budget for this: every payment is approved on the phone.
     declaration, `<?xml` and whitespace at the very start, naming UTF-8 or no encoding; a
     Content-Type, read structurally, with one readable `charset` of utf-8 or none, and only one
     Content-Type field, and fewer header fields than the server collects), decoded strictly. It is then
-    parsed exactly as received as XML: any error (an unescaped `&`, an undeclared prefix, even
-    whitespace before the declaration) and nothing is paid. No HTML recovery, no repairs.
+    parsed as received as XML, so well-formed XML keeps its exact meaning. If it isn't well-formed,
+    there is one repair, the same one the show page makes first: an `&` that starts no entity is
+    escaped, and the text is parsed again. A feed with a document type or entities of its own (`<!DOCTYPE`
+    or `<!ENTITY` anywhere) is never repaired: not well-formed, it pays nothing. The repair passes over processing
+    instructions, comments and CDATA whole, as they are; one left open fails it, and the repaired
+    text, with every `amp;` it put in taken out, must be the text as received, exactly. Any error then (an undeclared
+    prefix, an entity XML doesn't know, even whitespace before the declaration) and nothing is
+    paid. No HTML recovery, no other repairs.
   - Names are exact: `podcast:value` and `podcast:valueRecipient` count only in the namespace
     `https://podcastindex.org/namespace/1.0`, or the GitHub address the spec gave first
     (`https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md`, which older
@@ -367,16 +374,94 @@ where most podcast comments are. That relay is only read from, for comments: not
 to it, and it is never asked about your account or your "now listening" status.
 
 Comments show where you listen: the newest three under Now playing and on an episode's page,
-with **All comments (n)** for the rest. Home has two rows from Nostr, when comments are on and
-Podcast Index can be asked (a key, and its switch on in Settings → Discovery):
+with **All comments (n)** for the rest. Home has two rows from Nostr whenever comments are on.
+Neither needs a Podcast Index key:
 
 - **On Nostr now**: episodes people wrote about in the last two weeks (kind 1 and kind 1111
-  notes tagged `k=podcast:item:guid`), newest first, each with how many notes. Each is looked
-  up in Podcast Index by its show's `podcast:guid` and its own guid; one it can't name, or whose
-  publisher said no to comments, is left out. OK opens the episode.
+  notes tagged `k=podcast:item:guid`), newest first.
 - **From people you follow** (signed in only): the same, by the people on your follow list
   (kind 3), with who wrote it. Your key is sent only to read that list, and only to the
   configured relays; the relays are then asked about the people you follow.
+
+Each episode a note names (by its show's `podcast:guid` and its own guid) is named like this:
+
+1. **From the library first**: the shows you follow, and those opened lately, played or in Up
+   next, with the episodes the TV already holds for them. Nothing is asked of anyone. The card
+   is the episode, with its artwork and how many comments; OK opens it as the library has it (one
+   still in Up next or part-played opens even if its feed has dropped it since).
+2. **Then Podcast Index, only with a key** (and its switch on in Settings → Discovery): it is
+   asked about what the library can't name, and the episodes it names get the same cards.
+   Without a key it is never asked.
+3. **Anything left is shown as its newest note**: who wrote it (their name and picture from
+   their own profile, kind 0), what they wrote (plain text, cleaned as comments are) and when.
+   Its title is never made up from the note, and an episode its feed gave no title (shown
+   elsewhere as "Untitled episode") is shown as its note too; one whose publisher really
+   titled it "Untitled episode" keeps that title (an episode saved before the TV flagged missing
+   titles, with exactly that placeholder, counts as having none). OK opens the note. If its
+   show is known (the library has it, or Podcast Index named it for another note, in either
+   row), the note offers **Open the show**, which opens it and the episode, if its feed has it;
+   a note in both rows opens the same show in each. A note with no words, or only links (web
+   addresses, `nostr:` references, invisible characters aside), is left out, and so is one in
+   On Nostr now that can't be checked (below).
+
+So without a key, episodes from shows you have are full cards; in From people you follow the
+rest are notes, and in On Nostr now only notes on shows you have. Without a key, On Nostr now
+reads only notes about the shows it could show (the library's, or ones matched before), so
+busy shows elsewhere can't crowd yours out. In either row, with a key or without, notes on a
+show whose publisher is known to have said no are dropped before the count, so they can't
+crowd out the others either. With a key, more of them are full cards, and more
+notes can be checked. If Podcast Index is slow, what was found by the deadline is shown, and
+the rows are asked for again the next time Home opens, not five minutes later.
+Opening a Podcast Index card marks its show as one from a public directory; a show from your
+library stays as it was (one added by its address stays so).
+
+A publisher's no to comments (`podcast:socialInteract protocol="disabled"`) is honoured however
+an episode is named. An episode whose feed says no is left out (also one whose feed, read when
+its card is opened, says so: it isn't opened, a short message says why, and its card goes), and
+so is a show whose feed said no when the TV last read it. That includes the notes no one could name on a show whose
+`podcast:guid` the library or Podcast Index has matched to that feed since the app started,
+and a note opened before that match: it closes once the match shows a no for its show or episode
+(an open note's show is looked up in the library at every refresh, even if no relay sends the
+note again). A no read from any feed a show guid is matched to, by the library or Podcast
+Index, is remembered for that show (or episode) until the app restarts, however many feeds
+share the guid. So is every no any read of a feed finds (the whole show's and each
+episode's: every item and live item, past the episodes the TV keeps, repeats and items with
+nothing to play included, also in a feed that isn't well-formed XML: one whose only fault is a
+bare `&` is read as XML with it escaped, and one still broken is read leniently, where a `socialInteract` under
+any prefix counts and an item's guid and the show's are found wherever they are, CDATA included;
+a repeat's no is the kept episode's too, a UUID in any case), by the feed's
+address and by the guid notes name the show by (a feed with no `podcast:guid` of its own
+counts through every show guid that address has been known by this session, and every no
+an address has given goes to a guid it is known by later), however the read came about (a show page, a
+card opened from Home, a refresh) and whatever happens next: a later read that no longer has
+the episode, or no longer says no, doesn't bring the card back. An episode in Up next or
+Continue listening whose item says no on a later read (its audio taken away, say) is saved so.
+
+Every comments lookup (Details, Now playing from Up next or Continue listening) and every
+episode opened from Home's rows goes through one gate, which checks the publisher's saved no,
+every no the rows keep, and whether the feed could be checked.
+
+A feed too big to read whole (past 5 MB of text, as shows with thousands of episodes have, so
+the app reads only its newest episodes; or past the server's 20 MB limit, so it reads none) is
+unchecked, not a no: a no could be in the part not read. The episodes it read can still be
+checked; any other episode's can't, nor any of them if some of the show's own details were cut
+too. Those episodes' Details don't ask Nostr for comments and say so in one plain line, and On
+Nostr now leaves them out when the rows are next made, as for any show that can't be checked;
+From people you follow still shows them, and a card already shown or open stays. This is saved,
+so it holds after a restart, until a read of the whole feed checks it again; it is saved under a
+SHA-256 digest of the feed's address, with digests of the episodes' guids, never the address
+itself (a private feed's holds its subscriber's token). Such a read can add
+a no, but never lifts one: only a read of the whole feed can. Names and pictures are asked for
+only for the people the shown cards display.
+
+A note on a show the TV has never matched to a feed can't be checked against its publisher's
+no. **On Nostr now** (strangers) leaves such notes out: it shows only what could be checked,
+against a feed the library has or one Podcast Index named. **From people you follow** shows
+them: they are from people you chose. A publisher's known no hides a note in both rows.
+
+A note or episode opened from either row closes by itself if comments are switched off, its
+publisher says no, or (from the friends row) that account is no longer signed in, along with
+anything opened over it (a Boost or a Share for that episode).
 
 Everything is read only, within the comments' limits (relays, events, characters, time), every
 note signature-checked, and shown as plain text.
@@ -897,6 +982,16 @@ All rare, and left for later:
   episodes instead of the newest.
 - An episode marked played by hand in an early version (commit 14f3243 or before) starts near where
   it was left when played again, not at the beginning.
+- An earlier version read no guid in some broken feeds, so it saved those episodes under their
+  audio address. The first read of each feed under this version moves what was saved to the
+  episode's own guid, once (it is marked `ids-v2:<SHA-256 of the feed's address>`, never the
+  address, and a feed first followed under this version is marked on its first read and never
+  moved). It moves only when exactly one episode has that address and every copy held has its
+  title and date. Two limits: a Details dialog left open across that one first read still acts on
+  the old id, and "exactly one" is checked only among the 300 newest episodes read from a feed.
+  If, before the update, the earlier version had already read a newer guid-less episode onto a
+  played one's address, that played mark was already the newer episode's (it has the same id, so
+  it showed as played then), and the move keeps it on that episode.
 
 ## Contributing and security
 

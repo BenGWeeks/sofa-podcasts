@@ -10,7 +10,7 @@
  * short time limit.
  */
 import { createHash } from 'node:crypto';
-import { CHARTS, type ChartId, type DiscoverySource, type GuidEpisode, type PodcastSummary } from '../shared/api.ts';
+import { CHARTS, UNTITLED_EPISODE, untitledFlag, type ChartId, type DiscoverySource, type GuidEpisode, type PodcastSummary } from '../shared/api.ts';
 import { MemoryChartStore, type ChartStore } from './charts.ts';
 import { USER_AGENT } from './safe-fetch.ts';
 import { OPEN_GATE, SourceOff, type SourceGate } from './sources.ts';
@@ -440,7 +440,8 @@ export class Discovery {
       stop?.throwIfAborted();
       const episode = (await this.#pi(`/episodes/byguid?guid=${encodeURIComponent(item)}&feedid=${feed!.id}`, undefined, BY_GUID_MAX_BYTES, stop) as { episode?: Record<string, unknown> } | null)?.episode;
       if (episode && !Array.isArray(episode) && str(episode.guid) === item.trim()) {
-        found = { show, episode: { guid: item, title: str(episode.title).slice(0, MAX_KEPT_TEXT) || 'Untitled episode' } };
+        const title = str(episode.title).slice(0, MAX_KEPT_TEXT);
+        found = { show, episode: { guid: item, title: title || UNTITLED_EPISODE, ...untitledFlag(title) } };
       }
     }
     this.#byGuid.delete(key);

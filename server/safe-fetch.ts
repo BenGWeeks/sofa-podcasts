@@ -16,6 +16,8 @@ import { isPublicAddress } from './address.ts';
 import { decodeText, NotUtf8, strictUtf8 } from './charset.ts';
 
 export class FetchRefused extends Error {}
+/** Past the size limit (maxBytes): refused, and said so apart (a feed too big is not a bad address). */
+export class TooLarge extends FetchRefused {}
 
 export type Resolver = (host: string) => Promise<string[]>;
 
@@ -147,12 +149,12 @@ export async function safeFetchText(raw: string, options: SafeFetchOptions = {})
       }
       // A part of it, which was never asked for, must not pass for the whole.
       if (res.status === 206 || res.headers['content-range']) throw new FetchRefused('That server sent only a part');
-      if (Number(res.headers['content-length'] ?? 0) > maxBytes) throw new FetchRefused('That is too large');
+      if (Number(res.headers['content-length'] ?? 0) > maxBytes) throw new TooLarge('That is too large');
       const chunks: Buffer[] = [];
       let size = 0;
       for await (const chunk of res.body) {
         size += (chunk as Buffer).byteLength;
-        if (size > maxBytes) throw new FetchRefused('That is too large');
+        if (size > maxBytes) throw new TooLarge('That is too large');
         chunks.push(chunk as Buffer);
       }
       // Cut off by the time limit, a stream can end as if it were complete: half a feed is no feed.

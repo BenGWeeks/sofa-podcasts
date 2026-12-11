@@ -8,6 +8,7 @@
  * putting "[sofa:home]" at the start of the window title for a moment (Sofa reads the title just
  * after sending Back), and re-arm the guard. A standard web API, no Sofa-specific bridge.
  */
+import type { NostrEpisode } from '../nostr-home.svelte.ts';
 import type { Episode, Show } from '../types.ts';
 
 /**
@@ -16,6 +17,9 @@ import type { Episode, Show } from '../types.ts';
  * (App, ConfirmDialog, ShareDialog).
  */
 export type Pairing = string | null;
+
+/** Opened from a card in Home's rows from Nostr; `account`: from the friends row, for this account. */
+export interface NostrFrom { episode: NostrEpisode; account?: string | null }
 
 export type Dialog =
   | { kind: 'keyboard'; title: string; value?: string; hint?: string; submitLabel?: string; secret?: boolean; onSubmit: (value: string, gone: AbortSignal) => void | Promise<void>; /** A signer's approval page to show over the keys (read when drawn; its attempt sets and clears it). */ approval?: () => string }
@@ -29,8 +33,14 @@ export type Dialog =
   | { kind: 'add-wallet' }
   /** Sofa is listening for a search: Back (or Cancel) stops it. */
   | { kind: 'listen'; onText: (text: string) => void }
+  /**
+   * A note from Home's rows from Nostr about an episode no one could name: the note itself.
+   * `account`: opened from the friends row, for this account (it closes if that changes).
+   */
+  | ({ kind: 'nostr-note' } & NostrFrom)
   /** `focus: 'comments'`: opened to read the comments (from Now Playing). */
-  | { kind: 'episode'; episode: Episode; show?: Show; focus?: 'comments' };
+  /** `nostr`: opened from a card in Home's rows from Nostr (it closes if that card couldn't be shown now). */
+  | { kind: 'episode'; episode: Episode; show?: Show; focus?: 'comments'; nostr?: NostrFrom };
 
 interface OpenDialog {
   dialog: Dialog;

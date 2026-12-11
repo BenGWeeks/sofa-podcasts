@@ -2,8 +2,10 @@
  * The listener's library: subscriptions, their episodes, listening progress and the up-next
  * queue. Kept in this app's browser profile (IndexedDB), so it survives restarts.
  */
-import { api } from '../api.ts';
-import { parseFeed, type ParsedFeed } from '../feed/parse.ts';
+import { api, ApiError } from '../api.ts';
+import { digest } from '../digest.ts';
+import { FeedTooBig, parseFeed, type ParsedFeed } from '../feed/parse.ts';
+import { itemKey } from '../nostr-local.ts';
 import type { OpmlFeed } from '../feed/opml.ts';
 import type { KV } from '../kv.ts';
 import type { Episode, Progress, Show } from '../types.ts';
@@ -13,6 +15,12 @@ import { dequeue, enqueue, inProgress, isPartHeard, KEEP_STARTED, moveInQueue, n
 export const KEEP_BROWSED = 5;
 const PROGRESS = 'progress:';
 const STARTED = 'started:';
+/**
+ * A feed read under this build: ids from before it have been put right, once (#follow). Saved by
+ * the digest of the feed's address, never the address: a feed only looked at is not otherwise
+ * saved, and a private one's address holds its subscriber's token.
+ */
+const IDS_CHECKED = 'ids-v2:';
 /** After a failed save. */
 const SAVE_RETRY_MS = 30_000;
 
@@ -24,8 +32,18 @@ interface Started {
 
 export type FeedLoader = (feedUrl: string) => Promise<ParsedFeed>;
 
-/** A feed through the server. Which feed gets tips is never decided here: only in Boost (see TipFeeds). */
-export const loadFeedViaServer: FeedLoader = async (feedUrl) => parseFeed(await api.fetchText(feedUrl), feedUrl);
+/**
+ * A feed through the server. Which feed gets tips is never decided here: only in Boost (see TipFeeds).
+ * One past the server's own size limit (413) is too big to read even in part: FeedTooBig.
+ */
+export const loadFeedViaServer: FeedLoader = async (feedUrl) => {
+  let xml: string;
+  try { xml = await api.fetchText(feedUrl); } catch (e) {
+    if (e instanceof ApiError && e.status === 413) throw new FeedTooBig('That feed is too big');
+    throw e;
+  }
+  return parseFeed(xml, feedUrl);
+};
 
 /** Run `fn` over `items`, `limit` at a time. */
 async function pool<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -53,7 +71,9 @@ export class Library {
   #load: FeedLoader;
   #saveTimer: ReturnType<typeof setTimeout> | null = null;
   /** What has changed since it was last saved, by episode id. It stays here until a save succeeds. */
-  #unsaved = { progress: new Set<string>(), started: new Set<string>(), queue: false };
+  #unsaved = { progress: new Set<string>(), started: new Set<string>(), queue: false, checked: new Set<string>() };
+  /** Feeds whose ids have been put right (or needed nothing): by the digest of the feed's address, as saved under IDS_CHECKED. */
+  #idsChecked = new Set<string>();
   /** Feeds being fetched: whoever asks for one meanwhile gets the same answer. */
   #fetching = new Map<string, Promise<ParsedFeed>>();
 
@@ -75,13 +95,15 @@ export class Library {
   continueListening = $derived(inProgress(this.progress, this.episodeIndex));
 
   async load(): Promise<void> {
-    const [shows, progress, old, queue, started] = await Promise.all([
+    const [shows, progress, old, queue, started, checked] = await Promise.all([
       this.#kv.get<Record<string, Show>>('shows'),
       this.#kv.list<Progress>(PROGRESS),
       this.#kv.get<Record<string, Progress>>('progress'),
       this.#kv.get<Episode[]>('queue'),
       this.#kv.list<Started>(STARTED),
+      this.#kv.list<true>(IDS_CHECKED),
     ]);
+    for (const hash of Object.keys(checked)) this.#idsChecked.add(hash);
     this.shows = shows ?? {};
     this.progress = { ...old, ...progress };
     this.queue = queue ?? [];
@@ -144,14 +166,28 @@ export class Library {
    * A feed was read again: what is kept of its episodes follows it. A started one may be leaving
    * the list now, and its audio address may be new (some hosts' addresses expire). An episode is
    * its id and nothing else: one with another id is another episode, however alike (a news
-   * bulletin has the same audio address every day).
+   * bulletin has the same audio address every day). One no longer in the list whose item now
+   * says no to comments (deniedItems: its audio taken away, say) says so too, saved with it.
    */
-  #follow(showKey: string, next: Episode[]): void {
+  #follow(parsed: ParsedFeed): void {
+    const showKey = parsed.show.key;
+    const latest = new Map(parsed.episodes.map((e) => [e.id, e]));
+    // Ids made by earlier versions are put right on the first read of a feed under this one, and
+    // never again: a later read could take another episode, now at the same address, for it.
+    const feed = digest(showKey);
+    if (this.loaded && !this.#idsChecked.has(feed)) {
+      for (const [old, episode] of this.#corrections(showKey, parsed.episodes)) this.#moveId(old, episode);
+      this.#idsChecked.add(feed);
+      this.#unsaved.checked.add(feed);
+    }
     for (const e of this.episodes[showKey] ?? []) this.#keepStarted(e);
-    const latest = new Map(next.map((e) => [e.id, e]));
+    const denied = new Set((parsed.deniedItems ?? []).map(itemKey));
     const changed = (old: Episode): Episode | undefined => {
       const now = latest.get(old.id);
-      return now && JSON.stringify(now) !== JSON.stringify(old) ? ($state.snapshot(now) as Episode) : undefined;
+      if (now) return JSON.stringify(now) !== JSON.stringify(old) ? ($state.snapshot(now) as Episode) : undefined;
+      if (old.showKey !== showKey || old.commentsOff || !denied.has(itemKey(old.guid))) return undefined;
+      const { nostrThread: _thread, ...kept } = $state.snapshot(old) as Episode;
+      return { ...kept, commentsOff: true };
     };
     for (const [id, kept] of Object.entries(this.#started)) {
       const episode = changed(kept.episode);
@@ -160,6 +196,94 @@ export class Library {
       this.#unsaved.started.add(id);
     }
     if (this.queue.some(changed)) this.#setQueue(this.queue.map((e) => changed(e) ?? e));
+  }
+
+  #idListeners = new Set<(oldId: string, episode: Episode) => void>();
+  /** Episodes held outside the library (what the player has), so a read can correct their ids too. */
+  #held = new Set<() => Episode | null>();
+
+  /** An episode held outside the library (the player's): its id is corrected as a saved one is. Returns the call that stops it. */
+  hold(episode: () => Episode | null): () => void {
+    this.#held.add(episode);
+    return () => { this.#held.delete(episode); };
+  }
+
+  /**
+   * Told when a read corrects an id (#corrections, #moveId), with the episode as now read: the player, so the
+   * episode it holds is the new one, and what it saves from then on is saved under the new id.
+   * Returns the call that stops it.
+   */
+  whenIdCorrected(listener: (oldId: string, episode: Episode) => void): () => void {
+    this.#idListeners.add(listener);
+    return () => { this.#idListeners.delete(listener); };
+  }
+
+  /**
+   * An id corrected: an episode saved under its audio address (the id when no guid of it was read,
+   * as an earlier version read some broken feeds) whose read now finds its own guid. A one-off for
+   * those, kept narrow, done on a feed's first read under this build only (#follow), with the
+   * copies held from before it (nothing remembers a correction afterwards): a saved
+   * id no episode in this read has moves only to the one episode whose audio address it is,
+   * exactly (never when several are on it, as a bulletin's latest.mp3), and only if it is
+   * certainly the same episode: every copy of it held (the feed's list as last read, Continue
+   * listening, Up next, the player's) has the new episode's title (trimmed, any case) and date (to
+   * the second). Without a date on both, or without any copy (a place or a played mark alone), it
+   * never moves. What is saved under the old id moves to the new one, merged with anything already
+   * there (the later progress; Up next once), so the same recording is never two episodes.
+   * Which ids would move, old to new (none once the feed is checked): #keepNos asks before the
+   * read is told of, #follow moves them.
+   */
+  #corrections(showKey: string, next: Episode[]): Map<string, Episode> {
+    const moves = new Map<string, Episode>();
+    if (!this.loaded || this.#idsChecked.has(digest(showKey))) return moves;
+    const prefix = `${showKey}\u0001`;
+    const latest = new Set(next.map((e) => e.id));
+    const held = this.#heldNow();
+    const copies = [...(this.episodes[showKey] ?? []), ...Object.values(this.#started).map((s) => s.episode), ...this.queue, ...held];
+    const stale = new Set([...Object.keys(this.progress), ...Object.keys(this.#started), ...this.queue.map((q) => q.id), ...held.map((e) => e.id)].filter((id) => id.startsWith(prefix) && !latest.has(id)));
+    if (!stale.size) return moves;
+    const byAudio = new Map<string, Episode[]>();
+    for (const e of next) byAudio.set(e.enclosure.url, [...(byAudio.get(e.enclosure.url) ?? []), e]);
+    const title = (e: Episode) => e.title.trim().toLowerCase();
+    const second = (e: Episode) => Math.floor(e.pubDate / 1000);
+    const same = (a: Episode, b: Episode) => title(a) === title(b) && !!a.pubDate && !!b.pubDate && second(a) === second(b);
+    for (const old of stale) {
+      const found = byAudio.get(old.slice(prefix.length)) ?? [];
+      if (found.length !== 1) continue;
+      const mine = copies.filter((c) => c.id === old);
+      if (!mine.length || !mine.every((c) => same(c, found[0]!))) continue; // not certainly that episode
+      moves.set(old, found[0]!);
+    }
+    return moves;
+  }
+
+  /** What the player (and anyone else holding one) has now. */
+  #heldNow(): Episode[] {
+    return [...this.#held].map((h) => { try { return h(); } catch { return null; } }).filter((e): e is Episode => !!e);
+  }
+
+  #moveId(old: string, e: Episode): void {
+    const heard = this.progress[old];
+    if (heard) {
+      const now = this.progress[e.id];
+      if (!now || heard.updatedAt > now.updatedAt) this.progress[e.id] = heard;
+      delete this.progress[old];
+      this.#unsaved.progress.add(old).add(e.id);
+    }
+    const kept = this.#started[old];
+    if (kept) {
+      this.#dropStarted(old);
+      if (!(e.id in this.#started)) {
+        this.#started = { ...this.#started, [e.id]: { ...kept, episode: $state.snapshot(e) as Episode } };
+        this.#unsaved.started.add(e.id);
+      }
+    }
+    if (this.isQueued(old)) {
+      const fresh = $state.snapshot(e) as Episode;
+      const queued = this.isQueued(e.id);
+      this.#setQueue(this.queue.flatMap((q) => (q.id !== old ? [q] : queued ? [] : [fresh])));
+    }
+    for (const listener of this.#idListeners) { try { listener(old, e); } catch { /* one listener's trouble isn't the read's */ } }
   }
 
   /** The episode as its feed last had it: what a button, a dialog or Up next holds may be older. */
@@ -177,11 +301,59 @@ export class Library {
 
   /** Told of every read of a feed from the network as it completes (not of a saved one handed back). */
   onRead?: (parsed: ParsedFeed) => void;
+  #readListeners = new Set<(parsed: ParsedFeed) => void>();
+
+  /**
+   * Also told of every read of a feed from the network as it completes, after onRead, whoever
+   * asked for it (a show page, a card opened from Home, a refresh) and whatever they do next.
+   * Returns the call that stops it.
+   */
+  whenRead(listener: (parsed: ParsedFeed) => void): () => void {
+    this.#readListeners.add(listener);
+    return () => { this.#readListeners.delete(listener); };
+  }
+
+  /** Told of a feed too big to read even in part (FeedTooBig): its comments can't be checked. */
+  onTooBig?: (feedUrl: string) => void;
+
+  /**
+   * A read too big to read whole (oversized) can add a no, never lift one: an episode a copy the
+   * library holds says no for (its list, Up next, Continue listening) still says no, and is among
+   * the read's denied items. Only a read of the whole feed can lift it. A copy whose id this read
+   * corrects (#corrections) says it for the episode it becomes too, before anyone is told of the
+   * read: the copy moved to the new id is that episode, no included.
+   */
+  #keepNos(parsed: ParsedFeed): ParsedFeed {
+    if (!parsed.oversized) return parsed;
+    const key = parsed.show.key;
+    const said = new Map<string, string>();
+    const moves = this.#corrections(key, parsed.episodes);
+    for (const e of [...(this.episodes[key] ?? []), ...this.queue, ...Object.values(this.#started).map((s) => s.episode), ...this.#heldNow()]) {
+      if (e.showKey !== key || !e.commentsOff) continue;
+      said.set(itemKey(e.guid), e.guid);
+      const to = moves.get(e.id);
+      if (to) said.set(itemKey(to.guid), to.guid);
+    }
+    if (!said.size) return parsed;
+    for (const e of parsed.episodes) if (said.has(itemKey(e.guid)) && !e.commentsOff) { e.commentsOff = true; delete e.nostrThread; }
+    const denied = new Map((parsed.deniedItems ?? []).map((g) => [itemKey(g), g]));
+    for (const [k, guid] of said) if (!denied.has(k)) denied.set(k, guid);
+    parsed.deniedItems = [...denied.values()];
+    return parsed;
+  }
+
+  #told(parsed: ParsedFeed): ParsedFeed {
+    this.onRead?.(parsed);
+    for (const listener of this.#readListeners) { try { listener(parsed); } catch { /* one listener's trouble isn't the read's */ } }
+    return parsed;
+  }
 
   #fetch(feedUrl: string): Promise<ParsedFeed> {
     let fetching = this.#fetching.get(feedUrl);
     if (!fetching) {
-      fetching = this.#load(feedUrl).then((parsed) => (this.onRead?.(parsed), parsed)).finally(() => this.#fetching.delete(feedUrl));
+      fetching = this.#load(feedUrl)
+        .then((parsed) => this.#told(this.#keepNos(parsed)), (e: unknown) => { if (e instanceof FeedTooBig) this.onTooBig?.(feedUrl); throw e; })
+        .finally(() => this.#fetching.delete(feedUrl));
       this.#fetching.set(feedUrl, fetching);
     }
     return fetching;
@@ -193,7 +365,7 @@ export class Library {
     if (this.isSubscribed(parsed.show.key)) await this.#store(parsed);
     else {
       this.#browsed.set(parsed.show.key, parsed.show);
-      this.#follow(parsed.show.key, parsed.episodes);
+      this.#follow(parsed);
       this.episodes = { ...this.episodes, [parsed.show.key]: parsed.episodes };
       this.#browse(parsed.show);
       await this.flush();
@@ -220,7 +392,7 @@ export class Library {
   /** `saveShows`: false when the caller saves the list of shows itself, once for many. */
   async #store(parsed: ParsedFeed, saveShows = true): Promise<void> {
     const key = parsed.show.key, subscribed = this.isSubscribed(key);
-    this.#follow(key, parsed.episodes);
+    this.#follow(parsed);
     this.episodes = { ...this.episodes, [key]: parsed.episodes };
     if (subscribed) this.shows = { ...this.shows, [key]: parsed.show };
     // One save: the new list, and what is kept of the episodes that are no longer in it.
@@ -293,17 +465,19 @@ export class Library {
     if (this.#saveTimer) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
     const going = this.#unsaved;
-    if (!going.progress.size && !going.started.size && !going.queue && !Object.keys(more).length) return;
-    this.#unsaved = { progress: new Set(), started: new Set(), queue: false };
+    if (!going.progress.size && !going.started.size && !going.queue && !going.checked.size && !Object.keys(more).length) return;
+    this.#unsaved = { progress: new Set(), started: new Set(), queue: false, checked: new Set() };
     const save = $state.snapshot(more) as Record<string, unknown>, remove: string[] = [];
     const put = (key: string, value: unknown) => { if (value) save[key] = $state.snapshot(value); else remove.push(key); };
     for (const id of going.progress) put(PROGRESS + id, this.progress[id]);
     for (const id of going.started) put(STARTED + id, this.#started[id]);
     if (going.queue) save.queue = $state.snapshot(this.queue);
+    for (const feed of going.checked) save[IDS_CHECKED + feed] = true;
     try { await this.#kv.change(save, remove); } catch (e) {
       for (const id of going.progress) this.#unsaved.progress.add(id);
       for (const id of going.started) this.#unsaved.started.add(id);
       this.#unsaved.queue ||= going.queue;
+      for (const feed of going.checked) this.#unsaved.checked.add(feed);
       this.#saveSoon(SAVE_RETRY_MS);
       if (Object.keys(more).length) throw e;
     }

@@ -1,7 +1,8 @@
 /**
  * What people are saying about podcast episodes on Nostr, for Home: read-only, from a single
- * bounded question to the relays, every event signature-checked, nothing from it shown but
- * plain counts and ids (the episodes themselves come from a directory, never from the notes).
+ * bounded question to the relays, every event signature-checked. Kept from it: counts, ids, and
+ * each episode's newest note as plain text (plainComment, as comments are shown). An episode's
+ * title and artwork never come from the notes: from the library, or a directory (nostr-home).
  *
  * - Everyone: recent kind 1 and kind 1111 notes about a podcast episode (tagged
  *   k=podcast:item:guid), counted per episode and ranked by their newest note.
@@ -10,7 +11,7 @@
  */
 import type { Event } from 'nostr-tools/pure';
 import type { Filter } from 'nostr-tools/filter';
-import { eventShaped, FUTURE_SLACK_S, MAX_EVENTS_PER_RELAY, MAX_MESSAGE_CHARS, MAX_RECEIVED_CHARS, QUERY_WAIT_MS, signedEvent, type RelayReader } from './comments.ts';
+import { eventShaped, FUTURE_SLACK_S, MAX_EVENTS_PER_RELAY, MAX_MESSAGE_CHARS, MAX_RECEIVED_CHARS, plainComment, QUERY_WAIT_MS, signedEvent, type RelayReader } from './comments.ts';
 
 /** Episodes kept for a row. */
 export const MAX_ACTIVITY = 12;
@@ -38,6 +39,16 @@ export interface Activity {
   latest: number;
   /** Who wrote them, newest first, each once. */
   people: string[];
+  /** The newest note that says something, as plain text (none: no note had words). */
+  note?: ActivityNote;
+}
+
+export interface ActivityNote {
+  pubkey: string;
+  /** plainComment: no markup, no hidden characters, at most a few lines. */
+  text: string;
+  /** Seconds. */
+  at: number;
 }
 
 interface ReadOptions { relays: string[]; reader: RelayReader; now?: number; signal?: AbortSignal; maxWaitMs?: number }
@@ -67,7 +78,7 @@ export function aboutEpisode(event: Pick<Event, 'tags'>): { showGuid: string; it
   const items = new Set<string>(), shows = new Set<string>();
   for (const [name, value] of event.tags) {
     if ((name !== 'i' && name !== 'I') || !value) continue;
-    if (value.startsWith(ITEM)) items.add(value.slice(ITEM.length));
+    if (value.startsWith(ITEM)) items.add(value.slice(ITEM.length).trim());
     else if (value.startsWith(SHOW)) shows.add(value.slice(SHOW.length).toLowerCase());
   }
   const [itemGuid] = items, [showGuid] = shows;
@@ -76,11 +87,36 @@ export function aboutEpisode(event: Pick<Event, 'tags'>): { showGuid: string; it
   return { showGuid, itemGuid };
 }
 
+/** A link as the card shows it: a web address, a nostr: reference, or one plainComment shortened ("npub1abcdef…"). */
+const LINK_START = /^(?:https?:\/\/|nostr:|(?:npub|nprofile|note|nevent|naddr)1[02-9ac-hj-np-z]{6}…$)/i;
+const LINK_STARTS = ['https://', 'http://', 'nostr:'];
+/**
+ * Characters that show nothing: every default-ignorable code point (zero-width space and joiners,
+ * variation selectors U+FE00 to U+FE0F and U+E0100 to U+E01EF, fillers, ...) and every format character.
+ */
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu;
+
+/**
+ * A note with nothing to read on a card: no words at all (a lone variation selector, say), or
+ * only links (web addresses, nostr: references). Judged on exactly the text the card shows
+ * (plainComment: its cleaning, and its cut-offs, so words past them don't count), with invisible
+ * characters taken out, split on whitespace: every word must start as a link does. A last word
+ * cut short ("htt…") counts as a link if a link could start that way. One pass over the text:
+ * no pattern that can backtrack on what a relay sends.
+ */
+export function nothingToRead(content: string): boolean {
+  const words = plainComment(content).replace(INVISIBLE, '').split(/\s+/u).filter(Boolean);
+  return words.every((w, i) => LINK_START.test(w)
+    || (i === words.length - 1 && w.endsWith('…') && LINK_STARTS.some((start) => start.startsWith(w.slice(0, -1).toLowerCase()))));
+}
+
 /**
  * Episodes people wrote about lately, newest activity first, at most MAX_ACTIVITY. `authors`:
  * only notes by them (and only they are asked about). Rejects if no relay answered at all.
+ * `wanted`: only episodes of these shows count (by show guid), checked before the cap and before
+ * any signature check, so shows that can't be shown don't crowd out those that can.
  */
-export async function fetchActivity({ relays, reader, now = Math.floor(Date.now() / 1000), signal, maxWaitMs = QUERY_WAIT_MS, authors }: ReadOptions & { authors?: string[] }): Promise<Activity[]> {
+export async function fetchActivity({ relays, reader, now = Math.floor(Date.now() / 1000), signal, maxWaitMs = QUERY_WAIT_MS, authors, wanted }: ReadOptions & { authors?: string[]; wanted?: (showGuid: string) => boolean }): Promise<Activity[]> {
   if (!relays.length || (authors && !authors.length)) return [];
   const since = now - ACTIVITY_WINDOW_S;
   const { events } = await reader.query(relays, activityFilters(authors, ACTIVITY_LIMIT, since), { maxWaitMs, signal, maxEventsPerRelay: ACTIVITY_LIMIT * 2, maxChars: MAX_RECEIVED_CHARS });
@@ -96,7 +132,7 @@ export async function fetchActivity({ relays, reader, now = Math.floor(Date.now(
     signal?.throwIfAborted();
     if (seen.has(e.id)) continue;
     const about = aboutEpisode(e);
-    if (!about) continue;
+    if (!about || (wanted && !wanted(about.showGuid))) continue;
     const key = `${about.showGuid}\u0001${about.itemGuid}`;
     // Only episodes that could still make the row are checked: past the cap, a new one can't.
     if (!byEpisode.has(key) && byEpisode.size >= MAX_ACTIVITY) continue;
@@ -106,6 +142,7 @@ export async function fetchActivity({ relays, reader, now = Math.floor(Date.now(
     const a = byEpisode.get(key) ?? { ...about, count: 0, latest: e.created_at, people: [] };
     a.count++;
     if (!a.people.includes(e.pubkey)) a.people.push(e.pubkey);
+    if (!a.note && !nothingToRead(e.content)) a.note = { pubkey: e.pubkey, text: plainComment(e.content), at: e.created_at };
     byEpisode.set(key, a);
   }
   return [...byEpisode.values()].sort((a, b) => b.latest - a.latest);

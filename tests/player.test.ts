@@ -3,6 +3,7 @@ import { memoryKV } from '../src/lib/kv.ts';
 import { Library } from '../src/lib/library/library.svelte.ts';
 import { Player } from '../src/lib/player/player.svelte.ts';
 import type { Episode } from '../src/lib/types.ts';
+import { asEarlierVersion } from './earlier-version.ts';
 import { FakeMedia } from './fake-media.ts';
 
 const episode = (id: string): Episode => ({ id, showKey: 's', guid: id, title: id, description: '', pubDate: 0, duration: 3600, enclosure: { url: `https://example.com/${id}.mp3`, type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false });
@@ -204,5 +205,112 @@ describe('paused', () => {
     library.markPlayed(episode('a'), false); // “Mark unplayed” meanwhile starts it afresh
     player.saveNow();
     expect(library.progress.a!.position).toBe(0);
+  });
+});
+
+describe('an id corrected while it plays (GPT’s replay)', () => {
+  const FEED = 'https://feeds.example.com/arts', AUDIO = 'https://example.com/42.mp3';
+  const RSS = `<rss version="2.0"><channel><title>Arts</title><item><title>Forty-two</title><pubDate>Mon, 05 Jan 2026 06:00:00 GMT</pubDate><enclosure url="${AUDIO}" type="audio/mpeg" length="1"/><guid>arts-42</guid></item></channel></rss>`;
+  /**
+   * An earlier version subscribed to the feed, reading no guid in it (so the audio address was
+   * 42's id); then this build starts with what it saved, and the player plays 42 as cached.
+   */
+  const updated = async () => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    const asBefore = () => { const p = parseFeed(RSS, FEED); p.episodes = p.episodes.map((e) => ({ ...e, guid: AUDIO, id: `${FEED}\u0001${AUDIO}` })); return p; };
+    const kv = memoryKV();
+    const before = new Library(kv, async () => asBefore());
+    await before.load();
+    await before.subscribe(await before.openShow(FEED));
+    await before.flush();
+    await asEarlierVersion(kv);
+    library = new Library(kv, async () => parseFeed(RSS, FEED));
+    await library.load();
+    fresh();
+    return { kv, old: library.episodes[FEED]![0]!, read: () => parseFeed(RSS, FEED) };
+  };
+
+  it.each([
+    ['Tuesday then gets its own guid, on the same address', 'https://example.com/latest.mp3'],
+    ['GPT’s replay: Tuesday moves to an archive address with its guid', 'https://example.com/archive/tue.mp3'],
+  ] as const)('Monday’s old address reused by Tuesday, later corrected (%s): nothing moves after the first read; 120 is saved under the id Tuesday is held by; Monday stays at 180', async (_, tueAudio) => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    const FEED = 'https://feeds.example.com/news', LATEST = 'https://example.com/latest.mp3';
+    const on = (day: number) => `<pubDate>${new Date(Date.UTC(2026, 0, day, 6)).toUTCString()}</pubDate>`;
+    const item = (title: string, audio: string, day: number, guid?: string) => `<item><title>${title}</title>${on(day)}<enclosure url="${audio}" type="audio/mpeg" length="1"/>${guid ? `<guid>${guid}</guid>` : ''}</item>`;
+    const rss = (items: string) => `<rss version="2.0"><channel><title>News</title>${items}</channel></rss>`;
+    const kv = memoryKV();
+    let xml = rss(item('Monday', LATEST, 5)); // Monday, no guid: its id is latest.mp3
+    const before = new Library(kv, async () => parseFeed(xml, FEED));
+    await before.load();
+    const monOld = (await before.openShow(FEED)).episodes[0]!;
+    before.updateProgress(monOld, 180, 3600);
+    await before.flush();
+    await asEarlierVersion(kv); // saved by an earlier version
+    library = new Library(kv, async () => parseFeed(xml, FEED));
+    await library.load();
+    fresh();
+    xml = rss(item('Monday', LATEST, 5, 'mon')); // the first read under this build: Monday's guid read, moved
+    await library.openShow(FEED);
+    const MON = `${FEED}\u0001mon`;
+    expect(library.progress[MON]?.position).toBe(180);
+    xml = rss(item('Tuesday', LATEST, 6) + item('Monday', 'https://example.com/archive/mon.mp3', 5, 'mon')); // Tuesday, no guid, on latest.mp3
+    const tuesday = (await library.openShow(FEED)).episodes.find((e) => e.title === 'Tuesday')!;
+    expect(tuesday.id).toBe(monOld.id);
+    await player.play(tuesday);
+    media.loaded(3600);
+    media.at(40);
+    player.pause();
+    expect(library.progress[tuesday.id]?.position).toBe(40);
+    xml = rss(item('Tuesday', tueAudio, 6, 'tue') + item('Monday', 'https://example.com/archive/mon.mp3', 5, 'mon'));
+    await library.openShow(FEED);
+    const TUE = `${FEED}\u0001tue`;
+    expect(player.episode?.id).toBe(tuesday.id); // the feed's ids were checked once, on its first read
+    await media.play();
+    media.at(120);
+    player.pause();
+    expect(library.progress[MON]).toMatchObject({ position: 180 }); // never Tuesday's
+    expect(library.progress[tuesday.id]?.position).toBe(120);
+    expect(library.progress[TUE]).toBeUndefined();
+  });
+
+  it('nothing saved for it yet: played, the feed read again while it loads, paused at 240; after a restart arts-42 resumes at 240', async () => {
+    const { kv, old, read } = await updated();
+    await player.play(old); // no progress, no Up next, no Continue listening yet
+    await library.openShow(FEED); // while it loads
+    const now = `${FEED}\u0001arts-42`;
+    expect(player.episode?.id).toBe(now);
+    media.loaded(3600);
+    media.at(240);
+    player.pause();
+    await library.flush();
+    expect(library.progress[old.id]).toBeUndefined();
+    // A restart: the library as saved; arts-42 from the show page.
+    library = new Library(kv, async () => read());
+    await library.load();
+    fresh();
+    const episode = (await library.openShow(FEED)).episodes[0]!;
+    expect(episode.id).toBe(now);
+    expect(library.progress[now]?.position).toBe(240);
+    await player.play(episode);
+    media.loaded(3600);
+    expect(media.currentTime).toBeGreaterThan(230); // resumed there (a little before), not from the start
+  });
+
+  it('playing at 190, the feed read again finds its guid, paused at 240: one Continue listening entry, at 240, under the new id', async () => {
+    const { old } = await updated();
+    await player.play(old);
+    media.loaded(3600);
+    media.at(190);
+    expect(library.progress[old.id]?.position).toBe(190);
+    await library.openShow(FEED);
+    const now = `${FEED}\u0001arts-42`;
+    expect(player.episode?.id).toBe(now); // held by the new id now
+    expect(media.loads).toHaveLength(1); // and still playing: not loaded again
+    media.at(240);
+    player.pause();
+    expect(library.progress[now]?.position).toBe(240);
+    expect(library.progress[old.id]).toBeUndefined();
+    expect(library.continueListening.map((e) => [e.id, library.progress[e.id]?.position])).toEqual([[now, 240]]);
   });
 });

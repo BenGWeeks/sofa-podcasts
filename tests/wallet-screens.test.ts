@@ -1327,11 +1327,11 @@ describe('boosts from the wallet: what came before', () => {
     expect(asked).not.toContain('GET /api/fetch');
   });
 
-  it('an unescaped & in the show title (not well-formed XML): no way to pay, even with the guest’s block there', async () => {
+  it('an entity XML doesn’t know in the show title (not well-formed XML): no way to pay, even with the guest’s block there', async () => {
     app.wallet = ON;
     replies['POST /api/boost/recent'] = () => ({ attempts: [] });
     for (const guest of [GUEST, `<podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Guest" type="lnaddress" address="guest@pay.example.com" split="100"/></podcast:value>`]) {
-      await openSaved(episode(undefined), showOf(HOST), feedXml(guest, HOST).replace('<title>Show</title>', '<title>Tom & Jerry</title>'));
+      await openSaved(episode(undefined), showOf(HOST), feedXml(guest, HOST).replace('<title>Show</title>', '<title>Tom&nbsp;Jerry</title>'));
       expect(text()).toContain('Couldn’t check this episode’s payment details. Try again.');
       expect(text()).not.toContain('host@pay.example.com');
       nothingOffered();

@@ -26,6 +26,7 @@
   import ListenDialog from './dialogs/ListenDialog.svelte';
   import PairDialog from './dialogs/PairDialog.svelte';
   import ShareDialog from './dialogs/ShareDialog.svelte';
+  import NoteDialog from './dialogs/NoteDialog.svelte';
   import WalletDialog from './dialogs/WalletDialog.svelte';
 
   const router = app.router;
@@ -229,6 +230,7 @@
   {:else if dialog.kind === 'pair'}<PairDialog {dialog} />
   {:else if dialog.kind === 'account'}<AccountMenu {dialog} />
   {:else if dialog.kind === 'episode'}<EpisodeDialog {dialog} />
+  {:else if dialog.kind === 'nostr-note'}<NoteDialog {dialog} />
   {/if}
 {/each}
 

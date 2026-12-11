@@ -39,6 +39,8 @@ vi.stubGlobal('fetch', (path: string, init?: RequestInit) => {
     default: return Promise.resolve(new Response('{}', { status: 404 }));
   }
 });
+// No relay is ever reached (Home's rows from Nostr need no key now): every connection fails at once.
+vi.stubGlobal('WebSocket', class { readyState = 3; onerror: ((e: unknown) => void) | null = null; constructor() { queueMicrotask(() => this.onerror?.({})); } send() {} close() {} });
 vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
 const rect = { left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10 };
 Element.prototype.getClientRects = () => [rect] as unknown as DOMRectList;

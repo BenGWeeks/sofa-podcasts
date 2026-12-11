@@ -4,7 +4,7 @@
 // The reviewers' cases.
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_EPISODES, MAX_GUID, parseFeed } from '../src/lib/feed/parse.ts';
-import { episodeDetails, paymentDetails, readPaymentFeed, sameFeed, type FeedRead } from '../src/lib/feed/payment-details.ts';
+import { episodeDetails, onlyEscaped, paymentDetails, readPaymentFeed, sameFeed, type FeedRead } from '../src/lib/feed/payment-details.ts';
 
 const FEED_URL = 'https://example.com/feed';
 const NS = 'https://podcastindex.org/namespace/1.0';
@@ -110,12 +110,91 @@ describe('the episode’s payment details, read strictly', () => {
     expect(paymentDetails(`\n  ${feed(item('g', GUEST))}`, opened('g'))).toEqual({ found: false, reason: 'not-xml' });
   });
 
-  it('an unescaped & in the show title: not XML, so nothing (the library still reads it leniently)', () => {
+  it('an entity XML doesn’t know (&nbsp;) in the show title: not XML, so nothing (the library still reads it leniently)', () => {
     for (const guest of [GUEST, BROKEN_GUEST]) {
-      const xml = feed(item('g', guest), { title: 'Tom & Jerry' });
+      const xml = feed(item('g', guest), { title: 'Tom&nbsp;Jerry' });
       expect(paymentDetails(xml, opened('g'))).toEqual({ found: false, reason: 'not-xml' });
       expect(parseFeed(xml, FEED_URL).episodes).toHaveLength(1);
     }
+  });
+
+  it('well-formed XML is read as received, its own declared entities included (split="&_share;": 75/25 on the show page and in Boost)', () => {
+    const shares = `<podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Guest" type="lnaddress" address="guest@pay.example.com" split="&_share;"/><podcast:valueRecipient name="Producer" type="lnaddress" address="producer@pay.example.com" split="25"/></podcast:value>`;
+    const xml = feed(item('interview', shares)).replace('<rss ', '<!DOCTYPE rss [<!ENTITY _share "75">]><rss ');
+    const splits = (v: { recipients: { address: string; split: number }[] } | undefined) => v?.recipients.map((r) => [r.address, r.split]);
+    const want = [['guest@pay.example.com', 75], ['producer@pay.example.com', 25]];
+    expect(splits(parseFeed(xml, FEED_URL).episodes[0]?.value)).toEqual(want);
+    const boost = paymentDetails(xml, opened('interview'));
+    expect(boost.found && splits(boost.value)).toEqual(want);
+  });
+
+  it('a declared entity (split="&_share;") beside a bare & (“Tom & Jerry”): the show page escapes the & and keeps the entity (75/25); Boost never repairs a feed that declares entities: nothing is paid', () => {
+    const shares = `<podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Guest" type="lnaddress" address="guest@pay.example.com" split="&_share;"/><podcast:valueRecipient name="Producer" type="lnaddress" address="producer@pay.example.com" split="25"/></podcast:value>`;
+    const xml = feed(item('interview', shares), { title: 'Tom & Jerry' }).replace('<rss ', '<!DOCTYPE rss [<!ENTITY _share "75">]><rss ');
+    const splits = (v: { recipients: { address: string; split: number }[] } | undefined) => v?.recipients.map((r) => [r.address, r.split]);
+    expect(splits(parseFeed(xml, FEED_URL).episodes[0]?.value)).toEqual([['guest@pay.example.com', 75], ['producer@pay.example.com', 25]]);
+    expect(paymentDetails(xml, opened('interview'))).toEqual({ found: false, reason: 'not-xml' });
+    expect(paymentDetails(xml.replace('<!ENTITY', '<!entity'), opened('interview'))).toEqual({ found: false, reason: 'not-xml' });
+    // A document type with no entities is never repaired for a payment either: its quoted identifiers can hold markup-like text.
+    const doctypeOnly = feed(item('interview', shares), { title: 'Tom & Jerry' }).replace('<rss ', '<!DOCTYPE rss SYSTEM "x <!-- y">\n<rss ');
+    expect(paymentDetails(doctypeOnly, opened('interview'))).toEqual({ found: false, reason: 'not-xml' });
+  });
+
+  it('GPT’s replay: entities named in Arabic (&حصة; 25 for the host, &حصة٢; 75 for the guest, an Arabic-Indic digit in it) beside “Tom & Jerry”: Boost pays nothing; the show page keeps 25/75', () => {
+    const shares = `<podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Host" type="lnaddress" address="host@pay.example.com" split="&حصة;"/><podcast:valueRecipient name="Guest" type="lnaddress" address="guest@pay.example.com" split="&حصة٢;"/></podcast:value>`;
+    const declared = (title: string) => feed(item('interview', shares), { title }).replace('<rss ', '<!DOCTYPE rss [<!ENTITY حصة "25"><!ENTITY حصة٢ "75">]><rss ');
+    const splits = (v: { recipients: { address: string; split: number }[] } | undefined) => v?.recipients.map((r) => [r.address, r.split]);
+    const want = [['host@pay.example.com', 25], ['guest@pay.example.com', 75]];
+    const xml = declared('Tom & Jerry');
+    expect(paymentDetails(xml, opened('interview'))).toEqual({ found: false, reason: 'not-xml' });
+    expect(splits(parseFeed(xml, FEED_URL).episodes[0]?.value)).toEqual(want);
+    // Well-formed (“Tom &amp; Jerry”): read as received, in Boost too.
+    const boost = paymentDetails(declared('Tom &amp; Jerry'), opened('interview'));
+    expect(boost.found && splits(boost.value)).toEqual(want);
+  });
+
+  it('GPT’s replay: a “<!--” inside a processing instruction, then CDATA holding “-->”: the CDATA kept exactly, so two items with guid “draft --> R&D” are still two (ambiguous: nothing paid)', () => {
+    const PI = '<?sofa-note keep <!-- out ?>';
+    const guid = '<![CDATA[draft --> R&D]]>';
+    const withPi = (items: string) => feed(items, { title: 'Tom & Jerry' }).replace('?><rss', `?>${PI}<rss`);
+    expect(paymentDetails(withPi(item(guid, GUEST, 1) + item(guid, '', 2)), opened('draft --> R&D', 1))).toEqual({ found: false, reason: 'ambiguous' });
+    // One such item: found by its guid as written, and paid as the show page reads it.
+    const one = withPi(item(guid, GUEST, 1));
+    expect(addressOf(paymentDetails(one, opened('draft --> R&D', 1)))).toEqual(['guest@pay.example.com']);
+    expect(parseFeed(one, FEED_URL).episodes[0]?.guid).toBe('draft --> R&D');
+  });
+
+  it('belt and braces: a repair is used only if taking out every “amp;” it put in gives the text as received, exactly', async () => {
+    const { repairAmpersands } = await import('../src/lib/feed/xml.ts');
+    const xml = '<t>Tom & Jerry</t><![CDATA[R&D]]><u>R & B</u>';
+    const repair = repairAmpersands(xml);
+    expect(onlyEscaped(repair, xml)).toBe(true);
+    expect(onlyEscaped({ ...repair, text: repair.text.replace('R&D', 'R&amp;D') }, xml)).toBe(false); // changed elsewhere
+    expect(onlyEscaped({ ...repair, inserted: [repair.inserted[0]! + 1, ...repair.inserted.slice(1)] }, xml)).toBe(false); // not where it says
+    expect(onlyEscaped({ ...repair, inserted: repair.inserted.slice(1) }, xml)).toBe(false); // one not said
+  });
+
+  it('a processing instruction, comment or CDATA left open: the repair failed, so nothing is paid', () => {
+    for (const open of ['<?never closed', '<!-- never closed', '<![CDATA[never closed']) {
+      const xml = feed(item('g', GUEST), { title: 'Tom & Jerry' }).replace('</channel>', `${open}</channel>`);
+      expect(paymentDetails(xml, opened('g'))).toEqual({ found: false, reason: 'not-xml' });
+    }
+  });
+
+  it('a bare & (“Tom & Jerry”, “R&B”): not well-formed, so escaped and read again, as the show page does: Boost finds the same recipients', () => {
+    const xml = feed(item('g', GUEST, 1, '<description>R&B and more</description>') + item('p', '', 2), { title: 'Tom & Jerry' });
+    const page = parseFeed(xml, FEED_URL);
+    const pageOf = (guid: string) => (page.episodes.find((e) => e.guid === guid)?.value ?? page.show.value)?.recipients.map((x) => x.address);
+    expect(pageOf('g')).toEqual(['guest@pay.example.com']);
+    expect(pageOf('p')).toEqual(['host@pay.example.com']);
+    expect(addressOf(paymentDetails(xml, opened('g', 1)))).toEqual(pageOf('g'));
+    expect(addressOf(paymentDetails(xml, opened('p', 2)))).toEqual(pageOf('p'));
+    const read = readPaymentFeed({ xml, finalUrl: FEED_URL });
+    expect(typeof read === 'string' ? read : read.title).toBe('Tom & Jerry');
+    // A bare & in CDATA is the CDATA's, as ever; a valid entity is left as it is.
+    const kept = feed(item('g', GUEST), { title: '<![CDATA[Tom & Jerry]]> &amp; friends' });
+    expect(addressOf(paymentDetails(kept, opened('g')))).toEqual(['guest@pay.example.com']);
+    expect((readPaymentFeed({ xml: kept, finalUrl: FEED_URL }) as FeedRead).title).toBe('Tom & Jerry & friends');
   });
 
   it('two guids that share their first 1,000 characters: a saved guid that may have been cut short never picks one', () => {
@@ -189,7 +268,7 @@ describe('only from the feed the owner confirmed', () => {
     parse.mockRestore();
     expect(readPaymentFeed({ xml: showA, finalUrl: 'http://a.example.com/feed.xml' })).toBe('not-https');
     expect(readPaymentFeed({ xml: showA, finalUrl: '' })).toBe('not-https');
-    expect(readPaymentFeed({ xml: showA.replace('<channel>', '<channel>&'), finalUrl: A })).toBe('not-xml');
+    expect(readPaymentFeed({ xml: showA.replace('<channel>', '<channel>&nbsp;'), finalUrl: A })).toBe('not-xml');
     expect(readPaymentFeed({ xml: '<?xml version="1.0"?><feed/>', finalUrl: A })).toBe('not-a-feed');
   });
 

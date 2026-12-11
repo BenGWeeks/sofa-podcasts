@@ -333,6 +333,15 @@ const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
 /** nostr:npub1…, nostr:nevent1… and so on: long codes, shortened. */
 const NOSTR_REF = /nostr:((?:npub|nprofile|note|nevent|naddr)1)([02-9ac-hj-np-z]{6,})/gi;
 
+/**
+ * The characters plainComment keeps: line breaks made \n, tabs spaces, control and hidden
+ * characters taken out. Anything that judges a comment's words (Home's "only links") reads this,
+ * so it judges what is shown.
+ */
+export function cleanCharacters(content: string): string {
+  return content.replace(/\r\n?/g, '\n').replace(/\t/g, ' ').replace(CONTROL, '').replace(HIDDEN, '');
+}
+
 const shorten = (s: string, max: number): string => {
   const chars = [...s];
   return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : s;
@@ -344,11 +353,7 @@ const shorten = (s: string, max: number): string => {
  * (never as HTML), so a link in it is just words.
  */
 export function plainComment(content: string, max = MAX_TEXT, maxLines = MAX_LINES): string {
-  let text = content.slice(0, max * 4)
-    .replace(/\r\n?/g, '\n')
-    .replace(/\t/g, ' ')
-    .replace(CONTROL, '')
-    .replace(HIDDEN, '')
+  let text = cleanCharacters(content.slice(0, max * 4))
     .replace(NOSTR_REF, (_, prefix: string, rest: string) => `${prefix}${rest.slice(0, 6)}…`)
     .replace(/[ \u00A0]{3,}/g, '  ')
     .replace(/\n[ \t]+\n/g, '\n\n')
@@ -374,7 +379,8 @@ export function safePicture(picture: unknown): string {
 // --- Boost amounts ---
 
 const BOOST_WORDS = /\b(?:boost(?:ed|ing|s)?|boostagram|zap(?:ped|s)?|stream(?:ed|ing)?|sent|tipped)\b|⚡/i;
-const SATS = /(?<![\w.,])(\d{1,3}(?:[,\u00A0\u202F]\d{3})+|\d+(?:\.\d+)?)\s*(k)?\s*sats?\b/i;
+// One whitespace run before "k", one after it (never two runs back to back): linear on any text.
+const SATS = /(?<![\w.,])(\d{1,3}(?:[,\u00A0\u202F]\d{3})+|\d+(?:\.\d+)?)\s*(?:(k)\s*)?sats?\b/i;
 
 /**
  * A boost amount the event states, in sats: an `amount` tag (millisats, as in NIP-57), else

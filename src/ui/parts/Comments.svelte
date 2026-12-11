@@ -53,7 +53,10 @@
 
 </script>
 
-{#if found.status === 'publisher-off'}
+{#if found.status === 'unchecked'}
+  <!-- A plain line, as for the publisher's no: nothing was asked. -->
+  <p class="muted small off" data-key="comments-status" data-status="unchecked">Comments can’t be checked: this show’s feed is too large to read whole.</p>
+{:else if found.status === 'publisher-off'}
   <!-- Nothing to read or go through: a plain line, not a stop for the remote. -->
   <p class="muted small off" data-key="comments-status" data-status="publisher-off">The publisher has turned comments off for this episode.</p>
 {:else if found.status !== 'off' && found.status !== 'unavailable'}

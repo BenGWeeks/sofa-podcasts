@@ -21,7 +21,7 @@ import { Discovery, NoPodcastIndexKey } from './discovery.ts';
 import type { Env } from './env.ts';
 import { log } from './log.ts';
 import { listOpmlFiles, OpmlFileError, readOpmlFile } from './opml-files.ts';
-import { FetchRefused, safeFetchText } from './safe-fetch.ts';
+import { FetchRefused, safeFetchText, TooLarge } from './safe-fetch.ts';
 import { LnurlError, type JsonFetch } from './payments/lnurl.ts';
 import { paymentRoutes, type PaymentFeatures, type PaymentRoutesOptions } from './payments/routes.ts';
 import { SourceOff, Switches, SwitchesNotSaved } from './sources.ts';
@@ -284,6 +284,8 @@ export function createApi(deps: ApiDeps) {
     } catch (e) {
       if (e instanceof OpmlFileError) { send(res, e.status, { error: e.message }); return true; }
       if (e instanceof SourceOff || (e as { cause?: unknown })?.cause instanceof SourceOff) { send(res, 403, { error: (e instanceof SourceOff ? e : (e as { cause: SourceOff }).cause).message }); return true; }
+      // A feed past the size limit: 413, so the app can tell it apart (its comments can't be checked).
+      if (e instanceof TooLarge && url.pathname === '/api/fetch') { send(res, 413, { error: e.message }); return true; }
       const refused = e instanceof FetchRefused;
       // A feed's address (even its host name) can hold a subscriber's token, and a fetch error can
       // name it: for those, only what kind of failure it was.
