@@ -639,6 +639,7 @@ describe('several accounts', () => {
     await press('ArrowDown');
     await press('ArrowRight');
     expect(focused()).toBe(`account-pair-again-${ME}`);
+    expect(byKey(`account-pair-again-${ME}`)!.getAttribute('aria-label')).toBe('Pair Ben W again');
     await ok(); // Pair again, for ME
     expect(app.router.dialogs.map((d) => d.dialog)).toEqual([expect.objectContaining({ kind: 'pair', again: ME })]);
   });

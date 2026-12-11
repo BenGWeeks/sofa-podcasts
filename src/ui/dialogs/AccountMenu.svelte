@@ -90,16 +90,16 @@
               <span class="tags">
                 {#if a.active}<span class="pill" data-tag="signed-in">✓ Signed in</span>{/if}
                 {#if a.notAnswering}<span class="pill away" data-tag="not-answering">Phone not answering</span>{/if}
-                {#if a.profile?.name}<span class="muted small">{shortNpub(a.pubkey)}</span>{/if}
+                {#if a.profile?.name}<span class="muted small npub">{shortNpub(a.pubkey)}</span>{/if}
               </span>
             </span>
           </button>
-          {#if a.notAnswering}<button class="btn side" data-focusable data-key={`account-pair-again-${a.pubkey}`} onclick={() => pairAgain(a)}>Pair again</button>{/if}
+          {#if a.notAnswering}<button class="btn side" data-focusable data-key={`account-pair-again-${a.pubkey}`} aria-label={`Pair ${name} again`} onclick={() => pairAgain(a)}>Pair again</button>{/if}
           <button class="btn side danger-on-focus" data-focusable data-key={`account-sign-out-${a.pubkey}`} aria-label={`Sign out of ${name}`} onclick={() => signOut(a)}>Sign out</button>
         </div>
       {/each}
     </div>
-    {#if fullNote}<p class="muted small" role="status" data-key="account-full">Up to {MAX_PAIRED} accounts. Sign out of one to add another.</p>{/if}
+    {#if fullNote && full}<p class="muted small" role="status" data-key="account-full">Up to {MAX_PAIRED} accounts. Sign out of one to add another.</p>{/if}
     <div class="items" role="menu">
       <button class="btn item" role="menuitem" data-focusable data-key="account-add" onclick={add}>Add account</button>
       <button class="btn item" role="menuitem" data-focusable data-key="account-settings" onclick={settings}>Nostr settings</button>
@@ -120,6 +120,8 @@
   .pill { font-weight: 700; color: var(--fg); }
   .pill.away { color: var(--danger); }
   .use:focus .pill { background: var(--ink); }
+  /* On the focused row's lime, the short key takes the button's own (dark) text colour. */
+  .use:focus .npub { color: inherit; }
   .side { flex: none; }
   .items { display: grid; gap: 0.8rem; }
   .item { width: 100%; justify-content: flex-start; }

@@ -581,7 +581,8 @@ describe('signed in as another account while the dialog is open (a zap is only e
     expect(byKey('qr-kind')).toBeNull();
   });
 
-  it('saved as B during the last feed check (after the invoice came back, not heard yet): the code is never shown', async () => {
+  it.each([['signed', false], ['declined: a plain boost', true]] as const)('saved as B during the last feed check (after the invoice came back, not heard yet), the zap %s: the code is never shown', async (_how, declined) => {
+    if (declined) sign.mockRejectedValue(new Error('declined on the phone'));
     await open();
     const get = app.tipFeeds.get.bind(app.tipFeeds);
     let calls = 0;
@@ -595,8 +596,17 @@ describe('signed in as another account while the dialog is open (a zap is only e
     }) as typeof app.tipFeeds.get;
     await showCode();
     expect(invoiceAsks).toHaveLength(1);
+    expect(!!invoiceAsks[0]!.zap).toBe(!declined);
     expect(calls).toBeGreaterThan(0);
     expect(byKey('qr-kind')).toBeNull();
+  });
+
+  it('declined, and still the same account: the plain boost is shown as before', async () => {
+    sign.mockRejectedValue(new Error('declined on the phone'));
+    await open();
+    await showCode();
+    expect(invoiceAsks[0]).not.toHaveProperty('zap');
+    expect(byKey('qr-kind')!.textContent).toMatch(/^Boost to Alice/);
   });
 
   it('switched while a zap code is on screen: the code goes at once', async () => {

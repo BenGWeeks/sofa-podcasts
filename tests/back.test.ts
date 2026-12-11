@@ -464,6 +464,31 @@ describe('The pairing screen', () => {
     });
   });
 
+  it('a typed bunker answered by a fifth account: refused, its signer closed, and nowhere new to go (as with the QR code)', async () => {
+    await withFakeSigners(async (made) => {
+      const fake = (pubkey: string) => ({ getPublicKey: async () => pubkey, signEvent: vi.fn(), close: vi.fn(async () => {}) }) as never;
+      for (const n of ['1', '2', '3', '4']) app.adoptPairing(fake(n.repeat(64)), { clientSecret: n.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: [], secret: null }, userPubkey: n.repeat(64) });
+      app.router.openTab({ name: 'home' });
+      await settle();
+      app.router.openDialog({ kind: 'pair', pairing: app.pairing, again: '4'.repeat(64) });
+      await settle();
+      Array.from(document.querySelectorAll<HTMLElement>('[role=dialog] button')).find((b) => b.textContent!.includes('bunker'))!.click();
+      await settle();
+      window.dispatchEvent(Object.assign(new Event('paste', { cancelable: true }), { clipboardData: { getData: () => `bunker://${POINTER.pubkey}?relay=wss%3A%2F%2Frelay.example.com` } }));
+      await settle();
+      document.querySelector<HTMLElement>('[data-key="dlg-submit"]')!.click();
+      await settle();
+      made[0]!.answer(); // 'c'…: a fifth account
+      await settle(100);
+      expect(app.nostrAccounts).toHaveLength(4);
+      expect(made[0]!.close).toHaveBeenCalled();
+      expect(app.toasts.map((t) => t.text)).toContain('Sofa Podcasts keeps up to 4 accounts. Sign out of one to add another.');
+      expect(app.router.current.screen.name).toBe('home'); // not taken to Settings
+      expect(app.router.dialogs).toHaveLength(0);
+      while (app.nostrPaired) app.unpairNostr();
+    });
+  });
+
   it('every relay closed: Try again shows at once', async () => {
     await withFakeSigners(async () => {
       const { FakePool } = await import('./pairing-fakes.ts');

@@ -282,9 +282,9 @@
       const askedAt = performance.now(), askedAtWall = Date.now();
       const got = await qrApi.qrInvoice({ sats: amount, message, value, ...(zap ? { zap } : {}) });
       // Signed in as someone else while it was asked for (here or in another window): the code is
-      // never shown, and the dialog goes. A zap (signed as the account before) is checked against
-      // storage too, in case this window hasn't heard yet.
-      const switched = () => !gone && !!openedFor && (app.pairing !== openedFor || (!!zap && !app.stillSignedIn(openedFor)));
+      // never shown, and the dialog goes. Read from storage, in case this window hasn't heard yet:
+      // a zap or a plain boost (a declined signature's fallback) alike, once the phone was asked.
+      const switched = () => !gone && !!openedFor && (app.pairing !== openedFor || ((!!zap || waited) && !app.stillSignedIn(openedFor)));
       if (switched()) { accountChanged(); return; }
       // The feed confirmed for tips changed while it was asked for: this code isn't shown.
       const tipFeed = gone ? 'same' : read !== using ? 'changed' : await confirmedIs(using);

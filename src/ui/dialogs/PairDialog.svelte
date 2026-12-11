@@ -48,6 +48,11 @@
       void signer.close?.().catch(() => undefined);
       if (!(e instanceof TooManyAccounts)) throw e;
       app.toast(e.message, 'error');
+      // Refused (four paired already): nothing changed, so nowhere new to go. This dialog closes,
+      // with the bunker keyboard over it if that is how it was answered, as the QR code's does.
+      const index = app.router.dialogs.findIndex((d) => d.dialog === dialog);
+      if (index >= 0) app.router.closeDialogsFrom(index); else app.router.closeDialog();
+      return;
     } finally {
       app.acting = null;
     }
