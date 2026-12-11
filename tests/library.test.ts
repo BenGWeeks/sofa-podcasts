@@ -82,7 +82,7 @@ describe('an id corrected by a later read (GPT’s replay: a CDATA guid an earli
   const { parseFeed } = await import('../src/lib/feed/parse.ts');
   const FEED = 'https://feeds.example.com/arts';
   const AUDIO = 'https://example.com/42.mp3';
-  const rss = `<rss version="2.0"><channel><title>Arts & Culture</title><item><title>Forty-two</title><enclosure url="${AUDIO}" type="audio/mpeg" length="1"/><guid><![CDATA[arts-42]]></guid></item></channel></rss>`;
+  const rss = `<rss version="2.0"><channel><title>Arts & Culture</title><item><title>Forty-two</title><pubDate>Mon, 05 Jan 2026 06:00:00 GMT</pubDate><enclosure url="${AUDIO}" type="audio/mpeg" length="1"/><guid><![CDATA[arts-42]]></guid></item></channel></rss>`;
   /** As the earlier version read it: no guid found, so the audio address was its id. */
   const asBefore = () => {
     const parsed = parseFeed(rss, FEED);
@@ -190,14 +190,36 @@ describe('an id corrected only when it can be told which episode it was (GPT’s
     expect(library.queue.map((e) => e.id)).toEqual([old.id]);
   });
 
-  it('a place saved with no copy of its episode (progress alone): moved only on its exact address, never without the query', async () => {
-    for (const [was, now, moves] of [['https://cdn.example.com/42.mp3', 'https://cdn.example.com/42.mp3', true], ['https://cdn.example.com/42.mp3?expires=1', 'https://cdn.example.com/42.mp3?expires=2', false]] as const) {
-      const library = new Library(memoryKV(), async () => parseFeed(rss(item('arts-42', now, 5)), FEED));
+  it('GPT’s Morning/Midday replay: Morning marked played (its copy only in the cached feed), then Midday on latest.mp3: nothing moves; nor does the next day’s Morning news', async () => {
+    for (const [title, day] of [['Midday news', 5], ['Morning news', 6]] as const) {
+      const kv = memoryKV();
+      let read = asBefore(rss(item('Morning news', 'https://example.com/latest.mp3', 5)));
+      const first = new Library(kv, async () => read());
+      const parsed = await first.openShow(FEED);
+      await first.subscribe(parsed);
+      const morning = parsed.episodes[0]!;
+      first.markPlayed(morning, true);
+      await first.flush();
+      const library = new Library(kv, async () => read()); // a restart: the feed as cached
+      await library.load();
+      expect(library.episodes[FEED]?.map((e) => e.id)).toEqual([morning.id]);
+      read = () => parseFeed(rss(item(title, 'https://example.com/latest.mp3', day) + item('Morning news', 'https://example.com/archive/morning.mp3', 5)), FEED);
+      const next = await library.refreshAll();
+      expect(next.failed).toEqual([]);
+      const other = library.episodes[FEED]!.find((e) => e.enclosure.url === 'https://example.com/latest.mp3')!;
+      expect(library.progress[other.id]).toBeUndefined(); // never marked played
+      expect(library.progress[morning.id]?.played).toBe(true); // where it was
+    }
+  });
+
+  it('a place saved with no copy of its episode (progress alone, or a played mark): never moved, not even on its exact address', async () => {
+    for (const was of ['https://cdn.example.com/42.mp3', 'https://cdn.example.com/42.mp3?expires=1']) {
+      const library = new Library(memoryKV(), async () => parseFeed(rss(item('arts-42', 'https://cdn.example.com/42.mp3', 5)), FEED));
       const oldId = `${FEED}\u0001${was}`;
-      library.progress[oldId] = { position: 180, duration: 600, played: false, updatedAt: 1 };
+      library.progress[oldId] = { position: 180, duration: 600, played: true, updatedAt: 1 };
       await library.openShow(FEED);
-      expect(library.progress[`${FEED}\u0001arts-42`]?.position).toBe(moves ? 180 : undefined);
-      expect(library.progress[oldId]?.position).toBe(moves ? undefined : 180);
+      expect(library.progress[`${FEED}\u0001arts-42`]).toBeUndefined();
+      expect(library.progress[oldId]?.position).toBe(180);
     }
   });
 

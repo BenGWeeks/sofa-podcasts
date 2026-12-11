@@ -208,10 +208,49 @@ describe('paused', () => {
 });
 
 describe('an id corrected while it plays (GPT’s replay)', () => {
+  it.each([
+    ['Tuesday then gets its own guid, on the same address: it moves, and 120 is saved under it', 'https://example.com/latest.mp3', true],
+    ['GPT’s replay: Tuesday moves to an archive address with its guid: nothing moves, and 120 is saved under the id it is held by', 'https://example.com/archive/tue.mp3', false],
+  ] as const)('Monday’s old address reused by Tuesday, later corrected (%s); Monday stays at 180', async (_, tueAudio, moves) => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    const FEED = 'https://feeds.example.com/news', LATEST = 'https://example.com/latest.mp3';
+    const on = (day: number) => `<pubDate>${new Date(Date.UTC(2026, 0, day, 6)).toUTCString()}</pubDate>`;
+    const item = (title: string, audio: string, day: number, guid?: string) => `<item><title>${title}</title>${on(day)}<enclosure url="${audio}" type="audio/mpeg" length="1"/>${guid ? `<guid>${guid}</guid>` : ''}</item>`;
+    const rss = (items: string) => `<rss version="2.0"><channel><title>News</title>${items}</channel></rss>`;
+    let xml = rss(item('Monday', LATEST, 5)); // Monday, no guid: its id is latest.mp3
+    library = new Library(memoryKV(), async () => parseFeed(xml, FEED));
+    fresh();
+    const monOld = (await library.openShow(FEED)).episodes[0]!;
+    library.updateProgress(monOld, 180, 3600);
+    xml = rss(item('Monday', LATEST, 5, 'mon')); // Monday's guid read: moved
+    await library.openShow(FEED);
+    const MON = `${FEED}\u0001mon`;
+    expect(library.progress[MON]?.position).toBe(180);
+    xml = rss(item('Tuesday', LATEST, 6) + item('Monday', 'https://example.com/archive/mon.mp3', 5, 'mon')); // Tuesday, no guid, on latest.mp3
+    const tuesday = (await library.openShow(FEED)).episodes.find((e) => e.title === 'Tuesday')!;
+    expect(tuesday.id).toBe(monOld.id);
+    await player.play(tuesday);
+    media.loaded(3600);
+    media.at(40);
+    player.pause();
+    expect(library.progress[tuesday.id]?.position).toBe(40);
+    xml = rss(item('Tuesday', tueAudio, 6, 'tue') + item('Monday', 'https://example.com/archive/mon.mp3', 5, 'mon'));
+    await library.openShow(FEED);
+    const TUE = `${FEED}\u0001tue`;
+    expect(player.episode?.id).toBe(moves ? TUE : tuesday.id);
+    await media.play();
+    media.at(120);
+    player.pause();
+    expect(library.progress[MON]).toMatchObject({ position: 180 }); // never Tuesday's
+    expect(library.progress[moves ? TUE : tuesday.id]?.position).toBe(120);
+    if (moves) expect(library.progress[tuesday.id]).toBeUndefined();
+    else expect(library.progress[TUE]).toBeUndefined();
+  });
+
   it('nothing saved for it yet: played, the feed read again while it loads, paused at 240; after a restart arts-42 resumes at 240', async () => {
     const { parseFeed } = await import('../src/lib/feed/parse.ts');
     const FEED = 'https://feeds.example.com/arts', AUDIO = 'https://example.com/42.mp3';
-    const rss = `<rss version="2.0"><channel><title>Arts</title><item><title>Forty-two</title><enclosure url="${AUDIO}" type="audio/mpeg" length="1"/><guid>arts-42</guid></item></channel></rss>`;
+    const rss = `<rss version="2.0"><channel><title>Arts</title><item><title>Forty-two</title><pubDate>Mon, 05 Jan 2026 06:00:00 GMT</pubDate><enclosure url="${AUDIO}" type="audio/mpeg" length="1"/><guid>arts-42</guid></item></channel></rss>`;
     let read = () => { const p = parseFeed(rss, FEED); p.episodes = p.episodes.map((e) => ({ ...e, guid: AUDIO, id: `${FEED}\u0001${AUDIO}` })); return p; };
     const kv = memoryKV();
     library = new Library(kv, async () => read());
@@ -242,7 +281,7 @@ describe('an id corrected while it plays (GPT’s replay)', () => {
   it('playing at 190, the feed read again finds its guid, paused at 240: one Continue listening entry, at 240, under the new id', async () => {
     const { parseFeed } = await import('../src/lib/feed/parse.ts');
     const FEED = 'https://feeds.example.com/arts', AUDIO = 'https://example.com/42.mp3';
-    const rss = `<rss version="2.0"><channel><title>Arts</title><item><title>Forty-two</title><enclosure url="${AUDIO}" type="audio/mpeg" length="1"/><guid>arts-42</guid></item></channel></rss>`;
+    const rss = `<rss version="2.0"><channel><title>Arts</title><item><title>Forty-two</title><pubDate>Mon, 05 Jan 2026 06:00:00 GMT</pubDate><enclosure url="${AUDIO}" type="audio/mpeg" length="1"/><guid>arts-42</guid></item></channel></rss>`;
     // As an earlier version read it: no guid found, so the audio address was its id.
     let read = () => { const p = parseFeed(rss, FEED); p.episodes = p.episodes.map((e) => ({ ...e, guid: AUDIO, id: `${FEED}\u0001${AUDIO}` })); return p; };
     library = new Library(memoryKV(), async () => read());
