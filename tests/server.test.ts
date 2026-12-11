@@ -490,6 +490,29 @@ describe('.env and logging', () => {
   });
 });
 
+describe('a feed past the size limit', () => {
+  const ask = async (api: ReturnType<typeof createApi>, path: string) => {
+    const { res, out } = fakeRes();
+    await api(req({ host: '127.0.0.1:5177', 'x-sofa-podcasts': '1' }, 'GET', path), res);
+    return out;
+  };
+  // A 21 MB archive, streamed (no Content-Length): refused at the 20 MiB limit as it comes.
+  const request: PinnedRequest = async () => ({ status: 200, headers: { 'content-type': 'application/rss+xml' }, body: Readable.from((function* () { for (let i = 0; i < 21; i++) yield Buffer.alloc(1_000_000, 0x20); })()) });
+  const fetchText: typeof safeFetchText = (u, o) => safeFetchText(u, { ...o, resolve: async () => ['93.184.216.34'], request });
+
+  it('the app’s feed reads (/api/fetch): 413, told apart from a bad address (the app marks its comments unchecked)', async () => {
+    const out = await ask(createApi({ env, version: '1', allowedHosts: () => HOSTS, fetchText }), `/api/fetch?url=${encodeURIComponent('https://example.com/archive')}`);
+    expect(out.status).toBe(413);
+    expect(JSON.parse(out.body)).toEqual({ error: 'That is too large' });
+  });
+
+  it('the payment-details read: refused as before (400), its wording untouched', async () => {
+    const out = await ask(createApi({ env, version: '1', allowedHosts: () => HOSTS, fetchText, features: { qrBoosts: true, wallet: false } }), `/api/payment-details?feed=${encodeURIComponent('https://example.com/archive')}`);
+    expect(out.status).toBe(400);
+    expect(JSON.parse(out.body)).toEqual({ error: 'That is too large' });
+  });
+});
+
 describe('the payment-details feed (read for a boost only)', () => {
   const PAY = { qrBoosts: true, wallet: false };
   const FEED = '<rss version="2.0"><channel><title>Show</title></channel></rss>';

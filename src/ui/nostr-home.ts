@@ -39,7 +39,7 @@ export const nostrHome = new NostrHome({
   canResolve: () => app.config.discovery === 'podcastindex' && app.sources.lightning,
   resolve: (guid, item, signal) => api.episodeByGuid(guid, item, signal),
   publisherOff: (feedUrl) => comments.publisherSaysNo(feedUrl),
-  feedUnchecked: (feedUrl) => comments.feedUnchecked(feedUrl),
+  feedUnchecked: (feedUrl, itemGuid) => comments.feedUnchecked(feedUrl, itemGuid),
   // The episode as the library holds it now (a feed read when its card was opened included).
   episodeOff: (feedUrl, itemGuid) => !!app.library.episodes[feedUrl]?.find((x) => sameItemGuid(itemGuid, x.guid))?.commentsOff,
 });
@@ -52,10 +52,13 @@ export function learnFromRead(parsed: ParsedFeed): void {
   nostrHome.learnFeed(
     parsed.show.key,
     parsed.show.podcastGuid || comments.listedGuid(parsed.show.key, parsed.show),
-    // The show's own no. (A feed too big to read whole is unchecked, not a no: comments.feedUnchecked.)
+    // The show's own no. (A feed too big to read whole is unchecked, not a no: comments.feedUnchecked.
+    // Its no's still count: denials are kept for good, so a partial read never lifts one.)
     parsed.show.commentsOff === true,
     // Every item's no, past the episodes kept too (a parser's own list, else what it kept).
     parsed.deniedItems ?? parsed.episodes.filter((e) => e.commentsOff).map((e) => e.guid),
   );
 }
 app.library.whenRead(learnFromRead);
+// The comments store's one gate (commentsGate) consults every no these rows keep, for every lookup.
+comments.deniedElsewhere = (feedUrl, showGuid, itemGuid) => nostrHome.denies(feedUrl, showGuid, itemGuid);

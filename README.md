@@ -420,20 +420,30 @@ note again). A no read from any feed a show guid is matched to, by the library o
 Index, is remembered for that show (or episode) until the app restarts, however many feeds
 share the guid. So is every no any read of a feed finds (the whole show's and each
 episode's: every item and live item, past the episodes the TV keeps, repeats and items with
-nothing to play included, also in a feed the XML reader had to recover; a repeat's no is the
-kept episode's too, a UUID in any case), by the feed's
+nothing to play included, also in a feed the XML reader had to recover, where a
+`socialInteract` under any prefix counts and an item's guid is found wherever in the item it
+is; a repeat's no is the kept episode's too, a UUID in any case), by the feed's
 address and by the guid notes name the show by (a feed with no `podcast:guid` of its own
 counts through every show guid that address has been known by this session, and every no
 an address has given goes to a guid it is known by later), however the read came about (a show page, a
 card opened from Home, a refresh) and whatever happens next: a later read that no longer has
-the episode, or no longer says no, doesn't bring the card back. A feed too big to read whole
-(past 5 MB of text, as shows with thousands of episodes have, so the app reads only part of
-it) is unchecked, not a no: a no could be in the part not read. Its episodes' Details don't ask
-Nostr for comments and say so in one plain line, and On Nostr now leaves its show out when the
-rows are next made, as for any show that can't be checked; From people you follow still shows
-it, and a card already shown or open stays. A later read of the feed that is read whole checks
-it again. Names and pictures are asked for only for the people
-the shown cards display.
+the episode, or no longer says no, doesn't bring the card back. An episode in Up next or
+Continue listening whose item says no on a later read (its audio taken away, say) is saved so.
+
+Every comments lookup (Details, Now playing from Up next or Continue listening) and every
+episode opened from Home's rows goes through one gate, which checks the publisher's saved no,
+every no the rows keep, and whether the feed could be checked.
+
+A feed too big to read whole (past 5 MB of text, as shows with thousands of episodes have, so
+the app reads only its newest episodes; or past the server's 20 MB limit, so it reads none) is
+unchecked, not a no: a no could be in the part not read. The episodes it read can still be
+checked; any other episode's can't, nor any of them if some of the show's own details were cut
+too. Those episodes' Details don't ask Nostr for comments and say so in one plain line, and On
+Nostr now leaves them out when the rows are next made, as for any show that can't be checked;
+From people you follow still shows them, and a card already shown or open stays. This is saved,
+so it holds after a restart, until a read of the whole feed checks it again. Such a read can add
+a no, but never lifts one: only a read of the whole feed can. Names and pictures are asked for
+only for the people the shown cards display.
 
 A note on a show the TV has never matched to a feed can't be checked against its publisher's
 no. **On Nostr now** (strangers) leaves such notes out: it shows only what could be checked,

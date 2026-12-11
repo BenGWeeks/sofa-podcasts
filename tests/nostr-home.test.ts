@@ -579,6 +579,31 @@ describe('the rows', () => {
     expect(parseFeed(showWide, 'https://feeds.example.com/arts').show.commentsOff).toBe(true);
   });
 
+  it('recovered, a guid after the self-closed enclosure (nested in it): the item’s id is still its guid, and its no is that guid’s', async () => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    const rss = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Arts & Culture</title><item><title>One</title><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/><guid>ep-1</guid><podcast:socialInteract protocol="disabled"/></item></channel></rss>`;
+    const parsed = parseFeed(rss, 'https://feeds.example.com/arts');
+    expect(parsed.deniedItems).toEqual(['ep-1']); // not the audio address
+    expect(parsed.episodes.map((e) => [e.guid, e.commentsOff])).toEqual([['ep-1', true]]);
+    // Home keeps it for the guid notes name the episode by.
+    const { home } = setup();
+    home.learnFeed('https://feeds.example.com/arts', SHOW_A, false, parsed.deniedItems!);
+    expect(home.denies('https://feeds.example.com/arts', SHOW_A, 'ep-1')).toBe('episode');
+  });
+
+  it('recovered, socialInteract under another prefix bound to the podcast namespace (pc:): the item’s no, a live item’s, and the show’s are all read', async () => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    const rss = `<rss version="2.0" xmlns:pc="https://podcastindex.org/namespace/1.0"><channel><title>Arts & Culture</title><item><title>One</title><guid>ep-1</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/><pc:socialInteract protocol="disabled"/></item><pc:liveItem status="ended"><guid>live-1</guid><pc:socialInteract protocol="disabled"/></pc:liveItem></channel></rss>`;
+    const parsed = parseFeed(rss, 'https://feeds.example.com/arts');
+    expect(parsed.deniedItems).toEqual(['ep-1', 'live-1']);
+    expect(parsed.episodes.map((e) => [e.guid, e.commentsOff])).toEqual([['ep-1', true]]);
+    expect(parsed.show.commentsOff).toBeUndefined();
+    const showWide = rss.replace('</pc:liveItem></channel>', '</pc:liveItem><pc:socialInteract protocol="disabled"/></channel>');
+    expect(parseFeed(showWide, 'https://feeds.example.com/arts').show.commentsOff).toBe(true);
+    // Read well-formed (no "&"), the same feed's no's are read by namespace as ever.
+    expect(parseFeed(rss.replace('Arts & Culture', 'Arts and Culture'), 'https://feeds.example.com/arts').deniedItems).toEqual(['ep-1', 'live-1']);
+  });
+
   it('a repeat or live item that says no, its UUID in another case: the kept episode says no too (Details asks nothing)', async () => {
     const { parseFeed } = await import('../src/lib/feed/parse.ts');
     const U = 'cccccccc-3333-4333-8333-333333333333', V = 'dddddddd-4444-4444-8444-444444444444';
@@ -606,8 +631,26 @@ describe('the rows', () => {
     const rss = `<rss version="2.0"><channel><title>Big</title>${items}</channel></rss>`;
     expect(rss.length).toBeGreaterThan(MAX_FEED_CHARS);
     const parsed = parseFeed(rss, 'https://feeds.example.com/big');
-    expect(parsed.oversized).toBe(true);
+    expect(parsed.oversized).toEqual({ channel: false }); // only episodes were cut: the show's own details were all read
     expect(parsed.show.commentsOff).toBeUndefined();
+  });
+
+  it('a cut says whether any of the show’s own details were dropped that could say no (channelCut)', async () => {
+    const { cutFeed } = await import('../src/lib/feed/parse.ts');
+    const item = (i: number) => `<item><guid>c-${i}</guid><description>${'x'.repeat(20_000)}</description><enclosure url="https://example.com/${i}.mp3" type="audio/mpeg" length="1"/></item>`;
+    const items = (n: number) => Array.from({ length: n }, (_, i) => item(i)).join('');
+    const feed = (body: string, tail = '') => `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>S</title>${body}${tail}</channel></rss>`;
+    const no = '<podcast:socialInteract protocol="disabled"/>';
+    expect(cutFeed(feed(items(80)), 1_000_000).channelCut).toBe(false); // episodes alone
+    // An episode's own socialInteract, dropped with it: that episode's (not read), not the show's.
+    expect(cutFeed(feed(items(60) + item(60).replace('</item>', `${no}</item>`)), 1_000_000).channelCut).toBe(false);
+    // The show's own, between episodes that were dropped, or in a long tail that was dropped.
+    expect(cutFeed(feed(items(60) + no + items(20)), 1_000_000).channelCut).toBe(true);
+    expect(cutFeed(feed(items(45), `<description>${'y'.repeat(150_000)}</description>${no}`), 1_000_000).channelCut).toBe(true);
+    // A short tail is kept, and read.
+    const kept = cutFeed(feed(items(80), no), 1_000_000);
+    expect(kept.channelCut).toBe(false);
+    expect(kept.xml).toContain(no);
   });
 
   it('an unchecked feed (too big to read whole): left out of On Nostr now, still in From people you follow; a card shown stays, and opens', async () => {

@@ -17,12 +17,15 @@ let offRss = RSS_OFF;
 // Feeds the replays below serve, by address (each its own, so no test's no stands for another's),
 // and a gate that holds their answer back until a test lets it go.
 const served = new Map<string, string>();
+/** Feeds the server refuses as past its size limit (413), as it does a 21 MB archive. */
+const tooBig = new Set<string>();
 let gate: Promise<void> = Promise.resolve();
 /** A feed with or without a podcast:guid (`guid` undefined: none, matched to a show only by Home): `showOff`, the whole show's no; each item's own. */
 const feedXml = (guid: string | undefined, items: { guid: string; off?: boolean }[], showOff = false) => `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Replay</title>${guid ? `<podcast:guid>${guid}</podcast:guid>` : ''}${showOff ? '<podcast:socialInteract protocol="disabled"/>' : ''}${items.map((i) => `<item><title>T ${i.guid}</title><guid>${i.guid}</guid>${i.off ? '<podcast:socialInteract protocol="disabled"/>' : ''}<enclosure url="https://example.com/${i.guid}.mp3" type="audio/mpeg" length="1"/></item>`).join('')}</channel></rss>`;
 vi.stubGlobal('fetch', async (path: string) => {
   const url = new URL(path, 'http://app');
   const asked = url.searchParams.get('url');
+  if (url.pathname === '/api/fetch' && asked && tooBig.has(asked)) return new Response(JSON.stringify({ error: 'That is too large' }), { status: 413 });
   if (url.pathname === '/api/fetch' && asked && served.has(asked)) { await gate; return new Response(served.get(asked)); }
   // Podcast Index can be asked (the rows show only then); it knows nothing here.
   if (url.pathname === '/api/config') return Promise.resolve(new Response(JSON.stringify({ discovery: 'podcastindex', sources: { apple: false, lightning: true }, nostrRelays: [], dictation: false, version: 't' })));
@@ -298,9 +301,11 @@ describe('Home’s rows from Nostr', () => {
       expect(nostrHome.shownEveryone).toEqual([]);
     }
 
-    it('a saved card whose saved show says no (show.commentsOff): not opened, said so, and kept', async () => {
+    it('a saved card whose show’s no was saved (an earlier session’s read): not opened, said so, and kept', async () => {
       await toHome();
       const FEED_Q = 'https://quiet.example.com/feed', GUID = '11111111-7777-5777-8777-777777777777';
+      // The one gate's word on the show is the store's saved no (as for Details), never a show copy.
+      comments.notePublisher(FEED_Q, true);
       const show = { key: FEED_Q, feedUrl: FEED_Q, title: 'Quiet', author: '', image: '', description: '', link: '', podcastGuid: GUID, commentsOff: true as const };
       const saved = { id: `${FEED_Q}\u0001ep-1`, showKey: FEED_Q, guid: 'ep-1', title: 'Kept', description: '', pubDate: 0, duration: 0, enclosure: { url: 'https://example.com/q.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false };
       served.set(FEED_Q, feedXml(GUID, [{ guid: 'ep-1' }]));
@@ -393,6 +398,49 @@ describe('Home’s rows from Nostr', () => {
       expect(document.querySelector('[data-key="comments-status"]')?.textContent).toBe('Comments can’t be checked: this show’s feed is too large to read whole.');
       app.router.closeDialogsFrom(0);
       await settle();
+    });
+
+    it('Up next: an episode queued before its item said no (its audio taken away since) asks nothing, whatever copy is played', async () => {
+      const FEED_U = 'https://upnext.example.com/feed', GUID = '44444444-aaaa-5aaa-8aaa-aaaaaaaaaaaa';
+      served.set(FEED_U, feedXml(GUID, [{ guid: 'u-1' }]));
+      comments.markListed(FEED_U, 'podcastindex');
+      const first = await app.library.openShow(FEED_U);
+      const queued = first.episodes[0]!;
+      app.library.addToQueue(queued);
+      expect(comments.mayQueryComments(FEED_U, GUID, 'u-1')).toBe(true);
+      // The publisher takes the audio away and says no to comments on it: no longer an episode.
+      served.set(FEED_U, `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Replay</title><podcast:guid>${GUID}</podcast:guid><item><title>T u-1</title><guid>u-1</guid><podcast:socialInteract protocol="disabled"/></item></channel></rss>`);
+      const again = await app.library.openShow(FEED_U);
+      expect(again.episodes).toEqual([]);
+      expect(again.deniedItems).toEqual(['u-1']);
+      // The one gate knows (Home keeps it for good), and Up next's copy says so, saved.
+      expect(comments.mayQueryComments(FEED_U, GUID, 'u-1')).toBe(false);
+      expect(app.library.queue.find((e) => e.id === queued.id)?.commentsOff).toBe(true);
+      // Played from Up next (Now playing asks with the library's copy), or the copy from before it said no.
+      for (const copy of [app.library.latest(queued), queued]) expect(comments.open(copy, app.library.show(FEED_U)).state.status).toBe('publisher-off');
+      // Details on it, from Up next.
+      app.router.openDialog({ kind: 'episode', episode: queued, show: app.library.show(FEED_U) });
+      await settle(150);
+      expect(document.querySelector('[data-key="comments-status"]')?.getAttribute('data-status')).toBe('publisher-off');
+      app.router.closeDialogsFrom(0);
+      app.library.removeFromQueue(queued.id);
+      await settle();
+    });
+
+    it('a feed past the server’s size limit (413, a 21 MB archive): too big to read, so unchecked; an episode kept from before asks nothing', async () => {
+      const FEED_X = 'https://archive.example.com/feed', GUID = '55555555-bbbb-5bbb-8bbb-bbbbbbbbbbbb';
+      served.set(FEED_X, feedXml(GUID, [{ guid: 'x-1' }]));
+      comments.markListed(FEED_X, 'podcastindex');
+      const before = await app.library.openShow(FEED_X);
+      const kept = before.episodes[0]!;
+      expect(comments.mayQueryComments(FEED_X, GUID, 'x-1')).toBe(true);
+      served.delete(FEED_X);
+      tooBig.add(FEED_X); // it has grown past the limit
+      const { FeedTooBig } = await import('../src/lib/feed/parse.ts');
+      await expect(app.library.openShow(FEED_X)).rejects.toBeInstanceOf(FeedTooBig);
+      expect(comments.feedUnchecked(FEED_X)).toBe(true);
+      expect(comments.open(app.library.latest(kept), app.library.show(FEED_X)).state.status).toBe('unchecked');
+      tooBig.delete(FEED_X);
     });
 
     it('a feed too big to read even in part (live items only): marked unchecked before the error', async () => {

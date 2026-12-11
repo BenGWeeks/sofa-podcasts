@@ -2,8 +2,9 @@
  * The listener's library: subscriptions, their episodes, listening progress and the up-next
  * queue. Kept in this app's browser profile (IndexedDB), so it survives restarts.
  */
-import { api } from '../api.ts';
+import { api, ApiError } from '../api.ts';
 import { FeedTooBig, parseFeed, type ParsedFeed } from '../feed/parse.ts';
+import { itemKey } from '../nostr-local.ts';
 import type { OpmlFeed } from '../feed/opml.ts';
 import type { KV } from '../kv.ts';
 import type { Episode, Progress, Show } from '../types.ts';
@@ -24,8 +25,18 @@ interface Started {
 
 export type FeedLoader = (feedUrl: string) => Promise<ParsedFeed>;
 
-/** A feed through the server. Which feed gets tips is never decided here: only in Boost (see TipFeeds). */
-export const loadFeedViaServer: FeedLoader = async (feedUrl) => parseFeed(await api.fetchText(feedUrl), feedUrl);
+/**
+ * A feed through the server. Which feed gets tips is never decided here: only in Boost (see TipFeeds).
+ * One past the server's own size limit (413) is too big to read even in part: FeedTooBig.
+ */
+export const loadFeedViaServer: FeedLoader = async (feedUrl) => {
+  let xml: string;
+  try { xml = await api.fetchText(feedUrl); } catch (e) {
+    if (e instanceof ApiError && e.status === 413) throw new FeedTooBig('That feed is too big');
+    throw e;
+  }
+  return parseFeed(xml, feedUrl);
+};
 
 /** Run `fn` over `items`, `limit` at a time. */
 async function pool<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -144,14 +155,20 @@ export class Library {
    * A feed was read again: what is kept of its episodes follows it. A started one may be leaving
    * the list now, and its audio address may be new (some hosts' addresses expire). An episode is
    * its id and nothing else: one with another id is another episode, however alike (a news
-   * bulletin has the same audio address every day).
+   * bulletin has the same audio address every day). One no longer in the list whose item now
+   * says no to comments (deniedItems: its audio taken away, say) says so too, saved with it.
    */
-  #follow(showKey: string, next: Episode[]): void {
+  #follow(parsed: ParsedFeed): void {
+    const showKey = parsed.show.key;
     for (const e of this.episodes[showKey] ?? []) this.#keepStarted(e);
-    const latest = new Map(next.map((e) => [e.id, e]));
+    const latest = new Map(parsed.episodes.map((e) => [e.id, e]));
+    const denied = new Set((parsed.deniedItems ?? []).map(itemKey));
     const changed = (old: Episode): Episode | undefined => {
       const now = latest.get(old.id);
-      return now && JSON.stringify(now) !== JSON.stringify(old) ? ($state.snapshot(now) as Episode) : undefined;
+      if (now) return JSON.stringify(now) !== JSON.stringify(old) ? ($state.snapshot(now) as Episode) : undefined;
+      if (old.showKey !== showKey || old.commentsOff || !denied.has(itemKey(old.guid))) return undefined;
+      const { nostrThread: _thread, ...kept } = $state.snapshot(old) as Episode;
+      return { ...kept, commentsOff: true };
     };
     for (const [id, kept] of Object.entries(this.#started)) {
       const episode = changed(kept.episode);
@@ -192,6 +209,26 @@ export class Library {
   /** Told of a feed too big to read even in part (FeedTooBig): its comments can't be checked. */
   onTooBig?: (feedUrl: string) => void;
 
+  /**
+   * A read too big to read whole (oversized) can add a no, never lift one: an episode a copy the
+   * library holds says no for (its list, Up next, Continue listening) still says no, and is among
+   * the read's denied items. Only a read of the whole feed can lift it.
+   */
+  #keepNos(parsed: ParsedFeed): ParsedFeed {
+    if (!parsed.oversized) return parsed;
+    const key = parsed.show.key;
+    const said = new Map<string, string>();
+    for (const e of [...(this.episodes[key] ?? []), ...this.queue, ...Object.values(this.#started).map((s) => s.episode)]) {
+      if (e.showKey === key && e.commentsOff) said.set(itemKey(e.guid), e.guid);
+    }
+    if (!said.size) return parsed;
+    for (const e of parsed.episodes) if (said.has(itemKey(e.guid)) && !e.commentsOff) { e.commentsOff = true; delete e.nostrThread; }
+    const denied = new Map((parsed.deniedItems ?? []).map((g) => [itemKey(g), g]));
+    for (const [k, guid] of said) if (!denied.has(k)) denied.set(k, guid);
+    parsed.deniedItems = [...denied.values()];
+    return parsed;
+  }
+
   #told(parsed: ParsedFeed): ParsedFeed {
     this.onRead?.(parsed);
     for (const listener of this.#readListeners) { try { listener(parsed); } catch { /* one listener's trouble isn't the read's */ } }
@@ -202,7 +239,7 @@ export class Library {
     let fetching = this.#fetching.get(feedUrl);
     if (!fetching) {
       fetching = this.#load(feedUrl)
-        .then((parsed) => this.#told(parsed), (e: unknown) => { if (e instanceof FeedTooBig) this.onTooBig?.(feedUrl); throw e; })
+        .then((parsed) => this.#told(this.#keepNos(parsed)), (e: unknown) => { if (e instanceof FeedTooBig) this.onTooBig?.(feedUrl); throw e; })
         .finally(() => this.#fetching.delete(feedUrl));
       this.#fetching.set(feedUrl, fetching);
     }
@@ -215,7 +252,7 @@ export class Library {
     if (this.isSubscribed(parsed.show.key)) await this.#store(parsed);
     else {
       this.#browsed.set(parsed.show.key, parsed.show);
-      this.#follow(parsed.show.key, parsed.episodes);
+      this.#follow(parsed);
       this.episodes = { ...this.episodes, [parsed.show.key]: parsed.episodes };
       this.#browse(parsed.show);
       await this.flush();
@@ -242,7 +279,7 @@ export class Library {
   /** `saveShows`: false when the caller saves the list of shows itself, once for many. */
   async #store(parsed: ParsedFeed, saveShows = true): Promise<void> {
     const key = parsed.show.key, subscribed = this.isSubscribed(key);
-    this.#follow(key, parsed.episodes);
+    this.#follow(parsed);
     this.episodes = { ...this.episodes, [key]: parsed.episodes };
     if (subscribed) this.shows = { ...this.shows, [key]: parsed.show };
     // One save: the new list, and what is kept of the episodes that are no longer in it.

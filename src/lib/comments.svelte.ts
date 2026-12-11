@@ -19,6 +19,8 @@ import { untrack } from 'svelte';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { fetchComments, rootNoteId, type Author, type Comment, type CommentTarget, type RelayReader } from './nostr/comments.ts';
 import { derivedPodcastGuid } from './feed/podcast-guid.ts';
+import type { ParsedFeed } from './feed/parse.ts';
+import { itemKey } from './nostr-local.ts';
 import { publicGuid, publicShowGuid } from './public-links.ts';
 import type { Episode, Show } from './types.ts';
 
@@ -40,6 +42,8 @@ export const RETRY_AFTER_MS = 60_000;
 const MAX_LISTED = 2000;
 /** Publishers' no, remembered per show: kept apart from (and far longer than) the listed shows. */
 const MAX_DENIALS = 10_000;
+/** Feeds too big to read whole, remembered (the oldest forgotten first). */
+const MAX_UNCHECKED = 2000;
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 /** Storage keys: each written on its own. */
@@ -48,6 +52,8 @@ export const SHOW_KEY = 'sofa-podcasts:comments:show:';
 export const LISTED_KEY = 'sofa-podcasts:comments:listed:';
 /** A read of the show's feed said socialInteract protocol="disabled" for the whole show. */
 export const PUBLISHER_OFF_KEY = 'sofa-podcasts:comments:publisherOff:';
+/** The latest read of the feed was too big to read whole: what of it was read (see Unchecked). */
+export const UNCHECKED_KEY = 'sofa-podcasts:comments:unchecked:';
 /** A development build's single record (never released): removed if found. */
 const OLD_KEY = 'sofa-podcasts:comments';
 
@@ -60,6 +66,19 @@ export type Directory = 'itunes' | 'podcastindex';
  * ready-partial: no relay finished in time, but some checked comments came (asked again later).
  */
 export type CommentsStatus = 'off' | 'show-off' | 'publisher-off' | 'unchecked' | 'unavailable' | 'loading' | 'ready' | 'ready-partial' | 'failed';
+
+/**
+ * The one gate's answer (Comments.commentsGate): comments may be asked about ('open'), the
+ * publisher said no for the whole show or for this episode, or it can't be checked.
+ */
+export type CommentsGate = 'open' | 'show-no' | 'episode-no' | 'unchecked';
+
+/**
+ * A feed's latest read was too big to read whole (ParsedFeed.oversized, or FeedTooBig): what of it
+ * was read. `show`: the show's own details weren't all read, so its no can't be checked. `read`:
+ * the episodes that were (itemKey); any other's no can't be checked.
+ */
+export interface Unchecked { show: boolean; read: ReadonlySet<string> }
 
 export interface CommentsState {
   status: CommentsStatus;
@@ -146,6 +165,7 @@ interface Lookup {
   users: number;
   controller: AbortController;
   showKey: string;
+  itemGuid: string;
   failedAt?: number;
 }
 
@@ -158,6 +178,17 @@ function writtenAt(raw: string | null): number {
     return v && typeof v.at === 'number' ? v.at : 0;
   } catch {
     return 0;
+  }
+}
+
+function uncheckedFrom(raw: string | null): Unchecked | null {
+  if (raw === null) return null;
+  try {
+    const v = JSON.parse(raw) as { show?: unknown; read?: unknown };
+    const read = Array.isArray(v.read) ? v.read.filter((k): k is string => typeof k === 'string') : [];
+    return { show: v.show !== false, read: new Set(read) };
+  } catch {
+    return { show: true, read: new Set() }; // unreadable: nothing counts as read
   }
 }
 
@@ -189,6 +220,14 @@ export class Comments {
   #profiles = new Map<string, Author | null>();
   /** Publishers' no that couldn't be saved, with when: held for the session (see notePublisher). Reactive. */
   #heldDenials = new SvelteMap<string, number>();
+  /** Feeds whose latest read was too big to read whole, by address: saved, and read back at start (see noteUnchecked). Reactive. */
+  #unchecked = new SvelteMap<string, Unchecked>();
+  /**
+   * The no's the app knows of elsewhere (Home's rows from Nostr: every feed read's no's, kept for
+   * good, by address and by the guid notes name the show by): 'show', 'episode', or null. Set by
+   * the app (ui/nostr-home.ts); consulted by the one gate (commentsGate). Reactive if it is.
+   */
+  deniedElsewhere?: (feedUrl: string, showGuid: string | undefined, itemGuid: string) => 'show' | 'episode' | null;
 
   constructor(deps: CommentsDeps) {
     this.#deps = deps;
@@ -196,6 +235,7 @@ export class Comments {
     this.enabled = this.#storedEnabled();
     this.#evict(LISTED_KEY, MAX_LISTED);
     this.#evict(PUBLISHER_OFF_KEY, MAX_DENIALS);
+    this.#evict(UNCHECKED_KEY, MAX_UNCHECKED);
     const listed: Record<string, Directory> = {};
     const allowed: Record<string, true> = {};
     const publisherOff: Record<string, true> = {};
@@ -203,6 +243,7 @@ export class Comments {
       if (key.startsWith(LISTED_KEY)) { const v = listedFrom(this.#read(key)); if (v) listed[key.slice(LISTED_KEY.length)] = v.from; }
       else if (key.startsWith(SHOW_KEY) && this.#read(key) === 'true') allowed[key.slice(SHOW_KEY.length)] = true;
       else if (key.startsWith(PUBLISHER_OFF_KEY)) publisherOff[key.slice(PUBLISHER_OFF_KEY.length)] = true;
+      else if (key.startsWith(UNCHECKED_KEY)) { const v = uncheckedFrom(this.#read(key)); if (v) this.#unchecked.set(key.slice(UNCHECKED_KEY.length), v); }
     }
     this.listed = listed;
     this.allowed = allowed;
@@ -305,7 +346,8 @@ export class Comments {
 
   /**
    * A read of the show's feed from the network: does its channel say protocol="disabled"? This
-   * record is the one word on it: kept until a later read no longer says so. Library.onRead
+   * record is the one word on it: kept until a later read of the whole feed no longer says so (a
+   * read too big to read whole may add a no, never lift one: the app's onRead). Library.onRead
    * calls this as each fetch completes; a saved read handed back (Subscribe) never does.
    */
   notePublisher(showKey: string, off: boolean): void {
@@ -361,25 +403,72 @@ export class Comments {
     return !!this.publisherOff[showKey] || this.#heldDenials.has(showKey) || this.#read(PUBLISHER_OFF_KEY + showKey) !== null;
   }
 
-  /** Has this show's publisher said no to comments (its feed, as last read)? */
   /**
-   * Feeds too big to read whole (ParsedFeed.oversized, or FeedTooBig) on their latest read this
-   * session: a publisher's no may be in the part not read, so their comments can't be checked.
-   * Not a no, and not kept: a later read that is read whole clears it. Reactive.
+   * A read of a feed from the network (Library.onRead, as each completes). Its show-wide no is
+   * the one word (notePublisher), but a read too big to read whole (oversized) may add a no,
+   * never lift one: only a read of the whole feed can. And such a read is unchecked (saved, so it
+   * holds after a restart): the episodes it kept were read whole and can be checked, any other
+   * can't, nor the whole show if its own details were cut too. A read of the whole feed clears it.
    */
-  #unchecked = new SvelteSet<string>();
-
-  /** The latest read of this feed was (`on`) or wasn't too big to read whole. */
-  noteUnchecked(showKey: string, on: boolean): void {
-    if (!showKey) return;
-    if (on) this.#unchecked.add(showKey); else this.#unchecked.delete(showKey);
+  noteRead(parsed: ParsedFeed): void {
+    const key = parsed.show.key, off = parsed.show.commentsOff === true;
+    if (off || !parsed.oversized) this.notePublisher(key, off);
+    this.noteUnchecked(key, parsed.oversized ? { show: parsed.oversized.channel, read: parsed.episodes.map((e) => e.guid) } : null);
   }
 
-  /** The latest read of this feed was too big to read whole: its comments can't be checked. */
-  feedUnchecked(showKey: string): boolean {
-    return this.#unchecked.has(showKey);
+  /**
+   * A read of the feed (`feedUrl`): too big to read whole (`part`: what of it was read), or read
+   * whole (null), which is the only thing that clears it. Saved, so it holds after a restart; one
+   * that can't be saved still holds for this session. Not a no: unchecked (see Unchecked).
+   */
+  noteUnchecked(feedUrl: string, part: { show: boolean; read: readonly string[] } | null): void {
+    if (!feedUrl) return;
+    if (!part) {
+      if (!this.#unchecked.has(feedUrl) && this.#read(UNCHECKED_KEY + feedUrl) === null) return;
+      this.#write(UNCHECKED_KEY + feedUrl, null);
+      this.#unchecked.delete(feedUrl);
+      return;
+    }
+    const read = [...new Set(part.read.map(itemKey))];
+    this.#unchecked.set(feedUrl, { show: part.show, read: new Set(read) });
+    if (this.#write(UNCHECKED_KEY + feedUrl, JSON.stringify({ at: this.#now(), show: part.show, read }))) {
+      for (const gone of this.#evict(UNCHECKED_KEY, MAX_UNCHECKED)) this.#unchecked.delete(gone);
+    }
+    this.#stopAll((l) => l.showKey === feedUrl && this.feedUnchecked(feedUrl, l.itemGuid));
   }
 
+  /**
+   * Can't this feed's no be checked (its latest read too big to read whole)? For the whole show
+   * (no `itemGuid`), or for this episode: unless it was among those read. Reactive.
+   */
+  feedUnchecked(feedUrl: string, itemGuid?: string): boolean {
+    const part = this.#unchecked.get(feedUrl);
+    if (!part) return false;
+    return part.show || (itemGuid !== undefined && !part.read.has(itemKey(itemGuid)));
+  }
+
+  /**
+   * THE ONE GATE: may comments on this episode be asked about? Every lookup (Details, and Now
+   * playing: Up next, Continue listening, all through open) and opening an episode from Home's
+   * rows from Nostr asks this, and nothing else. It consults, by the feed's address, the show's
+   * guid and the episode's guid: the publisher's no (this store), every no the app knows of
+   * elsewhere (deniedElsewhere: Home's, kept for good), the copy in hand's own no, if given, and
+   * whether the feed could be read whole (feedUnchecked). A no outweighs unchecked. Reactive.
+   */
+  commentsGate(feedUrl: string, showGuid: string | undefined, itemGuid: string, copy?: { commentsOff?: boolean }): CommentsGate {
+    if (this.#isPublisherOff(feedUrl)) return 'show-no';
+    const elsewhere = this.deniedElsewhere?.(feedUrl, showGuid, itemGuid) ?? null;
+    if (elsewhere === 'show') return 'show-no';
+    if (elsewhere === 'episode' || copy?.commentsOff) return 'episode-no';
+    return this.feedUnchecked(feedUrl, itemGuid) ? 'unchecked' : 'open';
+  }
+
+  /** The one gate, yes or no (commentsGate). */
+  mayQueryComments(feedUrl: string, showGuid: string | undefined, itemGuid: string, copy?: { commentsOff?: boolean }): boolean {
+    return this.commentsGate(feedUrl, showGuid, itemGuid, copy) === 'open';
+  }
+
+  /** Has this show's publisher said no to comments (its feed, as last read)? */
   publisherSaysNo(showKey: string): boolean {
     return this.#isPublisherOff(showKey);
   }
@@ -437,6 +526,15 @@ export class Comments {
         if (!allowed && !listed) this.#stopAll((l) => l.showKey === show);
       }
     }
+    if (key === null || key.startsWith(UNCHECKED_KEY)) {
+      const feeds = key === null ? [...new Set([...this.#unchecked.keys(), ...this.#keys().filter((k) => k.startsWith(UNCHECKED_KEY)).map((k) => k.slice(UNCHECKED_KEY.length))])] : [key.slice(UNCHECKED_KEY.length)];
+      for (const feed of feeds) {
+        const part = uncheckedFrom(this.#read(UNCHECKED_KEY + feed));
+        // A whole storage clear (key null) clears nothing here: what this tab knows still holds.
+        if (part) this.#unchecked.set(feed, part); else if (key !== null) this.#unchecked.delete(feed);
+        if (part) this.#stopAll((l) => l.showKey === feed && this.feedUnchecked(feed, l.itemGuid));
+      }
+    }
     if (key === null || key.startsWith(PUBLISHER_OFF_KEY)) {
       const shows = key === null ? [...new Set([...Object.keys(this.publisherOff), ...[...this.#lookups.values()].map((l) => l.showKey)])] : [key.slice(PUBLISHER_OFF_KEY.length)];
       for (const show of shows) {
@@ -456,19 +554,20 @@ export class Comments {
   /**
    * The comments on an episode (reactive), for a screen that shows them; call `release` when it
    * no longer does. The first ask in a session looks them up; later asks share the answer.
-   * Off, a show not allowed, the publisher's no, or nothing safe to ask: no request at all.
-   * Pass the library's latest copy of the episode (a feed read since may have said no).
+   * Off, a show not allowed, the one gate saying no or unchecked (commentsGate), or nothing safe
+   * to ask: no request at all. Pass the library's latest copy of the episode.
    */
   open(episode: Episode, show?: Show): CommentsHandle {
     const showKey = show?.key ?? episode.showKey;
     // The reactive copies, so a screen follows changes; then storage itself decides.
     if (!this.enabled || !this.#storedEnabled()) return fixed('off');
-    // The episode's own no (its item said "disabled"), or the show's. For the show, the record
-    // from the latest read of its feed is the one word: never a show copy, which may be old
-    // (and could bring back a no since lifted, or miss a newer one). Nothing outweighs it.
-    if (episode.commentsOff || this.#isPublisherOff(showKey) || this.#isPublisherOff(episode.showKey)) return fixed('publisher-off');
-    // A feed too big to read whole: a no may be in what wasn't read. Nothing is asked.
-    if (this.feedUnchecked(showKey) || this.feedUnchecked(episode.showKey)) return fixed('unchecked');
+    // The one gate, by every address the episode goes by (the show's, and its own if another).
+    // For the show, the record from the latest read of its feed is the one word: never a show
+    // copy, which may be old (and could bring back a no since lifted, or miss a newer one).
+    const showGuid = show?.podcastGuid || this.listedGuid(showKey, show);
+    const gates = [...new Set([showKey, episode.showKey])].map((feed) => this.commentsGate(feed, showGuid, episode.guid, episode));
+    if (gates.some((g) => g === 'show-no' || g === 'episode-no')) return fixed('publisher-off');
+    if (gates.includes('unchecked')) return fixed('unchecked');
     if (!this.showAllowed(showKey) || !this.#storedAllowed(showKey)) return fixed('show-off');
     // A feed with no podcast:guid of its own: a directory show's guid (stored, so as listed now).
     const target = commentTarget(episode, show, listedShowGuid(listedFrom(this.#read(LISTED_KEY + showKey)), showKey, show));
@@ -479,7 +578,7 @@ export class Comments {
       let lookup = this.#lookups.get(key);
       // Not the final word (failed, or partial): asked again a minute later.
       if ((lookup?.state.status === 'failed' || lookup?.state.status === 'ready-partial') && this.#now() - (lookup.failedAt ?? 0) >= RETRY_AFTER_MS) lookup = undefined;
-      lookup ??= this.#start(key, target, showKey);
+      lookup ??= this.#start(key, target, showKey, episode.guid);
       lookup.users++;
       const held = lookup;
       let released = false;
@@ -491,9 +590,9 @@ export class Comments {
     return (this.#deps.now ?? Date.now)();
   }
 
-  #start(key: string, target: CommentTarget, showKey: string): Lookup {
+  #start(key: string, target: CommentTarget, showKey: string, itemGuid: string): Lookup {
     const state = $state<CommentsState>({ status: 'loading', comments: [] });
-    const lookup: Lookup = { state, users: 0, controller: new AbortController(), showKey };
+    const lookup: Lookup = { state, users: 0, controller: new AbortController(), showKey, itemGuid };
     this.#lookups.set(key, lookup);
     void this.#load(key, target, lookup);
     return lookup;

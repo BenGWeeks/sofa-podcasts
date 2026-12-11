@@ -51,13 +51,13 @@ export async function openNostrShow(e: NostrEpisode, account?: string | null): P
   const nostr = { episode: e, ...(account !== undefined ? { account } : {}) };
   if (e.from === 'index' || e.listed) comments.markListed(e.feedUrl, 'podcastindex', e.showGuid);
   openShow(e.feedUrl, e.showTitle, e.image);
-  // The episode is opened only if its card could still be shown: its feed, as just read, may say
-  // no to comments on it (then the card goes too), or comments were switched off meanwhile.
-  // Every feed read tells the rows its no's itself (ui/nostr-home.ts). These cover a saved copy
-  // (the library's, perhaps from an earlier session) that says no: kept the same way.
+  // The episode is opened only if its card could still be shown: the one gate (commentsGate) may
+  // say no to comments on it (then the card goes too, kept for good), or comments were switched
+  // off meanwhile. Unchecked (a feed too big to read whole) is no no: it opens, and Details says so.
   const open = (episode: Episode, show: Show | undefined) => {
-    if (show?.commentsOff || comments.publisherSaysNo(e.feedUrl)) { nostrHome.deny(e.showGuid); app.toast('The podcaster turned comments off for that show'); return; }
-    if (episode.commentsOff) { nostrHome.deny(e.showGuid, e.itemGuid); app.toast('The podcaster turned comments off for that episode'); return; }
+    const gate = comments.commentsGate(e.feedUrl, e.showGuid, episode.guid, episode);
+    if (gate === 'show-no') { nostrHome.deny(e.showGuid); app.toast('The podcaster turned comments off for that show'); return; }
+    if (gate === 'episode-no') { nostrHome.deny(e.showGuid, e.itemGuid); app.toast('The podcaster turned comments off for that episode'); return; }
     if (!nostrHome.stillShown(e, account)) return;
     app.router.openDialog({ kind: 'episode', episode, show, nostr });
   };

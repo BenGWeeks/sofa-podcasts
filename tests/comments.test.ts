@@ -8,7 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { nip19 } from 'nostr-tools';
 import type { Filter } from 'nostr-tools/filter';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
-import { Comments, ENABLED_KEY, FALLBACK_RELAYS, LISTED_KEY, PUBLISHER_OFF_KEY, RETRY_AFTER_MS, SHOW_KEY, commentTarget, readRelays, type CommentsStorage } from '../src/lib/comments.svelte.ts';
+import { Comments, ENABLED_KEY, FALLBACK_RELAYS, LISTED_KEY, PUBLISHER_OFF_KEY, RETRY_AFTER_MS, SHOW_KEY, UNCHECKED_KEY, commentTarget, readRelays, type CommentsStorage } from '../src/lib/comments.svelte.ts';
 import { memoryKV } from '../src/lib/kv.ts';
 import { Library } from '../src/lib/library/library.svelte.ts';
 import { parseFeed } from '../src/lib/feed/parse.ts';
@@ -1310,6 +1310,138 @@ describe('the publisher’s no, through the library (browsed shows)', () => {
     expect(c.open(kept, show).state.status).toBe('publisher-off');
     await settle();
     expect(FakeSocket.all).toHaveLength(0);
+  });
+});
+
+describe('the one gate, partial reads and unchecked feeds (too big to read whole)', () => {
+  const BIG_URL = 'https://big.example.com/feed.xml';
+  const relays = () => ['wss://relay.example.com'];
+  /**
+   * 260 episodes of ~20 kB: past MAX_FEED_CHARS, so the last dozen or so are cut. `tailNo`: the
+   * show's own no after a long tail, which is cut too.
+   */
+  const bigFeed = ({ tailNo = false } = {}) => `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Big</title><podcast:guid>${SHOW_GUID}</podcast:guid>${
+    Array.from({ length: 260 }, (_, i) => `<item><title>E${i}</title><guid>big-${i}</guid><description>${'x'.repeat(20_000)}</description><enclosure url="https://big.example.com/${i}.mp3" type="audio/mpeg" length="1"/></item>`).join('')
+  }${tailNo ? `<description>${'y'.repeat(150_000)}</description><podcast:socialInteract protocol="disabled"/>` : ''}</channel></rss>`;
+  /** The same show, small: read whole. `itemNo`: big-0 says no. */
+  const smallFeed = ({ showNo = false, itemNo = false } = {}) => `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Big</title><podcast:guid>${SHOW_GUID}</podcast:guid>${showNo ? '<podcast:socialInteract protocol="disabled"/>' : ''}<item><title>E0</title><guid>big-0</guid>${itemNo ? '<podcast:socialInteract protocol="disabled"/>' : ''}<enclosure url="https://big.example.com/0.mp3" type="audio/mpeg" length="1"/></item></channel></rss>`;
+  const bigShow = { ...SHOW, key: BIG_URL, feedUrl: BIG_URL };
+  const store = (storage: MemoryStorage, reader: RelayReader) => {
+    const c = new Comments({ storage, relays, reader });
+    c.markListed(BIG_URL, 'podcastindex');
+    return c;
+  };
+
+  it('a partial read keeps a saved show-wide no: only a read of the whole feed lifts it', async () => {
+    const storage = new MemoryStorage(), reader = new FakeReader();
+    new Comments({ storage, relays, reader }).notePublisher(BIG_URL, true); // an earlier session heard it
+    const c = store(storage, reader);
+    let xml = bigFeed({ tailNo: true });
+    const library = new Library(memoryKV(), async (url) => parseFeed(xml, url));
+    library.onRead = (parsed) => c.noteRead(parsed);
+    const parsed = await library.openShow(BIG_URL);
+    expect(parsed.oversized).toEqual({ channel: true });
+    expect(parsed.show.commentsOff).toBeUndefined(); // its no was in what was cut
+    expect(c.publisherSaysNo(BIG_URL)).toBe(true);
+    expect(c.open(library.latest(parsed.episodes[0]!), library.show(BIG_URL)).state.status).toBe('publisher-off');
+    // Nor a partial read whose show details were all read (no no in them): still partial.
+    xml = bigFeed();
+    expect((await library.openShow(BIG_URL)).oversized).toEqual({ channel: false });
+    expect(c.publisherSaysNo(BIG_URL)).toBe(true);
+    await settle();
+    expect(reader.asked).toHaveLength(0);
+    // Read whole, without the no: lifted.
+    xml = smallFeed();
+    await library.openShow(BIG_URL);
+    expect(c.publisherSaysNo(BIG_URL)).toBe(false);
+  });
+
+  it('a partial read never lifts an episode’s no a kept copy says: only a read of the whole feed does', async () => {
+    let read = () => parseFeed(smallFeed({ itemNo: true }), BIG_URL);
+    const library = new Library(memoryKV(), async () => read());
+    const first = await library.openShow(BIG_URL);
+    const episode = first.episodes[0]!;
+    library.addToQueue(episode);
+    expect(library.latest(episode).commentsOff).toBe(true);
+    // A partial read (as if cut) in which big-0 no longer says no.
+    read = () => ({ ...parseFeed(smallFeed(), BIG_URL), oversized: { channel: false } });
+    const partial = await library.openShow(BIG_URL);
+    expect(partial.episodes[0]!.commentsOff).toBe(true);
+    expect(partial.deniedItems).toEqual(['big-0']);
+    expect(library.latest(episode).commentsOff).toBe(true);
+    expect(library.queue[0]!.commentsOff).toBe(true);
+    read = () => parseFeed(smallFeed(), BIG_URL);
+    await library.openShow(BIG_URL);
+    expect(library.latest(episode).commentsOff).toBeUndefined();
+    expect(library.queue[0]!.commentsOff).toBeUndefined();
+  });
+
+  it('unchecked is saved: after a restart, Continue listening asks nothing; a read of the whole feed clears it', async () => {
+    const storage = new MemoryStorage(), kv = memoryKV(), reader = new FakeReader();
+    const c1 = store(storage, reader);
+    const lib1 = new Library(kv, async (url) => parseFeed(bigFeed({ tailNo: true }), url));
+    lib1.onRead = (parsed) => c1.noteRead(parsed);
+    await lib1.load();
+    const parsed = await lib1.openShow(BIG_URL); // not subscribed
+    const episode = parsed.episodes[0]!;
+    lib1.updateProgress(episode, 60, 600);
+    await lib1.flush();
+    expect(c1.open(lib1.latest(episode), lib1.show(BIG_URL)).state.status).toBe('unchecked');
+    // A restart: the library and the store as saved, and no feed read.
+    const lib2 = new Library(kv, async () => { throw new Error('not read'); });
+    await lib2.load();
+    const c2 = new Comments({ storage, relays, reader });
+    const resumed = lib2.continueListening[0]!;
+    expect(resumed.id).toBe(episode.id);
+    expect(c2.feedUnchecked(BIG_URL)).toBe(true);
+    expect(c2.mayQueryComments(BIG_URL, SHOW_GUID, resumed.guid)).toBe(false);
+    expect(c2.open(lib2.latest(resumed), lib2.show(resumed.showKey)).state.status).toBe('unchecked');
+    await settle();
+    expect(reader.asked).toHaveLength(0);
+    c2.noteRead(parseFeed(smallFeed(), BIG_URL));
+    expect(c2.feedUnchecked(BIG_URL)).toBe(false);
+    expect(storage.getItem(UNCHECKED_KEY + BIG_URL)).toBeNull();
+  });
+
+  it('the narrower rule: an episode in the part read still gets comments; one cut, or every one when the show’s details were cut, can’t be checked', async () => {
+    const reader = new FakeReader([sign(alice, 1, [['i', 'podcast:item:guid:big-0'], ['i', FEED]], 'Hi')]);
+    const c = store(new MemoryStorage(), reader);
+    const parsed = parseFeed(bigFeed(), BIG_URL);
+    expect(parsed.oversized).toEqual({ channel: false });
+    c.noteRead(parsed);
+    const kept = parsed.episodes[0]!;
+    expect(kept.guid).toBe('big-0');
+    expect(c.mayQueryComments(BIG_URL, SHOW_GUID, 'big-0')).toBe(true);
+    const handle = c.open(kept, parsed.show);
+    expect(handle.state.status).toBe('loading');
+    await settle();
+    expect(handle.state.status).toBe('ready');
+    expect(handle.state.comments.map((x) => x.text)).toEqual(['Hi']);
+    expect(reader.asked.length).toBeGreaterThan(0);
+    // One cut from the end (a copy kept from before, say): not read, so not checked.
+    expect(parsed.episodes.some((e) => e.guid === 'big-259')).toBe(false);
+    expect(c.open(ep('big-259', {}, bigShow), bigShow).state.status).toBe('unchecked');
+    // The show's own details cut too: none can be checked, the one read included.
+    c.noteRead(parseFeed(bigFeed({ tailNo: true }), BIG_URL));
+    expect(c.open(ep('big-1', {}, bigShow), bigShow).state.status).toBe('unchecked');
+  });
+
+  it('the one gate: a no kept elsewhere (Home’s, deniedElsewhere) stops every lookup, whatever copy is in hand', async () => {
+    const reader = new FakeReader();
+    const c = store(new MemoryStorage(), reader);
+    const asked: unknown[][] = [];
+    let said: 'show' | 'episode' | null = 'episode';
+    c.deniedElsewhere = (...args) => { asked.push(args); return said; };
+    expect(c.commentsGate(BIG_URL, SHOW_GUID, 'big-0')).toBe('episode-no');
+    expect(c.open(ep('big-0', {}, bigShow), bigShow).state.status).toBe('publisher-off');
+    expect(asked).toContainEqual([BIG_URL, SHOW_GUID, 'big-0']); // by the feed, the show's guid, and the episode's
+    said = 'show';
+    expect(c.commentsGate(BIG_URL, SHOW_GUID, 'big-0')).toBe('show-no');
+    said = null;
+    expect(c.commentsGate(BIG_URL, SHOW_GUID, 'big-0', { commentsOff: true })).toBe('episode-no'); // the copy in hand's own no
+    expect(c.commentsGate(BIG_URL, SHOW_GUID, 'big-0')).toBe('open');
+    await settle();
+    expect(reader.asked).toHaveLength(0);
   });
 });
 
