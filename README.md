@@ -206,7 +206,9 @@ there is no budget for this: every payment is approved on the phone.
     parsed as received as XML, so well-formed XML keeps its exact meaning. If it isn't well-formed,
     there is one repair, the same one the show page makes first: an `&` that starts no entity is
     escaped, and the text is parsed again. A feed that declares entities of its own (`<!ENTITY`
-    anywhere) is never repaired: not well-formed, it pays nothing. Any error then (an undeclared
+    anywhere) is never repaired: not well-formed, it pays nothing. The repair passes over processing
+    instructions, comments and CDATA whole, as they are; one left open fails it, and the repaired
+    text, with every `amp;` it put in taken out, must be the text as received, exactly. Any error then (an undeclared
     prefix, an entity XML doesn't know, even whitespace before the declaration) and nothing is
     paid. No HTML recovery, no other repairs.
   - Names are exact: `podcast:value` and `podcast:valueRecipient` count only in the namespace

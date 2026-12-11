@@ -74,27 +74,56 @@ const NAME_CHAR = `${NAME_START}\\-.0-9\\xB7\\u0300-\\u036F\\u203F-\\u2040`;
  */
 const BARE_AMPERSAND = new RegExp(`&(?!(?:[${NAME_START}][${NAME_CHAR}]*|#\\d+|#x[0-9A-Fa-f]+);)`, 'gu');
 
+/** What may hold a bare "&" as it is, and what ends it: a processing instruction, a comment, CDATA. */
+const KEPT_AS_IS = [['<?', '?>'], ['<!--', '-->'], ['<![CDATA[', ']]>']] as const;
+
+/** A repair (repairAmpersands): the text, where "amp;" was put in it, and whether it got to the end. */
+export interface AmpersandRepair {
+  text: string;
+  /** Offsets in `text` of each "amp;" put in (each just after the "&" it escapes), in order. */
+  inserted: number[];
+  /** False when a processing instruction, comment or CDATA never closes: the rest is left as it is. */
+  complete: boolean;
+}
+
 /**
  * Every "&" that starts no entity written as "&amp;": the commonest reason a feed isn't
- * well-formed ("Arts & Culture"), so it is still read as XML (namespaces, CDATA and all). Not
- * inside CDATA or comments, which may hold a bare "&" as it is. One pass: an unclosed CDATA or
- * comment ends it (the rest is left as it is, and the XML reader refuses it).
+ * well-formed ("Arts & Culture"), so it is still read as XML (namespaces, CDATA and all). One
+ * pass, left to right: at each "<", what starts there is looked at, and a processing instruction
+ * ("<?" to "?>"), a comment ("<!--" to "-->") or CDATA ("<![CDATA[" to "]]>") is passed over
+ * whole, as it is (whatever it holds, "<!--" in a processing instruction included). Only an "&"
+ * outside those is considered. One that never closes ends it: the rest is left as it is
+ * (incomplete), and the XML reader refuses it.
  */
-export function escapeBareAmpersands(source: string): string {
-  let out = '', at = 0, cdata = -2, comment = -2;
+export function repairAmpersands(source: string): AmpersandRepair {
+  let out = '', from = 0, pos = 0;
+  const inserted: number[] = [];
+  const escape = (text: string) => {
+    let last = 0;
+    for (const m of text.matchAll(BARE_AMPERSAND)) {
+      out += text.slice(last, m.index + 1);
+      inserted.push(out.length);
+      out += 'amp;';
+      last = m.index + 1;
+    }
+    out += text.slice(last);
+  };
   for (;;) {
-    // The next of each is looked for again only once passed: each is searched for once, in all.
-    if (cdata !== -1 && cdata < at) cdata = source.indexOf('<![CDATA[', at);
-    if (comment !== -1 && comment < at) comment = source.indexOf('<!--', at);
-    const next = cdata < 0 ? comment : comment < 0 ? cdata : Math.min(cdata, comment);
-    if (next < 0) return out + source.slice(at).replace(BARE_AMPERSAND, '&amp;');
-    const isCdata = next === cdata;
-    const close = source.indexOf(isCdata ? ']]>' : '-->', next + (isCdata ? 9 : 4));
-    out += source.slice(at, next).replace(BARE_AMPERSAND, '&amp;');
-    if (close < 0) return out + source.slice(next);
-    at = close + 3;
-    out += source.slice(next, at);
+    const lt = source.indexOf('<', pos);
+    if (lt < 0) { escape(source.slice(from)); return { text: out, inserted, complete: true }; }
+    const span = KEPT_AS_IS.find(([open]) => source.startsWith(open, lt));
+    if (!span) { pos = lt + 1; continue; }
+    escape(source.slice(from, lt));
+    const close = source.indexOf(span[1], lt + span[0].length);
+    if (close < 0) { out += source.slice(lt); return { text: out, inserted, complete: false }; }
+    from = pos = close + span[1].length;
+    out += source.slice(lt, from);
   }
+}
+
+/** The text repairAmpersands makes. */
+export function escapeBareAmpersands(source: string): string {
+  return repairAmpersands(source).text;
 }
 
 /**

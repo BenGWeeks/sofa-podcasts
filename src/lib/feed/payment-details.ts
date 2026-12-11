@@ -7,7 +7,8 @@
  *   declared entities included). Not well-formed: the one repair, so a boost reads what the show
  *   page does, is the library's first (xml.ts, parseXml): an "&" that starts no entity escaped,
  *   and parsed again, never in a feed that declares entities of its own (`<!ENTITY`: a split or
- *   an address could turn on one). Any error then, and nothing is paid (no HTML recovery, no
+ *   an address could turn on one), nor one with a processing instruction, comment or CDATA left
+ *   open, and only if the repair is the text as received with "amp;" put in, nothing else. Any error then, and nothing is paid (no HTML recovery, no
  *   other repairs, not even leading whitespace trimmed);
  * - names are exact: an `rss` root and its one `channel`, and an item's `guid` and `enclosure`, in
  *   no namespace; a `value` and its `valueRecipient`s in the podcast namespace, exactly
@@ -35,7 +36,7 @@
  */
 import { MAX_FEED_CHARS, MAX_GUID } from './parse.ts';
 import { channelGuidOf, named, namedPodcast, PODCAST_NS, rssChannel } from './strict.ts';
-import { escapeBareAmpersands } from './xml.ts';
+import { repairAmpersands, type AmpersandRepair } from './xml.ts';
 import type { TipFeed } from './tip-feeds.ts';
 import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../value.ts';
 
@@ -100,6 +101,17 @@ function readBlock(el: Element): ValueBlock | null {
   return cleanValueBlock({ type: a(el, 'type'), method: a(el, 'method'), suggested: a(el, 'suggested'), recipients, format: VALUE_FORMAT });
 }
 
+/** The repair, with every "amp;" it put in taken out again, is the text as received, exactly. */
+export function onlyEscaped(repair: AmpersandRepair, xml: string): boolean {
+  let back = '', at = 0;
+  for (const k of repair.inserted) {
+    if (k < at || repair.text[k - 1] !== '&' || !repair.text.startsWith('amp;', k)) return false;
+    back += repair.text.slice(at, k);
+    at = k + 4;
+  }
+  return back + repair.text.slice(at) === xml;
+}
+
 /** The one channel of a well-formed RSS document, else why not. */
 function channelOf(xml: string): Element | 'not-xml' | 'not-a-feed' {
   const failed = (d: Document) => d.getElementsByTagName('parsererror').length > 0;
@@ -109,9 +121,11 @@ function channelOf(xml: string): Element | 'not-xml' | 'not-a-feed' {
     // an address says could turn on one. Only the predefined five and numeric references are
     // left, which the repair tells from a bare "&" exactly.
     if (/<!ENTITY/i.test(xml)) return 'not-xml';
-    const escaped = escapeBareAmpersands(xml);
-    if (escaped === xml) return 'not-xml';
-    doc = new DOMParser().parseFromString(escaped, 'application/xml');
+    const repair = repairAmpersands(xml);
+    // A processing instruction, comment or CDATA left open is a failed repair; and what was read
+    // must be the text as received with "amp;" put in, nothing else (checked again, here).
+    if (!repair.complete || !repair.inserted.length || !onlyEscaped(repair, xml)) return 'not-xml';
+    doc = new DOMParser().parseFromString(repair.text, 'application/xml');
     if (failed(doc)) return 'not-xml';
   }
   return rssChannel(doc) ?? 'not-a-feed';

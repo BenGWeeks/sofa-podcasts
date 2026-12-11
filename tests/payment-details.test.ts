@@ -4,7 +4,7 @@
 // The reviewers' cases.
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_EPISODES, MAX_GUID, parseFeed } from '../src/lib/feed/parse.ts';
-import { episodeDetails, paymentDetails, readPaymentFeed, sameFeed, type FeedRead } from '../src/lib/feed/payment-details.ts';
+import { episodeDetails, onlyEscaped, paymentDetails, readPaymentFeed, sameFeed, type FeedRead } from '../src/lib/feed/payment-details.ts';
 
 const FEED_URL = 'https://example.com/feed';
 const NS = 'https://podcastindex.org/namespace/1.0';
@@ -148,6 +148,34 @@ describe('the episode’s payment details, read strictly', () => {
     // Well-formed (“Tom &amp; Jerry”): read as received, in Boost too.
     const boost = paymentDetails(declared('Tom &amp; Jerry'), opened('interview'));
     expect(boost.found && splits(boost.value)).toEqual(want);
+  });
+
+  it('GPT’s replay: a “<!--” inside a processing instruction, then CDATA holding “-->”: the CDATA kept exactly, so two items with guid “draft --> R&D” are still two (ambiguous: nothing paid)', () => {
+    const PI = '<?sofa-note keep <!-- out ?>';
+    const guid = '<![CDATA[draft --> R&D]]>';
+    const withPi = (items: string) => feed(items, { title: 'Tom & Jerry' }).replace('?><rss', `?>${PI}<rss`);
+    expect(paymentDetails(withPi(item(guid, GUEST, 1) + item(guid, '', 2)), opened('draft --> R&D', 1))).toEqual({ found: false, reason: 'ambiguous' });
+    // One such item: found by its guid as written, and paid as the show page reads it.
+    const one = withPi(item(guid, GUEST, 1));
+    expect(addressOf(paymentDetails(one, opened('draft --> R&D', 1)))).toEqual(['guest@pay.example.com']);
+    expect(parseFeed(one, FEED_URL).episodes[0]?.guid).toBe('draft --> R&D');
+  });
+
+  it('belt and braces: a repair is used only if taking out every “amp;” it put in gives the text as received, exactly', async () => {
+    const { repairAmpersands } = await import('../src/lib/feed/xml.ts');
+    const xml = '<t>Tom & Jerry</t><![CDATA[R&D]]><u>R & B</u>';
+    const repair = repairAmpersands(xml);
+    expect(onlyEscaped(repair, xml)).toBe(true);
+    expect(onlyEscaped({ ...repair, text: repair.text.replace('R&D', 'R&amp;D') }, xml)).toBe(false); // changed elsewhere
+    expect(onlyEscaped({ ...repair, inserted: [repair.inserted[0]! + 1, ...repair.inserted.slice(1)] }, xml)).toBe(false); // not where it says
+    expect(onlyEscaped({ ...repair, inserted: repair.inserted.slice(1) }, xml)).toBe(false); // one not said
+  });
+
+  it('a processing instruction, comment or CDATA left open: the repair failed, so nothing is paid', () => {
+    for (const open of ['<?never closed', '<!-- never closed', '<![CDATA[never closed']) {
+      const xml = feed(item('g', GUEST), { title: 'Tom & Jerry' }).replace('</channel>', `${open}</channel>`);
+      expect(paymentDetails(xml, opened('g'))).toEqual({ found: false, reason: 'not-xml' });
+    }
   });
 
   it('a bare & (“Tom & Jerry”, “R&B”): not well-formed, so escaped and read again, as the show page does: Boost finds the same recipients', () => {

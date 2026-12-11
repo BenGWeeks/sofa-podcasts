@@ -674,9 +674,26 @@ describe('the rows', () => {
     expect(escapeBareAmpersands('&حصة٢; &x\u{10000}; &a×b; &a÷; &\u2000;')).toBe('&حصة٢; &x\u{10000}; &amp;a×b; &amp;a÷; &amp;\u2000;');
   });
 
-  it('the ampersand escaper is linear: a megabyte of “&”, of “&a”, of unclosed CDATA, of comments before a far CDATA', async () => {
+  it('the ampersand escaper, left to right: a processing instruction is passed over whole (its “<!--” is no comment), so CDATA after it is kept exactly', async () => {
+    const { escapeBareAmpersands, repairAmpersands } = await import('../src/lib/feed/xml.ts');
+    const pi = '<?xml-stylesheet href="a?x=1&y=2"?>';
+    expect(escapeBareAmpersands(`${pi}<t>R & D</t>`)).toBe(`${pi}<t>R &amp; D</t>`);
+    // GPT's replay: "<!--" inside a processing instruction, "-->" inside CDATA after it.
+    expect(escapeBareAmpersands('<?note keep <!-- out ?><t>Tom & Jerry</t><g><![CDATA[draft --> R&D]]></g> & <!-- a & b --> &')).toBe(
+      '<?note keep <!-- out ?><t>Tom &amp; Jerry</t><g><![CDATA[draft --> R&D]]></g> &amp; <!-- a & b --> &amp;');
+    // Each span ends at its own closer only: "?>" in a comment or CDATA closes nothing.
+    expect(escapeBareAmpersands('<!-- ?> & --> & <![CDATA[ ?> --> & ]]> &')).toBe('<!-- ?> & --> &amp; <![CDATA[ ?> --> & ]]> &amp;');
+    // One left open: the rest as it is, and said so; where "amp;" went, said too.
+    for (const open of ['<?pi & ', '<!-- & ', '<![CDATA[ & ']) {
+      expect(repairAmpersands(`a & ${open}b & c`)).toEqual({ text: `a &amp; ${open}b & c`, inserted: [3], complete: false });
+    }
+    expect(repairAmpersands('& x &')).toEqual({ text: '&amp; x &amp;', inserted: [1, 9], complete: true });
+  });
+
+  it('the ampersand escaper is linear: a megabyte of “&”, of “&a”, of unclosed CDATA, of comments before a far CDATA, of “<?” and “<!--” openers', async () => {
     const { escapeBareAmpersands } = await import('../src/lib/feed/xml.ts');
-    for (const junk of ['&'.repeat(1_000_000), '&a'.repeat(500_000), '<![CDATA['.repeat(110_000), `${'<!--x-->'.repeat(125_000)}<![CDATA[&]]>`, `&${'a'.repeat(1_000_000)}`]) {
+    for (const junk of ['&'.repeat(1_000_000), '&a'.repeat(500_000), '<![CDATA['.repeat(110_000), `${'<!--x-->'.repeat(125_000)}<![CDATA[&]]>`, `&${'a'.repeat(1_000_000)}`,
+      '<?'.repeat(500_000), '<!--'.repeat(250_000), '<?<!--'.repeat(170_000), '<'.repeat(1_000_000), '<!-'.repeat(340_000), `${'<?x?>&'.repeat(170_000)}`, `${'<!---->&'.repeat(125_000)}`]) {
       const t = performance.now();
       escapeBareAmpersands(junk);
       expect(performance.now() - t).toBeLessThan(1000);
