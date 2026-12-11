@@ -160,8 +160,9 @@ export class Library {
    */
   #follow(parsed: ParsedFeed): void {
     const showKey = parsed.show.key;
-    for (const e of this.episodes[showKey] ?? []) this.#keepStarted(e);
     const latest = new Map(parsed.episodes.map((e) => [e.id, e]));
+    this.#correctIds(showKey, parsed.episodes, latest);
+    for (const e of this.episodes[showKey] ?? []) this.#keepStarted(e);
     const denied = new Set((parsed.deniedItems ?? []).map(itemKey));
     const changed = (old: Episode): Episode | undefined => {
       const now = latest.get(old.id);
@@ -177,6 +178,40 @@ export class Library {
       this.#unsaved.started.add(id);
     }
     if (this.queue.some(changed)) this.#setQueue(this.queue.map((e) => changed(e) ?? e));
+  }
+
+  /**
+   * An id corrected: an episode saved under its audio address (the id when no guid of it was read,
+   * as an earlier version read some broken feeds) whose read now finds its own guid. What is saved
+   * under the old id (progress, Continue listening, Up next) moves to the new one, merged with
+   * anything already there (the later progress; Up next once), so the same recording is never
+   * two episodes. Not when another episode in the feed really is known by that address.
+   */
+  #correctIds(showKey: string, next: Episode[], latest: Map<string, Episode>): void {
+    for (const e of next) {
+      const old = `${showKey}\u0001${e.enclosure.url}`;
+      if (old === e.id || latest.has(old)) continue;
+      const heard = this.progress[old];
+      if (heard) {
+        const now = this.progress[e.id];
+        if (!now || heard.updatedAt > now.updatedAt) this.progress[e.id] = heard;
+        delete this.progress[old];
+        this.#unsaved.progress.add(old).add(e.id);
+      }
+      const kept = this.#started[old];
+      if (kept) {
+        this.#dropStarted(old);
+        if (!(e.id in this.#started)) {
+          this.#started = { ...this.#started, [e.id]: { ...kept, episode: $state.snapshot(e) as Episode } };
+          this.#unsaved.started.add(e.id);
+        }
+      }
+      if (this.isQueued(old)) {
+        const fresh = $state.snapshot(e) as Episode;
+        const queued = this.isQueued(e.id);
+        this.#setQueue(this.queue.flatMap((q) => (q.id !== old ? [q] : queued ? [] : [fresh])));
+      }
+    }
   }
 
   /** The episode as its feed last had it: what a button, a dialog or Up next holds may be older. */

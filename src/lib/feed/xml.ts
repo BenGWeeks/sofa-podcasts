@@ -47,6 +47,8 @@ function failed(doc: Document): boolean {
 }
 
 const MAX_MISSING_PREFIXES = 40;
+/** The namespace a prefix the feed never declared is given (declareMissingPrefixes), followed by the prefix. */
+export const UNDECLARED_NS = 'urn:undeclared:';
 
 /** Declare prefixes a feed uses without declaring (a common mistake), on its root element. */
 export function declareMissingPrefixes(source: string): string {
@@ -58,7 +60,7 @@ export function declareMissingPrefixes(source: string): string {
     if (missing.size >= MAX_MISSING_PREFIXES) break; // no real feed; the lenient parser can have it
   }
   if (!missing.size) return source;
-  const decls = [...missing].map((p) => ` xmlns:${p}="${(NS as Record<string, readonly string[]>)[p]?.[0] ?? `urn:undeclared:${p}`}"`).join('');
+  const decls = [...missing].map((p) => ` xmlns:${p}="${(NS as Record<string, readonly string[]>)[p]?.[0] ?? `${UNDECLARED_NS}${p}`}"`).join('');
   return source.replace(/<(rss|opml|feed|rdf:RDF)\b/, (m) => m + decls);
 }
 

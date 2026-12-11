@@ -110,12 +110,28 @@ describe('the episode’s payment details, read strictly', () => {
     expect(paymentDetails(`\n  ${feed(item('g', GUEST))}`, opened('g'))).toEqual({ found: false, reason: 'not-xml' });
   });
 
-  it('an unescaped & in the show title: not XML, so nothing (the library still reads it leniently)', () => {
+  it('an entity XML doesn’t know (&nbsp;) in the show title: not XML, so nothing (the library still reads it leniently)', () => {
     for (const guest of [GUEST, BROKEN_GUEST]) {
-      const xml = feed(item('g', guest), { title: 'Tom & Jerry' });
+      const xml = feed(item('g', guest), { title: 'Tom&nbsp;Jerry' });
       expect(paymentDetails(xml, opened('g'))).toEqual({ found: false, reason: 'not-xml' });
       expect(parseFeed(xml, FEED_URL).episodes).toHaveLength(1);
     }
+  });
+
+  it('a bare & (“Tom & Jerry”, “R&B”): escaped first, as the show page reads it, so Boost finds the same recipients', () => {
+    const xml = feed(item('g', GUEST, 1, '<description>R&B and more</description>') + item('p', '', 2), { title: 'Tom & Jerry' });
+    const page = parseFeed(xml, FEED_URL);
+    const pageOf = (guid: string) => (page.episodes.find((e) => e.guid === guid)?.value ?? page.show.value)?.recipients.map((x) => x.address);
+    expect(pageOf('g')).toEqual(['guest@pay.example.com']);
+    expect(pageOf('p')).toEqual(['host@pay.example.com']);
+    expect(addressOf(paymentDetails(xml, opened('g', 1)))).toEqual(pageOf('g'));
+    expect(addressOf(paymentDetails(xml, opened('p', 2)))).toEqual(pageOf('p'));
+    const read = readPaymentFeed({ xml, finalUrl: FEED_URL });
+    expect(typeof read === 'string' ? read : read.title).toBe('Tom & Jerry');
+    // A bare & in CDATA is the CDATA's, as ever; a valid entity is left as it is.
+    const kept = feed(item('g', GUEST), { title: '<![CDATA[Tom & Jerry]]> &amp; friends' });
+    expect(addressOf(paymentDetails(kept, opened('g')))).toEqual(['guest@pay.example.com']);
+    expect((readPaymentFeed({ xml: kept, finalUrl: FEED_URL }) as FeedRead).title).toBe('Tom & Jerry & friends');
   });
 
   it('two guids that share their first 1,000 characters: a saved guid that may have been cut short never picks one', () => {
@@ -189,7 +205,7 @@ describe('only from the feed the owner confirmed', () => {
     parse.mockRestore();
     expect(readPaymentFeed({ xml: showA, finalUrl: 'http://a.example.com/feed.xml' })).toBe('not-https');
     expect(readPaymentFeed({ xml: showA, finalUrl: '' })).toBe('not-https');
-    expect(readPaymentFeed({ xml: showA.replace('<channel>', '<channel>&'), finalUrl: A })).toBe('not-xml');
+    expect(readPaymentFeed({ xml: showA.replace('<channel>', '<channel>&nbsp;'), finalUrl: A })).toBe('not-xml');
     expect(readPaymentFeed({ xml: '<?xml version="1.0"?><feed/>', finalUrl: A })).toBe('not-a-feed');
   });
 

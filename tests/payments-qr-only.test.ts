@@ -89,8 +89,8 @@ describe('QR boosts unlocked, the wallet locked', () => {
     await noCode();
   });
 
-  it('an unescaped & in the show title: no code at all (the guest’s block can’t be read for sure)', async () => {
-    await boost(undefined, feedXml(GUEST, HOST).replace('<title>Show</title>', '<title>Tom & Jerry</title>'), SHOW);
+  it('an entity XML doesn’t know in the show title (not well-formed): no code at all (the guest’s block can’t be read for sure)', async () => {
+    await boost(undefined, feedXml(GUEST, HOST).replace('<title>Show</title>', '<title>Tom&nbsp;Jerry</title>'), SHOW);
     expect(text()).toContain('Couldn’t check this episode’s payment details. Try again.');
     expect(document.querySelector('[data-key="boost-qr"]')).toBeNull();
     expect(asked.filter((x) => x.includes('/api/qr'))).toEqual([]);

@@ -203,8 +203,10 @@ there is no budget for this: every payment is approved on the phone.
     declaration, `<?xml` and whitespace at the very start, naming UTF-8 or no encoding; a
     Content-Type, read structurally, with one readable `charset` of utf-8 or none, and only one
     Content-Type field, and fewer header fields than the server collects), decoded strictly. It is then
-    parsed exactly as received as XML: any error (an unescaped `&`, an undeclared prefix, even
-    whitespace before the declaration) and nothing is paid. No HTML recovery, no repairs.
+    parsed as received as XML, with one exception: an `&` that starts no entity is escaped first,
+    exactly as the show page reads feeds, so a boost reads the same bytes. Any error (an undeclared
+    prefix, an entity XML doesn't know, even whitespace before the declaration) and nothing is
+    paid. No HTML recovery, no other repairs.
   - Names are exact: `podcast:value` and `podcast:valueRecipient` count only in the namespace
     `https://podcastindex.org/namespace/1.0`, or the GitHub address the spec gave first
     (`https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md`, which older

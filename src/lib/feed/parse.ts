@@ -6,7 +6,7 @@ import { UNTITLED_EPISODE, untitledFlag } from '../../../shared/api.ts';
 import type { Episode, Show, TranscriptLink } from '../types.ts';
 import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../value.ts';
 import { namedPodcast } from './strict.ts';
-import { attr, child, children, isNamed, parseXml, plainText, safeUrl, text } from './xml.ts';
+import { attr, child, children, isNamed, parseXml, plainText, safeUrl, text, UNDECLARED_NS } from './xml.ts';
 import { itemKey } from '../nostr-local.ts';
 
 export class FeedError extends Error {}
@@ -200,8 +200,19 @@ const anyPrefix = (el: Element, local: string): boolean => {
   return name === local || (name.endsWith(`:${local}`) && name.indexOf(':') === name.length - local.length - 1);
 };
 
-/** A podcast:socialInteract; recovered, by its name alone (any prefix). */
-const isSocialInteract = (el: Element, recovered: boolean): boolean => isNamed(el, 'podcast', 'socialInteract') || (recovered && anyPrefix(el, 'socialinteract'));
+/** A prefix the feed used without declaring it, given a namespace by the XML retry (xml.ts, declareMissingPrefixes). */
+const undeclared = (el: Element): boolean => (el.namespaceURI ?? '').startsWith(UNDECLARED_NS);
+
+/**
+ * podcast:`name`, or, read the cautious way, by its name alone under any prefix: recovered (HTML
+ * has no namespaces), or under a prefix the feed never declared ("pc:socialInteract" with no
+ * xmlns:pc, which the XML retry binds to urn:undeclared:pc). The no's, live items and the show's guid.
+ */
+const isPodcast = (el: Element, name: string, recovered: boolean): boolean =>
+  isNamed(el, 'podcast', name) || ((recovered || undeclared(el)) && anyPrefix(el, name.toLowerCase()));
+
+/** A podcast:socialInteract (isPodcast). */
+const isSocialInteract = (el: Element, recovered: boolean): boolean => isPodcast(el, 'socialInteract', recovered);
 
 /**
  * For each element under `channel`: the nearest <item> or podcast <liveItem> it is in, or null.
@@ -210,7 +221,7 @@ const isSocialInteract = (el: Element, recovered: boolean): boolean => isNamed(e
  */
 function holders(channel: Element, recovered: boolean): (el: Element) => Element | null {
   const known = new Map<Element, Element | null>();
-  const isHolder = (el: Element) => isNamed(el, '', 'item') || isNamed(el, 'podcast', 'liveItem') || (recovered && anyPrefix(el, 'liveitem'));
+  const isHolder = (el: Element) => isNamed(el, '', 'item') || isPodcast(el, 'liveItem', recovered);
   return (el) => {
     const path: Element[] = [];
     let found: Element | null = null;
@@ -258,9 +269,9 @@ function readText(el: Element | undefined, how: Reading): string {
  * after a self-closed itunes:image is nested in it).
  */
 function showOwn(channel: Element, name: string, how: Reading): Element | undefined {
-  const direct = child(channel, 'podcast', name);
-  if (direct || !how.recovered) return direct;
   const local = name.toLowerCase();
+  const direct = Array.from(channel.children).find((c) => isNamed(c, 'podcast', name) || (undeclared(c) && anyPrefix(c, local)));
+  if (direct || !how.recovered) return direct;
   for (const el of Array.from(channel.getElementsByTagName('*'))) {
     const n = (el.localName || el.nodeName).toLowerCase();
     if (n.endsWith(`:${local}`) && anyPrefix(el, local) && how.holderOf(el) === null) return el;

@@ -75,3 +75,64 @@ describe('formatting', () => {
     expect(formatClock(65)).toBe('1:05');
   });
 });
+
+describe('an id corrected by a later read (GPT’s replay: a CDATA guid an earlier version couldn’t read)', async () => {
+  const { Library } = await import('../src/lib/library/library.svelte.ts');
+  const { memoryKV } = await import('../src/lib/kv.ts');
+  const { parseFeed } = await import('../src/lib/feed/parse.ts');
+  const FEED = 'https://feeds.example.com/arts';
+  const AUDIO = 'https://example.com/42.mp3';
+  const rss = `<rss version="2.0"><channel><title>Arts & Culture</title><item><title>Forty-two</title><enclosure url="${AUDIO}" type="audio/mpeg" length="1"/><guid><![CDATA[arts-42]]></guid></item></channel></rss>`;
+  /** As the earlier version read it: no guid found, so the audio address was its id. */
+  const asBefore = () => {
+    const parsed = parseFeed(rss, FEED);
+    parsed.episodes = parsed.episodes.map((e) => ({ ...e, guid: AUDIO, id: `${FEED}\u0001${AUDIO}` }));
+    return parsed;
+  };
+
+  it('progress at 180 s, Up next and Continue listening move to the new id: nothing lost, nothing twice, after a restart too', async () => {
+    const kv = memoryKV();
+    let read = asBefore;
+    const library = new Library(kv, async () => read());
+    await library.load();
+    const old = (await library.openShow(FEED)).episodes[0]!;
+    expect(old.id).toBe(`${FEED}\u0001${AUDIO}`);
+    library.addToQueue(old);
+    library.updateProgress(old, 180, 600);
+    await library.flush();
+    // The same feed, read now: its guid is found.
+    read = () => parseFeed(rss, FEED);
+    const now = (await library.openShow(FEED)).episodes[0]!;
+    expect(now.id).toBe(`${FEED}\u0001arts-42`);
+    expect(library.progress[now.id]?.position).toBe(180);
+    expect(library.progress[old.id]).toBeUndefined();
+    expect(library.queue.map((e) => e.id)).toEqual([now.id]);
+    expect(library.isQueued(now.id)).toBe(true); // the show page offers to take it out, not to add it again
+    library.addToQueue(now);
+    expect(library.queue).toHaveLength(1);
+    expect(library.continueListening.map((e) => e.id)).toEqual([now.id]);
+    await library.flush();
+    const again = new Library(kv, async () => read());
+    await again.load();
+    expect(again.progress[now.id]?.position).toBe(180);
+    expect(again.progress[old.id]).toBeUndefined();
+    expect(again.queue.map((e) => e.id)).toEqual([now.id]);
+    expect(again.continueListening.map((e) => e.id)).toEqual([now.id]);
+  });
+
+  it('already queued under both ids: Up next keeps one; the later progress wins', async () => {
+    let read = asBefore;
+    const library = new Library(memoryKV(), async () => read());
+    const old = (await library.openShow(FEED)).episodes[0]!;
+    library.addToQueue(old);
+    library.updateProgress(old, 180, 600);
+    read = () => parseFeed(rss, FEED);
+    const now = parseFeed(rss, FEED).episodes[0]!;
+    library.addToQueue(now); // queued again under the new id before the feed was read
+    library.updateProgress(now, 30, 600);
+    library.progress[now.id]!.updatedAt = library.progress[old.id]!.updatedAt - 1; // the old one is later
+    await library.openShow(FEED);
+    expect(library.queue.map((e) => e.id)).toEqual([now.id]);
+    expect(library.progress[now.id]?.position).toBe(180);
+  });
+});

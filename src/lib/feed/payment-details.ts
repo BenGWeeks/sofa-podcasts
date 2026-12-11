@@ -3,8 +3,10 @@
  * where this says, so it has its own small reader and none of the library's leniency, and it
  * trusts nothing the library decided about which item is which:
  *
- * - the text is parsed exactly as received, as XML: any error, and nothing is paid (no HTML
- *   recovery, no repairs, not even leading whitespace trimmed);
+ * - the text is parsed as received, as XML: any error, and nothing is paid (no HTML recovery, no
+ *   other repairs, not even leading whitespace trimmed). The one exception, so a boost reads the
+ *   same bytes the show page does: an "&" that starts no entity is escaped first, exactly as the
+ *   library reads feeds (xml.ts, escapeBareAmpersands);
  * - names are exact: an `rss` root and its one `channel`, and an item's `guid` and `enclosure`, in
  *   no namespace; a `value` and its `valueRecipient`s in the podcast namespace, exactly
  *   one of its URIs (`https://podcastindex.org/namespace/1.0`, or the GitHub address the spec
@@ -31,6 +33,7 @@
  */
 import { MAX_FEED_CHARS, MAX_GUID } from './parse.ts';
 import { channelGuidOf, named, namedPodcast, PODCAST_NS, rssChannel } from './strict.ts';
+import { escapeBareAmpersands } from './xml.ts';
 import type { TipFeed } from './tip-feeds.ts';
 import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../value.ts';
 
@@ -97,7 +100,7 @@ function readBlock(el: Element): ValueBlock | null {
 
 /** The one channel of a well-formed RSS document, else why not. */
 function channelOf(xml: string): Element | 'not-xml' | 'not-a-feed' {
-  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const doc = new DOMParser().parseFromString(escapeBareAmpersands(xml), 'application/xml');
   if (doc.getElementsByTagName('parsererror').length) return 'not-xml';
   return rssChannel(doc) ?? 'not-a-feed';
 }

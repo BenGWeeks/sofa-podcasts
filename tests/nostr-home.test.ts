@@ -636,6 +636,31 @@ describe('the rows', () => {
     }
   });
 
+  it('“Arts & Culture” with pc: never declared (GPT’s replay): read as XML with pc bound to urn:undeclared:pc, its no’s still count, and Details asks nothing', async () => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    const { parseXml } = await import('../src/lib/feed/xml.ts');
+    const { Comments } = await import('../src/lib/comments.svelte.ts');
+    const rss = `<rss version="2.0"><channel><title>Arts & Culture</title><pc:guid>${SHOW_A}</pc:guid><item><title>Forty-two</title><guid>arts-42</guid><enclosure url="https://example.com/42.mp3" type="audio/mpeg" length="1"/><pc:socialInteract protocol="disabled"/></item><pc:liveItem status="ended"><guid>live-1</guid><pc:socialInteract protocol="disabled"/></pc:liveItem></channel></rss>`;
+    const doc = parseXml(rss);
+    expect(doc.contentType).toBe('application/xml');
+    expect(doc.getElementsByTagName('pc:socialInteract')[0]?.namespaceURI).toBe('urn:undeclared:pc');
+    const parsed = parseFeed(rss, 'https://feeds.example.com/arts');
+    expect(parsed.show.podcastGuid).toBe(SHOW_A);
+    expect(parsed.deniedItems).toEqual(['arts-42', 'live-1']);
+    expect(parsed.episodes.map((e) => [e.guid, e.commentsOff])).toEqual([['arts-42', true]]);
+    expect(parsed.show.commentsOff).toBeUndefined();
+    // Details on it: the one gate says no, and no relay is asked.
+    const query = vi.fn();
+    const comments = new Comments({ storage: null, relays: () => ['wss://relay.example.com'], reader: { query } });
+    comments.markListed('https://feeds.example.com/arts', 'podcastindex');
+    comments.noteRead(parsed);
+    expect(comments.open(parsed.episodes[0]!, parsed.show).state.status).toBe('publisher-off');
+    expect(query).not.toHaveBeenCalled();
+    // The show's own no under the undeclared prefix: the whole show's.
+    const showWide = rss.replace('</pc:liveItem></channel>', '</pc:liveItem><pc:socialInteract protocol="disabled"/></channel>');
+    expect(parseFeed(showWide, 'https://feeds.example.com/arts').show.commentsOff).toBe(true);
+  });
+
   it('the ampersand escaper: valid entities, CDATA and comments are left alone; only bare ones are escaped', async () => {
     const { escapeBareAmpersands } = await import('../src/lib/feed/xml.ts');
     expect(escapeBareAmpersands('a & b &amp; &lt; &#38; &#x26; &nbsp; &x.y-z; <x t="R&B"/> <![CDATA[x & y]]> <!-- p & q --> &# &#x; &1; &')).toBe(
