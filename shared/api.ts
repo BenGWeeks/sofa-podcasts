@@ -34,10 +34,19 @@ export type DiscoverySource = 'podcastindex' | 'itunes';
 /** What an episode with no title is called (the feed parser, and Podcast Index's answers): never a name for Home's rows from Nostr. */
 export const UNTITLED_EPISODE = 'Untitled episode';
 
+/**
+ * The `untitled` flag for an episode whose given title is `given` ('' for none): true with no
+ * title; false, said outright, for a real title that happens to be the placeholder's words (so
+ * it is never read as a record saved before the flag, see realTitle); otherwise left out.
+ */
+export function untitledFlag(given: string): { untitled?: boolean } {
+  return !given ? { untitled: true } : given === UNTITLED_EPISODE ? { untitled: false } : {};
+}
+
 export interface GuidEpisode {
   show: PodcastSummary;
-  /** `untitled`: Podcast Index had no title for it (`title` is our placeholder). */
-  episode: { guid: string; title: string; untitled?: true };
+  /** `untitled`: Podcast Index had no title for it (`title` is our placeholder); false: a real title (untitledFlag). */
+  episode: { guid: string; title: string; untitled?: boolean };
 }
 
 /** Home's row of value-enabled shows from Podcast Index (only with a key). */

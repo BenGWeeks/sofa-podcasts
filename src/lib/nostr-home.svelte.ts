@@ -9,7 +9,7 @@
  * each time within one deadline; comments switched off asks nothing and shows neither row.
  */
 import { SvelteMap } from 'svelte/reactivity';
-import type { GuidEpisode } from '../../shared/api.ts';
+import { UNTITLED_EPISODE, type GuidEpisode } from '../../shared/api.ts';
 import { fetchActivity, fetchFollows, MAX_ACTIVITY, type Activity } from './nostr/activity.ts';
 import { addAuthors, shortKey, type Author, type RelayReader } from './nostr/comments.ts';
 import type { LocalFinder, LocalHit } from './nostr-local.ts';
@@ -60,11 +60,15 @@ export const SHOW_UNMAPPED_NOTES: Readonly<Record<NostrRow, boolean>> = { friend
 
 /**
  * An episode's real title, or '': one the feed (or Podcast Index) didn't give is no title, so
- * the card is the note. Told by the flag our parser or resolver sets, never by the words: an
- * episode its publisher really called "Untitled episode" keeps that title.
+ * the card is the note. Told by the flag our parser or resolver sets (untitledFlag), never by the
+ * words alone: an episode its publisher really called "Untitled episode" is parsed now with
+ * `untitled: false` and keeps that title. A record with no flag at all and exactly our
+ * placeholder was saved before the flag existed: that title was ours, so it is none.
  */
-export function realTitle(episode: { title: string; untitled?: true } | undefined): string {
-  return episode && !episode.untitled ? episode.title.trim() : '';
+export function realTitle(episode: { title: string; untitled?: boolean } | undefined): string {
+  if (!episode || episode.untitled) return '';
+  if (episode.untitled === undefined && episode.title === UNTITLED_EPISODE) return '';
+  return episode.title.trim();
 }
 
 /** A show a guid was matched to (by the library or Podcast Index): its feed, and how to show it. */
@@ -180,15 +184,32 @@ export class NostrHome {
     return e.from === 'note' && !e.feedUrl && !(this.#feedsOf.get(e.showGuid)?.length);
   }
 
-  /** The feed, as now held, says no to comments on this very episode. */
+  /**
+   * The feeds a card may be on: its own (if any), and every feed its show guid has been matched
+   * to so far (read now, so a dialog open on a note sees a match made since it opened).
+   */
+  #feedsFor(e: NostrEpisode): string[] {
+    const known = (this.#feedsOf.get(e.showGuid) ?? []).map((s) => s.feedUrl);
+    return e.feedUrl ? [e.feedUrl, ...known] : known;
+  }
+
+  /** The feed, as now held, says no to comments on this very episode (any feed the card may be on). */
   #episodeSaysNo(e: NostrEpisode): boolean {
-    return !!e.feedUrl && (this.#deps.episodeOff?.(e.feedUrl, e.itemGuid) ?? false);
+    const off = this.#deps.episodeOff;
+    return !!off && this.#feedsFor(e).some((feed) => off(feed, e.itemGuid));
   }
 
   /** Its show's publisher said no: its own feed, or any feed its show guid was named as. */
   #saidNo(e: NostrEpisode): boolean {
+    return this.#feedsFor(e).some((feed) => this.#deps.publisherOff(feed));
+  }
+
+  /** A show (by guid) whose publisher is known to have said no: by a feed the library has for it, or one it was matched to. */
+  #showSaidNo(showGuid: string, find: LocalFinder | null): boolean {
     const off = this.#deps.publisherOff;
-    return (!!e.feedUrl && off(e.feedUrl)) || (this.#feedsOf.get(e.showGuid) ?? []).some((s) => off(s.feedUrl));
+    let library: string[] = [];
+    try { library = find?.feeds(showGuid) ?? []; } catch { /* the library can't be read: not known from it */ }
+    return library.some(off) || (this.#feedsOf.get(showGuid) ?? []).some((s) => off(s.feedUrl));
   }
 
   #knowFeed(showGuid: string, show: KnownShow): void {
@@ -204,13 +225,30 @@ export class NostrHome {
   }
 
   /**
-   * Only shows whose notes could be shown, when that is few: a row that leaves out notes it
-   * can't check, with no Podcast Index to name more, reads only the shows the library has or a
-   * guid was matched to before. Global traffic then can't crowd them out of the cap.
+   * Only shows whose notes could be shown, checked before the cap: never a show whose publisher
+   * is known to have said no (it would only fill the cap and be left out after). And when that is
+   * few, a row that leaves out notes it can't check, with no Podcast Index to name more, reads
+   * only the shows the library has or a guid was matched to before. Global traffic then can't
+   * crowd them out of the cap.
    */
-  #wanted(which: NostrRow, find: LocalFinder | null): ((showGuid: string) => boolean) | undefined {
-    if (this.#unmappedShown(which) || this.#deps.canResolve()) return undefined;
-    return (guid) => !!find?.knows(guid) || !!this.#feedsOf.get(guid)?.length;
+  #wanted(which: NostrRow, find: LocalFinder | null): (showGuid: string) => boolean {
+    const knownOnly = !this.#unmappedShown(which) && !this.#deps.canResolve();
+    return (guid) => {
+      if (this.#showSaidNo(guid, find)) return false;
+      if (!knownOnly) return true;
+      let library = false;
+      try { library = !!find?.feeds(guid).length; } catch { /* not known from the library */ }
+      return library || !!this.#feedsOf.get(guid)?.length;
+    };
+  }
+
+  /**
+   * A note no one named, whose show guid some lookup (either row's) matched to a feed: that show,
+   * to open (Open the show). The first feed matched, so the same note gets the same show in both rows.
+   */
+  #withKnownFeed(e: NostrEpisode): NostrEpisode {
+    const known = e.from === 'note' && !e.feedUrl ? this.#feedsOf.get(e.showGuid)?.[0] : undefined;
+    return known ? { ...e, feedUrl: known.feedUrl, showTitle: known.title, image: known.image, ...(known.listed ? { listed: true as const } : {}) } : e;
   }
 
   /**
@@ -245,8 +283,10 @@ export class NostrHome {
       // Cut short by the deadline: what was found by then is kept (the library's matches, the
       // notes), but it isn't taken as fresh, so the next refresh asks again.
       const cutShort = signal.aborted;
-      if (all.status === 'fulfilled') this.everyone = all.value;
-      if (mine.status === 'fulfilled' && mine.value && me === this.#deps.pubkey()) { this.friends = mine.value; this.friendsOf = me; }
+      // Both rows' lookups are done: a show either one matched goes on both rows' notes, so a note
+      // in both opens the same show whichever row finished first.
+      if (all.status === 'fulfilled') this.everyone = all.value.map((e) => this.#withKnownFeed(e));
+      if (mine.status === 'fulfilled' && mine.value && me === this.#deps.pubkey()) { this.friends = mine.value.map((e) => this.#withKnownFeed(e)); this.friendsOf = me; }
       // Asked again sooner if neither row came, or either was cut short.
       if (!cutShort && (all.status === 'fulfilled' || mine.status === 'fulfilled')) { this.#at = this.#now(); this.#atFor = me; }
     } finally {
@@ -352,10 +392,8 @@ export class NostrHome {
     };
     await Promise.all(Array.from({ length: RESOLVING_AT_ONCE }, worker));
     // A note whose show another note's lookup matched to a feed: that show, to open (Open the show).
-    const mapped = found.map((e) => {
-      const known = e && e.from === 'note' && !e.feedUrl ? this.#feedsOf.get(e.showGuid)?.[0] : undefined;
-      return e && known ? { ...e, feedUrl: known.feedUrl, showTitle: known.title, image: known.image, ...(known.listed ? { listed: true as const } : {}) } : e;
-    });
+    // Done again once both rows are in (refresh), for what the other row matched.
+    const mapped = found.map((e) => (e ? this.#withKnownFeed(e) : e));
     // A note on a show another note's lookup found the publisher's no for: left out too.
     return mapped.filter((e): e is NostrEpisode => !!e && !this.#withheld(e, which)).slice(0, ROW_SIZE);
   }

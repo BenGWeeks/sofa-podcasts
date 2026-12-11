@@ -22,8 +22,8 @@ export interface LocalHit {
 
 export interface LocalFinder {
   (showGuid: string, itemGuid: string): LocalHit | null;
-  /** Does the library have a show by this guid (any case)? */
-  knows(showGuid: string): boolean;
+  /** The feeds (show keys) the library has by this guid (any case): [] if none. */
+  feeds(showGuid: string): string[];
 }
 
 /** The one rule for "the same episode guid": exactly as the feed has it, or a UUID in any case (as comments ask for both). */
@@ -41,7 +41,8 @@ export function localFinder(shows: Iterable<LocalShow>): LocalFinder {
   for (const s of shows) {
     if (!s.guid || !UUID.test(s.guid)) continue;
     const guid = s.guid.toLowerCase();
-    byGuid.set(guid, [...(byGuid.get(guid) ?? []), s]);
+    const list = byGuid.get(guid);
+    if (list) list.push(s); else byGuid.set(guid, [s]);
   }
   const find = (showGuid: string, itemGuid: string): LocalHit | null => {
     const list = byGuid.get(showGuid.toLowerCase());
@@ -52,5 +53,5 @@ export function localFinder(shows: Iterable<LocalShow>): LocalFinder {
     }
     return { show: list[0]!.show };
   };
-  return Object.assign(find, { knows: (showGuid: string) => byGuid.has(showGuid.toLowerCase()) });
+  return Object.assign(find, { feeds: (showGuid: string) => (byGuid.get(showGuid.toLowerCase()) ?? []).map((s) => s.show.key) });
 }

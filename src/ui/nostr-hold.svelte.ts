@@ -14,10 +14,13 @@ import { nostrHome } from './nostr-home.ts';
  */
 export function holdWhileShown(dialog: () => Dialog, from: () => NostrFrom | undefined): { readonly allowed: boolean } {
   const allowed = $derived.by(() => { const f = from(); return !f || nostrHome.stillShown(f.episode, f.account); });
+  // Closed once only: until the browser has gone back the dialog is still in the router's list,
+  // and the effect may run again (allowed flipping back and forth), which would go back twice.
+  let closing = false;
   $effect(() => {
-    if (allowed) return;
+    if (allowed || closing) return;
     const at = app.router.dialogs.findIndex((d) => d.dialog === dialog());
-    if (at >= 0) app.router.closeDialogsFrom(at);
+    if (at >= 0) { closing = true; app.router.closeDialogsFrom(at); }
   });
   return { get allowed() { return allowed; } };
 }

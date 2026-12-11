@@ -390,16 +390,20 @@ Each episode a note names (by its show's `podcast:guid` and its own guid) is nam
    their own profile, kind 0), what they wrote (plain text, cleaned as comments are) and when.
    Its title is never made up from the note, and an episode its feed gave no title (shown
    elsewhere as "Untitled episode") is shown as its note too; one whose publisher really
-   titled it "Untitled episode" keeps that title. OK opens the note. If its show is known (the
-   library has it, or Podcast Index named it for another note), the note offers **Open the
-   show**, which opens it and the episode, if its feed has it. A note with no words, or only
-   links (web addresses, `nostr:` references), is left out, and so is one in On Nostr now that
-   can't be checked (below).
+   titled it "Untitled episode" keeps that title (an episode saved before the TV flagged missing
+   titles, with exactly that placeholder, counts as having none). OK opens the note. If its
+   show is known (the library has it, or Podcast Index named it for another note, in either
+   row), the note offers **Open the show**, which opens it and the episode, if its feed has it;
+   a note in both rows opens the same show in each. A note with no words, or only links (web
+   addresses, `nostr:` references, invisible characters aside), is left out, and so is one in
+   On Nostr now that can't be checked (below).
 
 So without a key, episodes from shows you have are full cards; in From people you follow the
 rest are notes, and in On Nostr now only notes on shows you have. Without a key, On Nostr now
 reads only notes about the shows it could show (the library's, or ones matched before), so
-busy shows elsewhere can't crowd yours out. With a key, more of them are full cards, and more
+busy shows elsewhere can't crowd yours out. In either row, with a key or without, notes on a
+show whose publisher is known to have said no are dropped before the count, so they can't
+crowd out the others either. With a key, more of them are full cards, and more
 notes can be checked. If Podcast Index is slow, what was found by the deadline is shown, and
 the rows are asked for again the next time Home opens, not five minutes later.
 Opening a Podcast Index card marks its show as one from a public directory; a show from your
@@ -409,7 +413,8 @@ A publisher's no to comments (`podcast:socialInteract protocol="disabled"`) is h
 an episode is named. An episode whose feed says no is left out (also one whose feed, read when
 its card is opened, says so: it isn't opened, a short message says why, and its card goes), and
 so is a show whose feed said no when the TV last read it. That includes the notes no one could name on a show whose
-`podcast:guid` the library or Podcast Index has matched to that feed since the app started.
+`podcast:guid` the library or Podcast Index has matched to that feed since the app started,
+and a note opened before that match: it closes once the match shows a no for its show or episode.
 
 A note on a show the TV has never matched to a feed can't be checked against its publisher's
 no. **On Nostr now** (strangers) leaves such notes out: it shows only what could be checked,

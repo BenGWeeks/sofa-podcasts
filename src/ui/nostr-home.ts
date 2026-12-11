@@ -16,7 +16,10 @@ import { ownKeyGuard } from './key-guard.ts';
 function libraryShows(): LocalShow[] {
   const lib = app.library;
   const episodes = new Map<string, Episode[]>();
-  for (const e of lib.episodeIndex.values()) episodes.set(e.showKey, [...(episodes.get(e.showKey) ?? []), e]);
+  for (const e of lib.episodeIndex.values()) {
+    const list = episodes.get(e.showKey);
+    if (list) list.push(e); else episodes.set(e.showKey, [e]);
+  }
   const keys = [...new Set([...lib.subscribedKeys, ...episodes.keys()])];
   return keys.flatMap((key) => {
     const show = lib.show(key);

@@ -87,14 +87,24 @@ export function aboutEpisode(event: Pick<Event, 'tags'>): { showGuid: string; it
   return { showGuid, itemGuid };
 }
 
+const LINK_START = /^(?:https?:\/\/|nostr:)/i;
+/** Zero-width and other invisible format characters (Unicode Cf: ZWSP, ZWJ, BOM, bidi marks, ...). */
+const INVISIBLE = /\p{Cf}/gu;
+
+/**
+ * A note that is only links (web addresses, nostr: references): nothing to read on a card.
+ * Invisible characters are taken out first (so one in front of a link doesn't hide it), then
+ * every word (split on whitespace and control characters) must start as a link does. One pass
+ * over the text: no pattern that can backtrack on what a relay sends.
+ */
+export function onlyLinks(content: string): boolean {
+  const words = content.replace(INVISIBLE, '').split(/[\s\p{Cc}]+/u).filter(Boolean);
+  return words.length > 0 && words.every((w) => LINK_START.test(w));
+}
+
 /**
  * Episodes people wrote about lately, newest activity first, at most MAX_ACTIVITY. `authors`:
  * only notes by them (and only they are asked about). Rejects if no relay answered at all.
- */
-/** A note that is only links (web addresses, nostr: references): nothing to read on a card. */
-const ONLY_LINKS = /^(?:\s*(?:https?:\/\/|nostr:)\S*)+\s*$/i;
-
-/**
  * `wanted`: only episodes of these shows count (by show guid), checked before the cap and before
  * any signature check, so shows that can't be shown don't crowd out those that can.
  */
@@ -124,7 +134,7 @@ export async function fetchActivity({ relays, reader, now = Math.floor(Date.now(
     const a = byEpisode.get(key) ?? { ...about, count: 0, latest: e.created_at, people: [] };
     a.count++;
     if (!a.people.includes(e.pubkey)) a.people.push(e.pubkey);
-    if (!a.note) { const text = plainComment(e.content); if (text && !ONLY_LINKS.test(e.content)) a.note = { pubkey: e.pubkey, text, at: e.created_at }; }
+    if (!a.note) { const text = plainComment(e.content); if (text && !onlyLinks(e.content)) a.note = { pubkey: e.pubkey, text, at: e.created_at }; }
     byEpisode.set(key, a);
   }
   return [...byEpisode.values()].sort((a, b) => b.latest - a.latest);
