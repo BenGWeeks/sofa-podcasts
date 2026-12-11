@@ -284,7 +284,8 @@
       // Signed in as someone else while it was asked for (here or in another window): the code is
       // never shown, and the dialog goes. A zap (signed as the account before) is checked against
       // storage too, in case this window hasn't heard yet.
-      if (!gone && openedFor && (app.pairing !== openedFor || (zap && !app.stillSignedIn(openedFor)))) { accountChanged(); return; }
+      const switched = () => !gone && !!openedFor && (app.pairing !== openedFor || (!!zap && !app.stillSignedIn(openedFor)));
+      if (switched()) { accountChanged(); return; }
       // The feed confirmed for tips changed while it was asked for: this code isn't shown.
       const tipFeed = gone ? 'same' : read !== using ? 'changed' : await confirmedIs(using);
       if (!gone && tipFeed !== 'same') {
@@ -303,6 +304,8 @@
       // The cap on both clocks, before it is first shown (an answer that came back very late).
       const leftOnWall = askedAtWall + DISPLAY_CAP_MS - Date.now();
       if (Math.min(showUntil - at, leftOnWall) <= 1000 || clocksDisagree()) { error = 'That code had too little time left. Make a new one.'; return; }
+      // And once more, after the last wait (the feed check): the very moment before it is shown.
+      if (switched()) { accountChanged(); return; }
       now = at;
       invoice = got;
       if (ZAPS && got.zap) noteSeen(zapped);
@@ -477,11 +480,15 @@
       result = await app.confirmBoost(confirmId);
       step = 'done';
       if (shown && result.paidSats === total && !result.unknownSats) {
-        noteStatus = 'Posting to Nostr (sign on your phone)…';
-        // Only as the account the dialog was opened for: signed in as another since, it isn't posted.
-        app.nostr.publish(shown, { stillFor: () => app.stillSignedIn(openedFor) })
-          .then(() => { noteStatus = 'Posted to Nostr.'; })
-          .catch((e) => { noteStatus = `Not posted to Nostr: ${(e as Error).message}`; });
+        // Only as the account the dialog was opened for: signed in as another since, its phone is
+        // never even asked (checked before signing), and nothing is posted (checked after).
+        if (!app.stillSignedIn(openedFor)) noteStatus = 'Not posted to Nostr: the signed-in account changed.';
+        else {
+          noteStatus = 'Posting to Nostr (sign on your phone)…';
+          app.nostr.publish(shown, { stillFor: () => app.stillSignedIn(openedFor) })
+            .then(() => { noteStatus = 'Posted to Nostr.'; })
+            .catch((e) => { noteStatus = `Not posted to Nostr: ${(e as Error).message}`; });
+        }
       } else if (shown) {
         noteStatus = 'Not posted to Nostr: not all of it was paid, so the note shown wouldn’t be true.';
       }

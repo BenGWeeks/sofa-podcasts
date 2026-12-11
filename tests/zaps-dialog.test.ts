@@ -581,6 +581,24 @@ describe('signed in as another account while the dialog is open (a zap is only e
     expect(byKey('qr-kind')).toBeNull();
   });
 
+  it('saved as B during the last feed check (after the invoice came back, not heard yet): the code is never shown', async () => {
+    await open();
+    const get = app.tipFeeds.get.bind(app.tipFeeds);
+    let calls = 0;
+    app.tipFeeds.get = (async (key: string) => {
+      // The check after the invoice (the last wait before it is shown): another window saves B.
+      if (invoiceAsks.length && ++calls === 1) {
+        const stored = JSON.parse(localStorage.getItem('sofa-podcasts:nostr')!) as { session: { userPubkey: string; clientSecret: string } };
+        localStorage.setItem('sofa-podcasts:nostr', JSON.stringify({ ...stored, session: { ...stored.session, userPubkey: OTHER, clientSecret: 'd'.repeat(64) } }));
+      }
+      return get(key);
+    }) as typeof app.tipFeeds.get;
+    await showCode();
+    expect(invoiceAsks).toHaveLength(1);
+    expect(calls).toBeGreaterThan(0);
+    expect(byKey('qr-kind')).toBeNull();
+  });
+
   it('switched while a zap code is on screen: the code goes at once', async () => {
     await open();
     await showCode();
