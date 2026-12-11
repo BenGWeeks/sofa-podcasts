@@ -393,7 +393,7 @@ describe('A pairing started under one account', () => {
     spy.mockRestore();
   });
 
-  it('paired here: one toast (Signer paired), the dialog closed once, posting to be allowed again', async () => {
+  it('paired here: one toast (Signed in as …), the dialog closed once, posting to be allowed again', async () => {
     const { BunkerSigner } = await import('nostr-tools/nip46');
     let answer = () => {};
     const spy = vi.spyOn(BunkerSigner, 'fromBunker').mockImplementation(() => ({ bp: { ...OTHER.bunker }, close: async () => {}, connect: async () => undefined, getPublicKey: () => new Promise<string>((r) => { answer = () => r('c'.repeat(64)); }) }) as never);
@@ -409,7 +409,7 @@ describe('A pairing started under one account', () => {
     await settle();
     expect(app.nostr.session?.userPubkey).toBe('c'.repeat(64));
     expect(app.nostr.approved).toBe(false);
-    expect(app.toasts.map((t) => t.text)).toEqual(['Signer paired']);
+    expect(app.toasts.map((t) => t.text)).toEqual([expect.stringMatching(/^Signed in as npub1/)]);
     expect(backs.mock.calls.length + goes.mock.calls.length).toBe(1);
     backs.mockRestore(); goes.mockRestore();
     app.unpairNostr();

@@ -194,18 +194,28 @@ export class NostrClient {
     return this.#farewell(signer, session, approved ? last : null);
   }
 
-  /** Mark (or clear) "Phone not answering" on the account this pairing is, if it is still paired so. */
+  /**
+   * Mark (or clear) "Phone not answering" on the account this pairing is, if it is still paired
+   * so. Written into the record as saved now, not this window's copy of it (another window may
+   * have switched account or signed out since): only that mark changes, and this window then
+   * takes the record as it is (so a post waiting for the old account is not sent for the new).
+   */
   #mark(session: SavedSession, on: boolean): void {
     const now = (settings: NostrSettings) => (on ? { ...settings, notAnswering: true as const } : unmarked(settings));
-    if (samePairing(this.session, session)) {
-      if (!!this.settings.notAnswering === on) return;
-      this.settings = now(this.settings);
+    const saved = this.#storage.load();
+    let { settings } = saved, others = saved.others ?? [], changed = false;
+    if (samePairing(saved.session, session)) {
+      if (!!settings.notAnswering !== on) { settings = now(settings); changed = true; }
     } else {
-      const other = this.others.find((a) => samePairing(a.session, session));
-      if (!other || !!other.settings.notAnswering === on) return;
-      this.others = this.others.map((a) => (a === other ? { ...a, settings: now(a.settings) } : a));
+      others = others.map((a) => {
+        if (!samePairing(a.session, session) || !!a.settings.notAnswering === on) return a;
+        changed = true;
+        return { ...a, settings: now(a.settings) };
+      });
     }
-    this.#save();
+    if (!changed) return;
+    this.#storage.save(saved.session, settings, others);
+    this.reload();
     this.onMarked();
   }
 
@@ -226,9 +236,10 @@ export class NostrClient {
       if (timedOut(e)) { this.#mark(session, true); throw new PhoneNotAnswering(); }
       throw e;
     }
-    this.#mark(session, false); // it answered
     if (event.pubkey !== session.userPubkey) throw new NostrNotReady('The signer signed as someone else');
     if (!signedAsAsked(event, template)) throw new NostrNotReady('The signer changed the post, so it was not sent');
+    // That account's phone answered, as itself, with what it was asked for: the mark goes.
+    this.#mark(session, false);
     return standard(event);
   }
 

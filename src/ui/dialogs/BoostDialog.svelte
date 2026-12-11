@@ -239,6 +239,7 @@
       let zapped: ZapCategory[] = [];
       let waited = false;
       let unsigned = false;
+      let noAnswer = false;
       // Still signed in to the account the dialog was opened for (read from storage now)?
       if (asZap && app.stillSignedIn(openedFor)) {
         // Permission for the ids read again now, from storage: withdrawn since, they're left out;
@@ -248,12 +249,13 @@
           signing = true;
           waited = true;
           signAbort = new AbortController();
-          zap = await signZap(template, (t, o) => app.nostr.sign(t, o), { signal: signAbort.signal });
+          ({ zap, noAnswer } = await signZap(template, (t, o) => app.nostr.sign(t, o), { signal: signAbort.signal }));
           signing = false;
           signAbort = null;
           if (gone) return;
           // Refused or timed out: a signer paired before zaps came may never have been allowed to
-          // sign one (kind 9734). It still goes, as a plain boost.
+          // sign one (kind 9734). It still goes, as a plain boost. Which of the two it was is this
+          // attempt's: an earlier one timing out says nothing about a no now.
           unsigned = !zap;
           zapped = zapCategories(template);
         }
@@ -279,6 +281,10 @@
       // the way only shortens it.
       const askedAt = performance.now(), askedAtWall = Date.now();
       const got = await qrApi.qrInvoice({ sats: amount, message, value, ...(zap ? { zap } : {}) });
+      // Signed in as someone else while it was asked for (here or in another window): the code is
+      // never shown, and the dialog goes. A zap (signed as the account before) is checked against
+      // storage too, in case this window hasn't heard yet.
+      if (!gone && openedFor && (app.pairing !== openedFor || (zap && !app.stillSignedIn(openedFor)))) { accountChanged(); return; }
       // The feed confirmed for tips changed while it was asked for: this code isn't shown.
       const tipFeed = gone ? 'same' : read !== using ? 'changed' : await confirmedIs(using);
       if (!gone && tipFeed !== 'same') {
@@ -304,7 +310,7 @@
       // short or not take at all (commentAllowed): said when there is one.
       const fallback = !ZAPS || got.zap ? ''
         : got.zapRefused ? ZAP_NOT_ACCEPTED
-        : unsigned ? (app.nostrAccounts.some((a) => a.active && a.notAnswering) ? ZAP_PHONE_AWAY : ZAP_NOT_SIGNED)
+        : unsigned ? (noAnswer ? ZAP_PHONE_AWAY : ZAP_NOT_SIGNED)
         : '';
       zapNote = fallback && asked.message.trim() ? `${fallback} ${MESSAGE_MAY_BE_CUT}` : fallback;
       codeNotice = ''; // a code that can be vouched for is on screen now
@@ -472,7 +478,8 @@
       step = 'done';
       if (shown && result.paidSats === total && !result.unknownSats) {
         noteStatus = 'Posting to Nostr (sign on your phone)…';
-        app.nostr.publish(shown)
+        // Only as the account the dialog was opened for: signed in as another since, it isn't posted.
+        app.nostr.publish(shown, { stillFor: () => app.stillSignedIn(openedFor) })
           .then(() => { noteStatus = 'Posted to Nostr.'; })
           .catch((e) => { noteStatus = `Not posted to Nostr: ${(e as Error).message}`; });
       } else if (shown) {
@@ -505,6 +512,22 @@
     leave();
     app.router.closeDialog();
   }
+
+  /**
+   * Signed in as another account, or signed out, since this was opened (here or in another
+   * window): a code on screen goes (a zap in it was signed as the account before), anything still
+   * being asked for is dropped, and the dialog closes, with whatever was opened over it.
+   */
+  function accountChanged() {
+    if (gone) return;
+    const index = app.router.dialogs.findIndex((d) => d.dialog === dialog);
+    leave();
+    if (index >= 0) app.router.closeDialogsFrom(index);
+    app.toast('Signed-in account changed');
+  }
+  $effect(() => {
+    if (openedFor && app.pairing !== openedFor) untrack(accountChanged);
+  });
 
   function addWallet() {
     leave();

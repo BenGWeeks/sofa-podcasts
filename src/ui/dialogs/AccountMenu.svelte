@@ -14,6 +14,7 @@
   import { MAX_PAIRED } from '../../lib/nostr/client.ts';
   import { focusEl } from '../../lib/nav/focus.ts';
   import Avatar from '../parts/Avatar.svelte';
+  import { signOutQuestion } from '../sign-out.ts';
 
   let { dialog }: { dialog: Extract<Dialog, { kind: 'account' }> } = $props();
   const router = app.router;
@@ -42,6 +43,11 @@
     try {
       app.switchAccount(a.pubkey);
       await tick(); // App's pairing effect has run, knowing this
+    } catch {
+      // Signed out of in another window just now (its storage event not here yet): nothing changed.
+      router.closeDialog();
+      app.toast(`${nameOf(a)} isn’t paired on this TV any more`, 'error');
+      return;
     } finally {
       app.acting = null;
     }
@@ -50,18 +56,9 @@
   }
 
   function signOut(a: PairedAccount) {
-    const name = nameOf(a), next = accounts.find((o) => !o.active);
-    const only = a.active && !next;
-    // The menu closes first: whatever is chosen next, focus goes back to the account button.
-    router.closeDialog(() => router.openDialog({
-      kind: 'confirm', title: `Sign out of ${name}?`, confirmLabel: 'Sign out', danger: true,
-      body: a.active && next
-        ? `Sofa Podcasts forgets this account’s pairing and switches to ${nameOf(next)}. Nothing is deleted; you can pair it again at any time.`
-        : 'Sofa Podcasts forgets this account’s pairing. Nothing is deleted; you can pair it again at any time.',
-      onConfirm: () => { app.signOutOf(a.pubkey); app.toast(only ? 'Signed out' : `Signed out of ${name}`); },
-      // For the account signed in when this menu opened: if that changes, the question goes (App).
-      pairing: dialog.pairing,
-    }));
+    // The menu closes first: whatever is chosen next, focus goes back to the account button. The
+    // question is for the account signed in when this menu opened: if that changes, it goes (App).
+    router.closeDialog(() => router.openDialog(signOutQuestion(a, dialog.pairing)));
   }
 
   function pairAgain(a: PairedAccount) {
@@ -98,7 +95,7 @@
             </span>
           </button>
           {#if a.notAnswering}<button class="btn side" data-focusable data-key={`account-pair-again-${a.pubkey}`} onclick={() => pairAgain(a)}>Pair again</button>{/if}
-          <button class="btn side danger" data-focusable data-key={`account-sign-out-${a.pubkey}`} aria-label={`Sign out of ${name}`} onclick={() => signOut(a)}>Sign out</button>
+          <button class="btn side danger-on-focus" data-focusable data-key={`account-sign-out-${a.pubkey}`} aria-label={`Sign out of ${name}`} onclick={() => signOut(a)}>Sign out</button>
         </div>
       {/each}
     </div>

@@ -370,8 +370,9 @@ account menu: every account paired, with its picture and name, the signed-in one
 (to the right of each) asks first, then forgets that account's pairing, its settings (posting
 allowed, Now listening) and what the TV kept of its profile: signing in again reads it afresh.
 Signing out of the signed-in account switches to the one used most recently, or signs you out
-if it was the last (Settings → Nostr → **Unpair** does the same). **Add account** pairs another
-phone and signs in as it; with four paired it says so and offers a Sign out instead (none is
+if it was the last (Settings → Nostr → **Sign out** does the same, asked the same way). **Add account** pairs another
+phone and signs in as it ("Signed in as …"; a phone already paired here answering just signs in
+as it: "Already paired: signed in as …"); with four paired it says so and offers a Sign out instead (none is
 ever dropped for you). Your earlier single pairing is account 1, signed in, as it was. Posting
 is allowed per account: a new one asks again.
 
@@ -384,11 +385,18 @@ because Sofa was removed from your signer app), that account is marked "Phone no
 the menu (and in Settings), and the error says "Your phone didn't answer. If you removed Sofa
 from your signer, pair again." **Pair again** pairs that account afresh: the same account
 coming back keeps its settings, and the mark goes (as it does whenever a request is signed);
-another account answering is added instead, as Add account.
+another account answering is added instead, as Add account. The mark goes only when that
+account's phone signs, as that account, exactly what was asked: a signature from another account
+(or of something else) is refused and leaves "Pair again" there. A zap's plain-boost note says
+what happened to that attempt: "your phone didn't answer" only if it timed out, else "your phone
+didn't sign the zap" (a no on the phone), whatever the mark says.
 
-Sign out, Unpair, Allow posting, Share, the account menu and pairing each act only for the
-account signed in when they were opened: if it changes meanwhile (another window pairs someone
-else, switches account or signs out), they close and say "Signed-in account changed". Several
+Sign out, Allow posting, Share, Boost (a zap is only ever for the account it was opened for),
+the account menu and pairing each act only for the account signed in when they were opened: if
+it changes meanwhile (another window pairs someone else, switches account or signs out), they
+close and say "Signed-in account changed". A Boost's code goes with it, whether on screen or
+still being asked for (a late one is never shown), and its Nostr note is posted only as the
+account it was opened for. Several
 windows: the saved record is the truth, and each window follows it as soon as it is saved.
 
 Comments on episodes are read from those relays and also from Fountain's, `wss://relay.fountain.fm`,
@@ -703,10 +711,11 @@ failure, or a server that answers the zap request with an error (`status: 'ERROR
 invoice, is an error, with no plain boost asked for: the request was not refused as a zap, it
 failed. The QR screen then says "This code is a plain boost, not a zap: the recipient's server
 didn't accept the zap." If the phone refuses the zap or doesn't answer in time, it goes as a
-plain boost as before, and the screen says "This code is a plain boost: your phone didn't sign
-the zap. If your phone didn't ask you, sign out here on the TV and sign in again, then approve
-on your phone, to allow zaps." (a signer paired before zaps came was never asked for
-`sign_event:9734`). With a message, either note adds "Your message may be shortened or left
+plain boost as before. Refused, the screen says "This code is a plain boost: your phone didn't
+sign the zap. If your phone didn't ask you, sign out here on the TV and sign in again, then
+approve on your phone, to allow zaps." (a signer paired before zaps came was never asked for
+`sign_event:9734`); timed out, "This code is a plain boost: your phone didn't answer. If you
+removed Sofa from your signer, pair again." With a message, either note adds "Your message may be shortened or left
 out.": as a plain boost it goes as the invoice's comment, cut to what the recipient allows
 (`commentAllowed`), or left out if it takes none. The code's display time starts when the
 invoice is asked for, after signing. The QR screen says "Zap" only when the invoice is one. The

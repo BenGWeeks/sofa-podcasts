@@ -11,7 +11,7 @@ const nip46 = vi.hoisted(() => ({
   fromURI: vi.fn(() => new Promise(() => undefined)),
 }));
 vi.mock('nostr-tools/nip46', async (original) => ({ ...await original<Record<string, unknown>>(), BunkerSigner: nip46 }));
-import { NostrCancelled, NostrClient, NostrNotReady, DEFAULT_NOSTR_SETTINGS, type NostrStorage } from '../src/lib/nostr/client.ts';
+import { NostrCancelled, NostrClient, NostrNotReady, PhoneNotAnswering, DEFAULT_NOSTR_SETTINGS, type NostrStorage } from '../src/lib/nostr/client.ts';
 import type { SavedSession, Signer } from '../src/lib/nostr/signer.ts';
 import { isPublicEpisodeGuid } from '../shared/payments.ts';
 import { narrowZapIds, planZap, publicZapIds, signZap, ZAP_SIGN_TIMEOUT_MS, zapDisclosure, zapRequest, type ZapPlan } from '../src/lib/nostr/zap.ts';
@@ -207,23 +207,28 @@ describe('signing it (signZap): only exactly what was asked, else a plain boost'
   it('signed: the event as JSON (what goes in `nostr`), its seven fields in order and nothing else', async () => {
     const event = sign(template);
     const got = await signZap(template, async () => ({ ...event, extra: 'x' }) as VerifiedEvent);
-    expect(got).toBe(canonical(event));
+    expect(got).toEqual({ zap: canonical(event), noAnswer: false });
   });
   it('refused, too slow, Back, or something else signed: null', async () => {
-    expect(await signZap(template, async () => { throw new Error('rejected'); })).toBeNull();
+    expect(await signZap(template, async () => { throw new Error('rejected'); })).toEqual({ zap: null, noAnswer: false });
     let seen: AbortSignal | undefined;
-    expect(await signZap(template, (_t, o) => { seen = o.signal; return new Promise(() => undefined); }, { timeoutMs: 10 })).toBeNull();
+    expect(await signZap(template, (_t, o) => { seen = o.signal; return new Promise(() => undefined); }, { timeoutMs: 10 })).toEqual({ zap: null, noAnswer: true });
     expect(seen?.aborted).toBe(true); // the signer's wait is called off too
     const back = new AbortController();
     const waiting = signZap(template, () => new Promise(() => undefined), { signal: back.signal });
     back.abort();
-    expect(await waiting).toBeNull();
-    expect(await signZap(template, async (t) => sign({ ...t, content: 'something else' }))).toBeNull();
-    expect(await signZap(template, async (t) => sign({ ...t, tags: [...t.tags, ['e', 'x']] }))).toBeNull();
+    expect(await waiting).toEqual({ zap: null, noAnswer: false }); // Back: not "didn't answer"
+    expect(await signZap(template, async (t) => sign({ ...t, content: 'something else' }))).toEqual({ zap: null, noAnswer: false });
+    expect(await signZap(template, async (t) => sign({ ...t, tags: [...t.tags, ['e', 'x']] }))).toEqual({ zap: null, noAnswer: false });
+  });
+  it('the phone not answering is told from a no, for this attempt only', async () => {
+    // The signer's own wait ran out (PhoneNotAnswering), then the next attempt is declined.
+    expect(await signZap(template, async () => { throw new PhoneNotAnswering(); })).toEqual({ zap: null, noAnswer: true });
+    expect(await signZap(template, async () => { throw new Error('declined'); })).toEqual({ zap: null, noAnswer: false });
   });
   it('no request: the signer is never asked', async () => {
     const signer = vi.fn();
-    expect(await signZap(null, signer)).toBeNull();
+    expect(await signZap(null, signer)).toEqual({ zap: null, noAnswer: false });
     expect(signer).not.toHaveBeenCalled();
   });
 });

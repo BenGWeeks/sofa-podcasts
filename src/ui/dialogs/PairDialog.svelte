@@ -38,8 +38,11 @@
     try {
       // Pair again: the same account back keeps what was its; another account is added (if there is room).
       const back = dialog.again === saved.userPubkey;
+      // Said by name: an account paired already (Add account, answered by one) is only signed in as.
+      const known = app.nostrAccounts.find((a) => a.pubkey === saved.userPubkey);
+      const name = accountName(saved.userPubkey, known?.profile);
       app.adoptPairing(signer, saved);
-      app.toast(back ? 'Paired again' : 'Signer paired', 'ok');
+      app.toast(back ? 'Paired again' : known ? `Already paired: signed in as ${name}` : `Signed in as ${name}`, 'ok');
       await tick();
     } catch (e) {
       void signer.close?.().catch(() => undefined);

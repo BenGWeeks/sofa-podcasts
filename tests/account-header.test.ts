@@ -38,6 +38,7 @@ HTMLMediaElement.prototype.pause = HTMLMediaElement.prototype.load = () => undef
 
 const { app } = await import('../src/lib/app.svelte.ts');
 const { NOSTR_KEY, NostrCancelled } = await import('../src/lib/nostr/index.ts');
+const { shortNpub } = await import('../src/lib/nostr/account.ts');
 const App = (await import('../src/ui/App.svelte')).default;
 let component: Record<string, unknown>;
 
@@ -47,11 +48,25 @@ const byKey = (key: string) => document.querySelector<HTMLElement>(`[data-key="$
 const account = () => byKey('account')!;
 /** What the account button says (its name, or Sign in), without the picture's initial. */
 const says = () => (account().querySelector('.name')?.textContent ?? account().textContent!).trim();
-/** A layout for the open menu: its items one under another (jsdom has none of its own). */
+/**
+ * The open menu laid out as the TV draws it (jsdom has no layout of its own): each account a row,
+ * its own button filling the left, Pair again and Sign out at the row's right end (smaller, and
+ * centred on it); Add account and Nostr settings, full width, one under another below the rows.
+ */
 function layOut() {
-  document.querySelectorAll<HTMLElement>('[role="dialog"] [data-focusable]').forEach((el, i) => {
-    el.getBoundingClientRect = () => ({ left: 1400, right: 1800, top: 200 + i * 60, bottom: 250 + i * 60, width: 400, height: 50, x: 1400, y: 200 + i * 60, toJSON() {} }) as DOMRect;
+  const box = (el: HTMLElement, left: number, top: number, width: number, height: number) => {
+    el.getBoundingClientRect = () => ({ left, right: left + width, top, bottom: top + height, width, height, x: left, y: top, toJSON() {} }) as DOMRect;
+  };
+  const LEFT = 1000, RIGHT = 2000;
+  let top = 200;
+  document.querySelectorAll<HTMLElement>('[role="dialog"] .account').forEach((row) => {
+    const [use, ...side] = [...row.querySelectorAll<HTMLElement>('[data-focusable]')];
+    let left = RIGHT;
+    for (const el of side.reverse()) { left -= 160; box(el, left, top + 15, 150, 50); }
+    box(use!, LEFT, top, left - 10 - LEFT, 80);
+    top += 90;
   });
+  document.querySelectorAll<HTMLElement>('[role="dialog"] .items [data-focusable]').forEach((el) => { box(el, LEFT, top, RIGHT - LEFT, 60); top += 70; });
 }
 function keydown(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
   const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
@@ -209,8 +224,12 @@ describe('the account menu', () => {
     expect(byKey(`account-sign-out-${ME}`)!.getAttribute('aria-label')).toBe('Sign out of Ben W');
     expect(focused()).toBe(`account-use-${ME}`);
     layOut();
-    await press('ArrowDown');
+    await press('ArrowRight'); // along the row: its Sign out
     expect(focused()).toBe(`account-sign-out-${ME}`);
+    await press('ArrowLeft');
+    expect(focused()).toBe(`account-use-${ME}`);
+    await press('ArrowDown'); // below the rows: Add account
+    expect(focused()).toBe('account-add');
     await press('ArrowUp');
     expect(focused()).toBe(`account-use-${ME}`);
     for (let i = 0; i < 5; i++) await press('ArrowDown'); // nothing below: stays in the menu
@@ -242,7 +261,7 @@ describe('the account menu', () => {
     account().focus();
     await ok();
     layOut();
-    await press('ArrowDown');
+    await press('ArrowRight');
     await ok(); // Sign out
     await settle();
     expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['confirm']);
@@ -254,7 +273,7 @@ describe('the account menu', () => {
     expect(focused()).toBe('account');
     await ok();
     layOut();
-    await press('ArrowDown');
+    await press('ArrowRight');
     await ok();
     await settle();
     const [cancel, confirm] = document.querySelectorAll<HTMLElement>('[role="dialog"] [data-focusable]');
@@ -304,7 +323,7 @@ describe('a dialog for the signed-in account, when the account changes', () => {
     account().focus();
     await ok();
     layOut();
-    await press('ArrowDown');
+    await press('ArrowRight');
     await ok();
     await settle();
     expect(document.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toMatch(/^Sign out of .+\?$/);
@@ -568,7 +587,7 @@ describe('several accounts', () => {
     await settle();
     expect(app.router.dialogs).toHaveLength(0);
     expect(keys()).toEqual([[OTHER, true], [ME, false]]);
-    expect(app.toasts.map((t) => t.text)).toEqual(['Signer paired']);
+    expect(app.toasts.map((t) => t.text)).toEqual([`Signed in as ${shortNpub(OTHER)}`]);
     // Both in the menu, with their names and pictures; the signed-in one marked.
     await openMenu();
     expect(byKey(`account-use-${OTHER}`)!.querySelector('[data-tag="signed-in"]')).not.toBeNull();
@@ -592,6 +611,89 @@ describe('several accounts', () => {
     await pressIn('Sign out');
     expect(keys()).toEqual([[ME, true]]);
     expect(JSON.parse(localStorage.getItem(NOSTR_KEY)!).accounts).toBeUndefined();
+  });
+
+  it('with the remote: Left and Right along a row reach Pair again and Sign out; Up and Down go between rows', async () => {
+    const OTHER = keyOf();
+    await signIn();
+    app.adoptPairing(signerFor(OTHER), pairingFor(OTHER)); // OTHER signed in, ME below
+    // ME's phone stopped answering (marked as saved): its row has Pair again too.
+    const saved = JSON.parse(localStorage.getItem(NOSTR_KEY)!) as { accounts: { settings: Record<string, unknown> }[] };
+    saved.accounts[0]!.settings.notAnswering = true;
+    localStorage.setItem(NOSTR_KEY, JSON.stringify(saved));
+    dispatchEvent(new StorageEvent('storage', { key: NOSTR_KEY, newValue: localStorage.getItem(NOSTR_KEY) }));
+    await settle();
+    await openMenu();
+    layOut();
+    expect(focused()).toBe(`account-use-${OTHER}`); // on the signed-in one
+    await press('ArrowRight');
+    expect(focused()).toBe(`account-sign-out-${OTHER}`);
+    await press('ArrowDown'); // the row below, at its right end
+    expect(focused()).toBe(`account-sign-out-${ME}`);
+    await press('ArrowLeft');
+    expect(focused()).toBe(`account-pair-again-${ME}`);
+    await press('ArrowLeft');
+    expect(focused()).toBe(`account-use-${ME}`);
+    await press('ArrowUp');
+    expect(focused()).toBe(`account-use-${OTHER}`);
+    await press('ArrowDown');
+    await press('ArrowRight');
+    expect(focused()).toBe(`account-pair-again-${ME}`);
+    await ok(); // Pair again, for ME
+    expect(app.router.dialogs.map((d) => d.dialog)).toEqual([expect.objectContaining({ kind: 'pair', again: ME })]);
+  });
+
+  it('Add account answered by a phone already paired here: signed in as it, and said so by name', async () => {
+    const OTHER = keyOf();
+    await signIn();
+    app.adoptPairing(signerFor(OTHER), pairingFor(OTHER));
+    await settle();
+    await openMenu();
+    await click('account-add');
+    pairings.at(-1)!.answer({ signer: signerFor(ME), saved: pairingFor(ME) });
+    await settle();
+    expect(keys()).toEqual([[ME, true], [OTHER, false]]);
+    expect(app.toasts.map((t) => t.text)).toEqual(['Already paired: signed in as Ben W']);
+  });
+
+  it('Settings → Nostr: Sign out, asked as the menu asks (which account goes, and which is signed in instead)', async () => {
+    const OTHER = keyOf();
+    app.adoptPairing(signerFor(OTHER), pairingFor(OTHER));
+    await signIn(); // ME signed in, OTHER kept
+    app.router.openTab({ name: 'settings' });
+    await settle();
+    expect(byKey('n-unpair')!.textContent).toBe('Sign out');
+    expect(byKey('n-unpair')!.classList.contains('danger')).toBe(false); // red only while focused
+    await click('n-unpair');
+    expect(document.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe('Sign out of Ben W?');
+    expect(document.querySelector('[role="dialog"] p')!.textContent).toContain(`switches to ${shortNpub(OTHER)}`);
+    app.toasts = [];
+    await pressIn('Sign out');
+    expect(keys()).toEqual([[OTHER, true]]);
+    expect(app.toasts.map((t) => t.text)).toEqual(['Signed out of Ben W']);
+    // The last one: no one to switch to, and just "Signed out".
+    await click('n-unpair');
+    expect(document.querySelector('[role="dialog"] p')!.textContent).not.toContain('switches to');
+    await pressIn('Sign out');
+    expect(app.nostrPaired).toBe(false);
+    expect(app.toasts.at(-1)!.text).toBe('Signed out');
+  });
+
+  it('OK on an account another window has just signed out of (not heard yet): nothing changes, and it says so', async () => {
+    const OTHER = keyOf();
+    await signIn();
+    app.adoptPairing(signerFor(OTHER), pairingFor(OTHER));
+    app.switchAccount(ME);
+    await settle();
+    await openMenu();
+    // Another window signs out of OTHER: only storage knows yet.
+    const there = new (await import('../src/lib/nostr/client.ts')).NostrClient((await import('../src/lib/nostr/client.ts')).localNostrStorage(localStorage), { publish: async () => ({ ok: [], failed: [] }) }, () => []);
+    there.forget(OTHER);
+    app.toasts = [];
+    await click(`account-use-${OTHER}`);
+    expect(keys()).toEqual([[ME, true]]);
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(app.toasts.map((t) => [t.text, t.tone])).toEqual([[`${shortNpub(OTHER)} isn’t paired on this TV any more`, 'error']]);
   });
 
   it('signing out of the one signed in switches to the most recently used other; of the last, signs out', async () => {

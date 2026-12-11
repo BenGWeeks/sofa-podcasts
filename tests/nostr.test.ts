@@ -581,6 +581,66 @@ describe('several accounts on one TV (account switching)', () => {
     expect(client.others.map((o) => o.session.userPubkey)).toEqual([a.pubkey, b.pubkey]);
   });
 
+  it('the mark goes only for a signature from that account, of what was asked: B signing, or a changed post, leaves A’s "Pair again"', async () => {
+    const [a, b] = [account(1), account(2)];
+    let as: 'timeout' | 'b' | 'changed' | 'a' = 'timeout';
+    const signer: Signer = {
+      getPublicKey: async () => a.pubkey,
+      signEvent: async (t) => {
+        if (as === 'timeout') throw new Error(TIMEOUT);
+        if (as === 'b') return finalizeEvent(t, b.sk); // valid, but B's
+        if (as === 'changed') return finalizeEvent({ ...t, content: `${t.content} (edited)` }, a.sk);
+        return finalizeEvent(t, a.sk);
+      },
+    };
+    const { storage, raw } = localStore();
+    const client = new NostrClient(storage, new MockPublisher(), () => ['wss://r.example'], () => signer);
+    await client.adopt(signer, a.session);
+    client.approve();
+    await expect(client.publish(shareNote(shared, 1))).rejects.toBeInstanceOf(PhoneNotAnswering);
+    as = 'b';
+    await expect(client.publish(shareNote(shared, 1))).rejects.toThrow('signed as someone else');
+    expect(client.settings.notAnswering).toBe(true);
+    expect((raw()!.settings as NostrSettings).notAnswering).toBe(true);
+    as = 'changed';
+    await expect(client.publish(shareNote(shared, 1))).rejects.toThrow('changed the post');
+    expect(client.settings.notAnswering).toBe(true);
+    as = 'a';
+    await client.publish(shareNote(shared, 1));
+    expect(client.settings.notAnswering).toBeUndefined();
+  });
+
+  it('two windows: B signed in elsewhere while marked A’s signature comes back; clearing A’s mark keeps B signed in, and A’s post isn’t sent', async () => {
+    const [a, b] = [account(1), account(2)];
+    let release!: () => void;
+    const late = new Promise<void>((r) => { release = r; });
+    const signerA: Signer = { getPublicKey: async () => a.pubkey, signEvent: async (t) => { await late; return finalizeEvent(t, a.sk); } };
+    const { storage, raw } = localStore();
+    const pub = new MockPublisher();
+    const here = new NostrClient(storage, pub, () => ['wss://r.example'], () => signerA);
+    const there = new NostrClient(storage, new MockPublisher(), () => [], (s) => (s.userPubkey === b.pubkey ? b.signer() : signerA));
+    await here.adopt(b.signer(), b.session);
+    await here.adopt(signerA, a.session); // A signed in, B kept
+    here.approve();
+    // A was marked earlier (its phone didn't answer), as saved.
+    const marked = raw()!;
+    storage.save(a.session, { ...(marked.settings as NostrSettings), notAnswering: true }, here.others);
+    here.reload();
+    expect(here.settings.notAnswering).toBe(true);
+    const posting = here.publish(shareNote(shared, 1));
+    await new Promise((r) => setTimeout(r, 0));
+    there.reload();
+    await there.switchTo(b.pubkey); // the other window: B, before this one hears of it
+    release(); // A's phone answers now
+    await expect(posting).rejects.toBeInstanceOf(NostrCancelled);
+    expect(pub.sent).toHaveLength(0);
+    const saved = raw()!;
+    expect((saved.session as SavedSession).userPubkey).toBe(b.pubkey); // not written back to A
+    const stillA = (saved.accounts as { session: SavedSession; settings: NostrSettings }[]).find((o) => o.session.userPubkey === a.pubkey)!;
+    expect(stillA.settings.notAnswering).toBeUndefined(); // A's mark went, where A now is
+    expect(here.session?.userPubkey).toBe(b.pubkey);
+  });
+
   it('another window: what it saved is the truth (signed-in account and the others), read as a whole', async () => {
     const [a, b] = [account(1), account(2)];
     const { map, storage } = localStore();

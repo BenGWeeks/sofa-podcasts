@@ -8,6 +8,7 @@
   import { parseOpml } from '../../lib/feed/opml.ts';
   import { sats } from '../actions.ts';
   import { comments } from '../comments.ts';
+  import { signOutQuestion } from '../sign-out.ts';
   import Icon from '../parts/Icon.svelte';
 
   const router = app.router;
@@ -128,12 +129,10 @@
     }
   }
 
+  /** Sign out of the signed-in account: asked as the account menu asks (which one goes, and which is signed in instead). */
   function unpair() {
-    router.openDialog({
-      kind: 'confirm', title: 'Unpair your signer?', body: 'Sofa Podcasts forgets the pairing and stops posting. You can pair again at any time.', confirmLabel: 'Unpair', danger: true,
-      onConfirm: () => { app.unpairNostr(); app.toast('Signer unpaired'); },
-      pairing: app.pairing,
-    });
+    const me = app.nostrAccounts.find((a) => a.active);
+    if (me) router.openDialog(signOutQuestion(me, app.pairing));
   }
 </script>
 
@@ -254,7 +253,7 @@
       <div class="row">
         {#if app.nostrPaired}
           {#if notAnswering}<button class="btn" data-focusable data-key="n-pair-again" onclick={() => router.openDialog({ kind: 'pair', pairing: app.pairing, again: app.nostrPubkey ?? undefined })}>Pair again</button>{/if}
-          <button class="btn danger" data-focusable data-key="n-unpair" onclick={unpair}>Unpair</button>
+          <button class="btn danger-on-focus" data-focusable data-key="n-unpair" onclick={unpair}>Sign out</button>
         {:else}
           <button class="btn primary" data-focusable data-key="n-pair" onclick={() => router.openDialog({ kind: 'pair', pairing: app.pairing })}>Pair signer</button>
         {/if}

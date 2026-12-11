@@ -375,6 +375,8 @@ class App {
    */
   switchAccount(pubkey: string): void {
     if (pubkey === this.nostrPubkey) return;
+    // Signed out of in another window since the menu was drawn: nothing changes (not even the status).
+    if (!this.nostr.others.some((a) => a.session.userPubkey === pubkey)) throw new Error('That account isn’t paired on this TV');
     void this.nostr.switchTo(pubkey, this.status.drop());
     this.#syncNostr();
   }
@@ -392,7 +394,7 @@ class App {
   }
 
   /**
-   * The dialog acting on the pairing right now (Sign out, Unpair, a new pairing taking hold): the
+   * The dialog acting on the pairing right now (Sign out, a new pairing taking hold): the
    * change it makes is its own, so App's pairing effect leaves that dialog to close itself (one
    * toast, one Back). Not reactive: set just before its action, cleared once that has settled.
    */
