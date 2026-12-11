@@ -77,6 +77,8 @@ export interface QrInvoice {
   verifiable: boolean;
   /** A NIP-57 zap (the invoice describes the signed zap request); false: a plain boost. */
   zap: boolean;
+  /** Asked for as a zap, but the recipient's server didn't make an invoice for it: a plain boost instead. */
+  zapRefused?: true;
 }
 
 /** What a payment is for: written into the boostagram so the podcaster sees it. */
