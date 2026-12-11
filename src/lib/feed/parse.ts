@@ -194,6 +194,11 @@ function parseItem(item: Element, show: Show, base: string): Episode | null {
 export interface ParsedFeed {
   show: Show;
   episodes: Episode[];
+  /**
+   * The guids of every episode whose own podcast:socialInteract says no, from all the items read,
+   * not only the MAX_EPISODES kept in `episodes`: a no is honoured whether or not it is shown.
+   */
+  deniedItems?: string[];
 }
 
 /** Parse a feed. `feedUrl` is the address it was subscribed by (the show's key). */
@@ -218,14 +223,14 @@ export function parseFeed(xml: string, feedUrl: string): ParsedFeed {
   if (value) show.value = value;
   const seen = new Set<string>();
   if (commentsDisabled(children(channel, 'podcast', 'socialInteract'))) show.commentsOff = true;
-  const episodes = children(channel, '', 'item')
+  const all = children(channel, '', 'item')
     .map((item) => parseItem(item, show, feedUrl))
     .filter((e): e is Episode => {
       if (!e || seen.has(e.id)) return false;
       seen.add(e.id);
       return true;
-    })
-    .sort((a, b) => b.pubDate - a.pubDate)
-    .slice(0, MAX_EPISODES);
-  return { show, episodes };
+    });
+  const deniedItems = all.filter((e) => e.commentsOff).map((e) => e.guid);
+  const episodes = all.sort((a, b) => b.pubDate - a.pubDate).slice(0, MAX_EPISODES);
+  return { show, episodes, deniedItems };
 }

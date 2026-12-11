@@ -28,7 +28,17 @@ export interface LocalFinder {
 
 /** One key per episode, as sameItemGuid matches them: the show guid in lower case, a UUID episode guid too. */
 export function episodeKey(showGuid: string, itemGuid: string): string {
-  return `${showGuid.toLowerCase()}\u0001${UUID.test(itemGuid) ? itemGuid.toLowerCase() : itemGuid}`;
+  return `${showGuid.toLowerCase()}\u0001${itemKey(itemGuid)}`;
+}
+
+/** An episode guid as sameItemGuid matches it: exactly, or a UUID in lower case. */
+export function itemKey(itemGuid: string): string {
+  return UUID.test(itemGuid) ? itemGuid.toLowerCase() : itemGuid;
+}
+
+/** Shaped like a podcast:guid (a UUID), as a note's show guid always is. */
+export function isShowGuid(guid: string | undefined): guid is string {
+  return !!guid && UUID.test(guid);
 }
 
 /** The one rule for "the same episode guid": exactly as the feed has it, or a UUID in any case (as comments ask for both). */

@@ -12,7 +12,7 @@ import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { UNTITLED_EPISODE, type GuidEpisode } from '../../shared/api.ts';
 import { fetchActivity, fetchFollows, MAX_ACTIVITY, type Activity } from './nostr/activity.ts';
 import { addAuthors, shortKey, type Author, type RelayReader } from './nostr/comments.ts';
-import { episodeKey, type LocalFinder, type LocalHit } from './nostr-local.ts';
+import { episodeKey, isShowGuid, itemKey, type LocalFinder, type LocalHit } from './nostr-local.ts';
 import type { Episode, Show } from './types.ts';
 
 export interface NostrPerson { pubkey: string; author: Author }
@@ -145,6 +145,14 @@ export class NostrHome {
    */
   #deniedShows = new SvelteSet<string>();
   #deniedEpisodes = new SvelteSet<string>();
+  /**
+   * Sticky too, by feed address: feeds read that said no (the whole show), and `feed + itemKey` for
+   * an episode's no. For feeds with no podcast:guid of their own: a card is checked through every
+   * feed its show guid is matched to, and each guid matched to such a feed (now or later) takes
+   * its no's into the sets above.
+   */
+  #deniedFeeds = new SvelteSet<string>();
+  #deniedFeedItems = new SvelteSet<string>();
   /** Cards open in a dialog now (holdOpen): re-checked against the library at every refresh. */
   #open = new Set<NostrEpisode>();
 
@@ -195,6 +203,7 @@ export class NostrHome {
    */
   #withheld(e: NostrEpisode, which: NostrRow): boolean {
     return this.#deniedShows.has(e.showGuid.toLowerCase()) || this.#deniedEpisodes.has(episodeKey(e.showGuid, e.itemGuid))
+      || this.#feedsFor(e).some((feed) => this.#deniedFeeds.has(feed) || this.#deniedFeedItems.has(`${feed}\u0001${itemKey(e.itemGuid)}`))
       || this.#saidNo(e) || this.#episodeSaysNo(e) || (!this.#unmappedShown(which) && this.#unmapped(e));
   }
 
@@ -204,6 +213,7 @@ export class NostrHome {
    * has the episode can't bring its notes back.
    */
   deny(showGuid: string, itemGuid?: string): void {
+    if (!isShowGuid(showGuid)) return; // only a guid notes could name a show by
     if (itemGuid === undefined) this.#deniedShows.add(showGuid.toLowerCase());
     else this.#deniedEpisodes.add(episodeKey(showGuid, itemGuid));
   }
@@ -213,10 +223,25 @@ export class NostrHome {
    * every no it says, the whole show's and each episode's, kept for good, whether or not a card
    * for it is open or on screen, and whether or not the episode a card is about is in it.
    */
-  learnFeed(showGuid: string | undefined, showOff: boolean, episodes: readonly { guid: string; commentsOff?: boolean }[]): void {
-    if (!showGuid) return;
-    if (showOff) this.deny(showGuid);
-    for (const ep of episodes) if (ep.commentsOff) this.deny(showGuid, ep.guid);
+  learnFeed(feedUrl: string, showGuid: string | undefined, showOff: boolean, deniedItems: readonly string[]): void {
+    // By the feed's address, always (a feed with no podcast:guid of its own included).
+    if (showOff) this.#deniedFeeds.add(feedUrl);
+    for (const item of deniedItems) this.#deniedFeedItems.add(`${feedUrl}\u0001${itemKey(item)}`);
+    // By the guid notes name it by, if it has one shaped as notes have them.
+    const guids = new Set<string>(isShowGuid(showGuid) ? [showGuid] : []);
+    // And by every show guid already matched to this feed (library or Podcast Index).
+    for (const [guid, shows] of this.#feedsOf) if (shows.some((s) => s.feedUrl === feedUrl)) guids.add(guid);
+    for (const guid of guids) {
+      if (showOff) this.deny(guid);
+      for (const item of deniedItems) this.deny(guid, item);
+    }
+  }
+
+  /** A show guid matched to a feed: any no read from that feed (by its address) is the guid's too, for good. */
+  #feedDenialsTo(showGuid: string, feedUrl: string): void {
+    if (this.#deniedFeeds.has(feedUrl)) this.deny(showGuid);
+    const prefix = `${feedUrl}\u0001`;
+    for (const key of this.#deniedFeedItems) if (key.startsWith(prefix)) this.deny(showGuid, key.slice(prefix.length));
   }
 
   /** A feed `showGuid` (and `itemGuid`, if given) was matched to: any no it says now is kept for good. */
@@ -271,6 +296,7 @@ export class NostrHome {
   #knowFeed(showGuid: string, show: KnownShow): void {
     const shows = this.#feedsOf.get(showGuid) ?? [];
     if (shows.some((s) => s.feedUrl === show.feedUrl)) return;
+    this.#feedDenialsTo(showGuid, show.feedUrl);
     this.#feedsOf.delete(showGuid);
     this.#feedsOf.set(showGuid, [...shows, show].slice(-4));
     for (const old of [...this.#feedsOf.keys()]) { if (this.#feedsOf.size <= MAX_KNOWN_SHOWS) break; this.#feedsOf.delete(old); }
@@ -294,7 +320,7 @@ export class NostrHome {
       // already open on this show (whose card had no feed).
       this.#learnLibrary(guid, find);
       const known = this.#feedsOf.get(guid) ?? [];
-      if (this.#deniedShows.has(guid.toLowerCase()) || known.some((s) => this.#deps.publisherOff(s.feedUrl))) return false;
+      if (this.#deniedShows.has(guid.toLowerCase()) || known.some((s) => this.#deniedFeeds.has(s.feedUrl) || this.#deps.publisherOff(s.feedUrl))) return false;
       return !knownOnly || known.length > 0;
     };
   }

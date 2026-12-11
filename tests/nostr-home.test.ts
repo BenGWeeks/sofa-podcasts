@@ -531,6 +531,15 @@ describe('the rows', () => {
     expect(episodes.map((e) => realTitle(e))).toEqual(['', 'Untitled episode', 'Real']);
   });
 
+  it('the feed parser reports every episode’s no, past the episodes it keeps (MAX_EPISODES)', async () => {
+    const { parseFeed, MAX_EPISODES } = await import('../src/lib/feed/parse.ts');
+    const items = Array.from({ length: MAX_EPISODES + 1 }, (_, i) => `<item><title>E${i}</title><guid>g-${i}</guid>${i === MAX_EPISODES ? '<podcast:socialInteract protocol="disabled"/>' : ''}<enclosure url="https://example.com/${i}.mp3" type="audio/mpeg" length="1"/></item>`).join('');
+    const parsed = parseFeed(`<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>S</title>${items}</channel></rss>`, 'https://feeds.example.com/long');
+    expect(parsed.episodes).toHaveLength(MAX_EPISODES);
+    expect(parsed.episodes.some((e) => e.guid === `g-${MAX_EPISODES}`)).toBe(false);
+    expect(parsed.deniedItems).toEqual([`g-${MAX_EPISODES}`]);
+  });
+
   it('On Nostr now without a key: a dozen and more episodes of shows it can’t check don’t crowd out an older one from the library', async () => {
     const strangers = Array.from({ length: 15 }, (_, i) => note(people[i % 4]!, SHOW_B, `b-${i}`, NOW - i));
     const ours = note(people[1]!, SHOW_A, 'ep-1', NOW - 900);
@@ -735,14 +744,37 @@ describe('the rows', () => {
     expect(home.shownEveryone).toEqual([]);
   });
 
-  it('a feed read (learnFeed): the whole show’s no and each episode’s are kept; a feed with no guid tells nothing', async () => {
+  it('a feed read (learnFeed): the whole show’s no and each episode’s are kept, by its guid (a UUID only)', async () => {
     const { home } = setup({ pubkey: () => null });
-    home.learnFeed(undefined, true, [{ guid: 'ep-1', commentsOff: true }]);
+    home.learnFeed('https://elsewhere.example.com/feed', 'not-a-uuid', true, ['ep-1']);
+    home.deny('not-a-uuid');
     await home.refresh();
     expect(home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-1', 'ep-2', 'unknown']);
-    home.learnFeed(SHOW_A, false, [{ guid: 'ep-1', commentsOff: true }, { guid: 'ep-3' }]);
-    home.learnFeed(SHOW_B, true, []);
+    home.learnFeed('https://other-a.example.com/feed', SHOW_A, false, ['ep-1']);
+    home.learnFeed('https://other-b.example.com/feed', SHOW_B.toUpperCase(), true, []);
     await home.refresh(true);
+    expect(home.shownEveryone).toEqual([]);
+  });
+
+  it('a feed with no podcast:guid that Podcast Index matched a show guid to: its no’s, by its address, hide the cards (at once, and after)', async () => {
+    const { home } = setup({ pubkey: () => null });
+    await home.refresh();
+    const shown = watch(() => home.shownEveryone.map((e) => e.itemGuid));
+    expect(shown.value).toEqual(['ep-1', 'ep-2', 'unknown']);
+    home.learnFeed('https://feeds.example.com/aaaa', undefined, false, ['ep-1']); // an episode's no
+    expect(shown.value).toEqual(['ep-2', 'unknown']);
+    home.learnFeed('https://feeds.example.com/bbbb', undefined, true, []); // the whole show's no
+    expect(shown.value).toEqual([]);
+    await home.refresh(true);
+    expect(home.shownEveryone).toEqual([]);
+    shown.stop();
+  });
+
+  it('a feed’s no read before any show guid was matched to it: the guid takes it once matched', async () => {
+    const { home } = setup({ pubkey: () => null });
+    home.learnFeed('https://feeds.example.com/aaaa', undefined, false, ['ep-1']);
+    home.learnFeed('https://feeds.example.com/bbbb', undefined, true, []);
+    await home.refresh();
     expect(home.shownEveryone).toEqual([]);
   });
 

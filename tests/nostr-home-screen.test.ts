@@ -18,8 +18,8 @@ let offRss = RSS_OFF;
 // and a gate that holds their answer back until a test lets it go.
 const served = new Map<string, string>();
 let gate: Promise<void> = Promise.resolve();
-/** A feed with a podcast:guid (the guid notes name it by): `showOff`, the whole show's no; each item's own. */
-const feedXml = (guid: string, items: { guid: string; off?: boolean }[], showOff = false) => `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Replay</title><podcast:guid>${guid}</podcast:guid>${showOff ? '<podcast:socialInteract protocol="disabled"/>' : ''}${items.map((i) => `<item><title>T ${i.guid}</title><guid>${i.guid}</guid>${i.off ? '<podcast:socialInteract protocol="disabled"/>' : ''}<enclosure url="https://example.com/${i.guid}.mp3" type="audio/mpeg" length="1"/></item>`).join('')}</channel></rss>`;
+/** A feed with or without a podcast:guid (`guid` undefined: none, matched to a show only by Home): `showOff`, the whole show's no; each item's own. */
+const feedXml = (guid: string | undefined, items: { guid: string; off?: boolean }[], showOff = false) => `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Replay</title>${guid ? `<podcast:guid>${guid}</podcast:guid>` : ''}${showOff ? '<podcast:socialInteract protocol="disabled"/>' : ''}${items.map((i) => `<item><title>T ${i.guid}</title><guid>${i.guid}</guid>${i.off ? '<podcast:socialInteract protocol="disabled"/>' : ''}<enclosure url="https://example.com/${i.guid}.mp3" type="audio/mpeg" length="1"/></item>`).join('')}</channel></rss>`;
 vi.stubGlobal('fetch', async (path: string) => {
   const url = new URL(path, 'http://app');
   const asked = url.searchParams.get('url');
@@ -289,7 +289,7 @@ describe('Home’s rows from Nostr', () => {
 
   describe('a no read from the feed is kept, however the read came about (a later read without the episode can’t bring the card back)', () => {
     /** The feed read again, now without the episode or any no; then the note sent again, as a refresh would. */
-    async function readAgainAndResend(feed: string, guid: string, card: NostrEpisode) {
+    async function readAgainAndResend(feed: string, guid: string | undefined, card: NostrEpisode) {
       served.set(feed, feedXml(guid, [{ guid: 'ep-9' }]));
       await app.library.openShow(feed);
       expect(app.library.episodes[feed]!.map((x) => x.guid)).toEqual(['ep-9']);
@@ -297,22 +297,6 @@ describe('Home’s rows from Nostr', () => {
       await settle();
       expect(nostrHome.shownEveryone).toEqual([]);
     }
-
-    it('a saved library card: the show page’s own read of the feed finds the episode’s no', async () => {
-      await toHome();
-      const FEED_S = 'https://saved.example.com/feed', GUID = 'dddddddd-4444-5444-8444-444444444444';
-      const show = { key: FEED_S, feedUrl: FEED_S, title: 'Saved', author: '', image: '', description: '', link: '', podcastGuid: GUID };
-      const saved = { id: `${FEED_S}\u0001ep-1`, showKey: FEED_S, guid: 'ep-1', title: 'Kept', description: '', pubDate: 0, duration: 0, enclosure: { url: 'https://example.com/k.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false };
-      served.set(FEED_S, feedXml(GUID, [{ guid: 'ep-1', off: true }]));
-      const card = episode('ep-1', { from: 'local', feedUrl: FEED_S, showGuid: GUID, title: 'Kept', saved: { episode: saved, show } });
-      nostrHome.everyone = [card];
-      await settle();
-      document.querySelector<HTMLElement>('[data-key="home-nostr-guid:ep-1"]')!.click();
-      await settle(300);
-      expect(app.router.current.screen).toMatchObject({ name: 'show', feedUrl: FEED_S });
-      expect(nostrHome.shownEveryone).toEqual([]);
-      await readAgainAndResend(FEED_S, GUID, card);
-    });
 
     it('a saved card whose saved show says no (show.commentsOff): not opened, said so, and kept', async () => {
       await toHome();
@@ -332,39 +316,80 @@ describe('Home’s rows from Nostr', () => {
       expect(nostrHome.shownEveryone).toEqual([]);
     });
 
-    it('gone elsewhere while the feed was being read', async () => {
-      await toHome();
-      const FEED_N = 'https://away.example.com/feed', GUID = 'eeeeeeee-5555-5555-8555-555555555555';
-      served.set(FEED_N, feedXml(GUID, [{ guid: 'ep-1', off: true }]));
-      let release!: () => void;
-      gate = new Promise((r) => { release = r; });
-      const card = episode('ep-1', { feedUrl: FEED_N, showGuid: GUID });
-      nostrHome.everyone = [card];
-      await settle();
-      document.querySelector<HTMLElement>('[data-key="home-nostr-guid:ep-1"]')!.click();
-      await settle(50);
-      app.router.openTab({ name: 'search' }); // before the feed answers
-      await settle(50);
-      release();
-      gate = Promise.resolve();
-      await settle(200);
-      expect(app.router.dialogs).toHaveLength(0);
-      await toHome();
-      await readAgainAndResend(FEED_N, GUID, card);
+    describe.each([['with', true], ['without', false]] as const)('%s its own podcast:guid', (variant, withGuid) => {
+      /** The guid the feed says, if this run's feeds have one (without: Home matched the note's guid to it). */
+      const feedGuid = (guid: string) => (withGuid ? guid : undefined);
+
+      it('a saved library card: the show page’s own read of the feed finds the episode’s no', async () => {
+        await toHome();
+        const FEED_S = `https://saved-${variant}.example.com/feed`, GUID = `dddddddd-4444-5444-8444-${withGuid ? '1' : '2'}44444444444`;
+        const show = { key: FEED_S, feedUrl: FEED_S, title: 'Saved', author: '', image: '', description: '', link: '', ...(withGuid ? { podcastGuid: GUID } : {}) };
+        const saved = { id: `${FEED_S}\u0001ep-1`, showKey: FEED_S, guid: 'ep-1', title: 'Kept', description: '', pubDate: 0, duration: 0, enclosure: { url: 'https://example.com/k.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false };
+        served.set(FEED_S, feedXml(feedGuid(GUID), [{ guid: 'ep-1', off: true }]));
+        const card = episode('ep-1', { from: 'local', feedUrl: FEED_S, showGuid: GUID, title: 'Kept', saved: { episode: saved, show } });
+        nostrHome.everyone = [card];
+        await settle();
+        document.querySelector<HTMLElement>('[data-key="home-nostr-guid:ep-1"]')!.click();
+        await settle(300);
+        expect(app.router.current.screen).toMatchObject({ name: 'show', feedUrl: FEED_S });
+        expect(nostrHome.shownEveryone).toEqual([]);
+        await readAgainAndResend(FEED_S, feedGuid(GUID), card);
+      });
+
+      it('gone elsewhere while the feed was being read', async () => {
+        await toHome();
+        const FEED_N = `https://away-${variant}.example.com/feed`, GUID = `eeeeeeee-5555-5555-8555-${withGuid ? '1' : '2'}55555555555`;
+        served.set(FEED_N, feedXml(feedGuid(GUID), [{ guid: 'ep-1', off: true }]));
+        let release!: () => void;
+        gate = new Promise((r) => { release = r; });
+        // A library card (a Podcast Index card would mark its show listed, which gives it a guid).
+        const card = episode('ep-1', { from: 'local', feedUrl: FEED_N, showGuid: GUID });
+        nostrHome.everyone = [card];
+        await settle();
+        document.querySelector<HTMLElement>('[data-key="home-nostr-guid:ep-1"]')!.click();
+        await settle(50);
+        app.router.openTab({ name: 'search' }); // before the feed answers
+        await settle(50);
+        release();
+        gate = Promise.resolve();
+        await settle(200);
+        expect(app.router.dialogs).toHaveLength(0);
+        await toHome();
+        await readAgainAndResend(FEED_N, feedGuid(GUID), card);
+      });
+
+      it('the whole show says no, and the episode isn’t in the feed', async () => {
+        await toHome();
+        const FEED_W = `https://showwide-${variant}.example.com/feed`, GUID = `ffffffff-6666-5666-8666-${withGuid ? '1' : '2'}66666666666`;
+        served.set(FEED_W, feedXml(feedGuid(GUID), [{ guid: 'other' }], true));
+        const card = episode('ep-1', { from: 'note', title: '', feedUrl: FEED_W, showGuid: GUID, note: { who: { pubkey: 'b'.repeat(64), author: { name: 'Someone', picture: '' } }, text: 'Hello', at: 1 } });
+        app.router.closeDialogsFrom(0);
+        const { openNostrShow } = await import('../src/ui/actions.ts');
+        await openNostrShow(card);
+        await settle(200);
+        expect(app.toasts.map((t) => t.text)).toContain('That episode isn’t in the show’s feed');
+        await toHome();
+        await readAgainAndResend(FEED_W, feedGuid(GUID), card);
+      });
     });
 
-    it('the whole show says no, and the episode isn’t in the feed', async () => {
+    it('a no on an episode past the ones the TV keeps (a 301-episode feed, the no on the 301st): kept all the same', async () => {
       await toHome();
-      const FEED_W = 'https://showwide.example.com/feed', GUID = 'ffffffff-6666-5666-8666-666666666666';
-      served.set(FEED_W, feedXml(GUID, [{ guid: 'other' }], true));
-      const card = episode('ep-1', { from: 'note', title: '', feedUrl: FEED_W, showGuid: GUID, note: { who: { pubkey: 'b'.repeat(64), author: { name: 'Someone', picture: '' } }, text: 'Hello', at: 1 } });
+      const FEED_L = 'https://long.example.com/feed', GUID = '22222222-8888-5888-8888-888888888888';
+      served.set(FEED_L, feedXml(GUID, Array.from({ length: 301 }, (_, i) => ({ guid: `l-${i}`, off: i === 300 }))));
+      const card = episode('l-300', { from: 'note', title: '', feedUrl: FEED_L, showGuid: GUID, note: { who: { pubkey: 'b'.repeat(64), author: { name: 'Someone', picture: '' } }, text: 'Hello', at: 1 } });
+      nostrHome.everyone = [card];
+      await settle();
+      expect(nostrHome.shownEveryone).toHaveLength(1);
       app.router.closeDialogsFrom(0);
       const { openNostrShow } = await import('../src/ui/actions.ts');
       await openNostrShow(card);
       await settle(200);
-      expect(app.toasts.map((t) => t.text)).toContain('That episode isn’t in the show’s feed');
+      expect(app.library.episodes[FEED_L]!.some((x) => x.guid === 'l-300')).toBe(false); // not kept
       await toHome();
-      await readAgainAndResend(FEED_W, GUID, card);
+      nostrHome.everyone = [{ ...card }];
+      await settle();
+      expect(nostrHome.shownEveryone).toEqual([]);
     });
   });
 
