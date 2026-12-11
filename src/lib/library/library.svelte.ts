@@ -210,9 +210,12 @@ export class Library {
    * (progress, Continue listening, Up next) no episode in this read has is matched to the one
    * episode whose audio address it is, exactly, or else, its query cut off (addresses that
    * expire), the one whose address is the same but for that. Never when more than one would match
-   * (a bulletin whose every episode is latest.mp3): which one it was can't be told. What is saved
-   * under the old id moves to the new one, merged with anything already there (the later
-   * progress; Up next once), so the same recording is never two episodes.
+   * (a bulletin whose every episode is latest.mp3): which one it was can't be told. And only when
+   * it is the same episode by its title too (trimmed, any case), as a copy saved with it (Continue
+   * listening, Up next) has it; a place saved with no copy (progress alone) has no title to tell
+   * by, so it moves only on its exact address. What is saved under the old id moves to the new
+   * one, merged with anything already there (the later progress; Up next once), so the same
+   * recording is never two episodes.
    */
   #correctIds(showKey: string, next: Episode[], latest: Map<string, Episode>): void {
     const prefix = `${showKey}\u0001`;
@@ -224,11 +227,15 @@ export class Library {
       return map;
     };
     const byAudio = group((e) => e.enclosure.url), byBare = group((e) => bareUrl(e.enclosure.url));
+    const titled = (e: { title: string }) => e.title.trim().toLowerCase();
     for (const old of stale) {
       const audio = old.slice(prefix.length);
+      const copy = this.#started[old]?.episode ?? this.queue.find((q) => q.id === old);
       const exact = byAudio.get(audio) ?? [];
-      const found = exact.length ? exact : (bareUrl(audio) && byBare.get(bareUrl(audio))) || [];
-      if (found.length === 1) this.#moveId(old, found[0]!);
+      const found = exact.length || !copy ? exact : (bareUrl(audio) && byBare.get(bareUrl(audio))) || [];
+      if (found.length !== 1) continue;
+      if (copy && titled(copy) !== titled(found[0]!)) continue; // another episode on that file
+      this.#moveId(old, found[0]!);
     }
   }
 

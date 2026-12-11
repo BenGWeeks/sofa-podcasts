@@ -172,6 +172,42 @@ describe('an id corrected only when it can be told which episode it was (GPT’s
     }
   });
 
+  it('play?id=5 (guid-less, gone from the feed) and play?id=6 (a new episode, another title): nothing moves', async () => {
+    const { library, old, refresh } = await start(asBefore(rss(item('Five', 'https://host.example.com/play?id=5', 5))));
+    await refresh(() => parseFeed(rss(item('Six', 'https://host.example.com/play?id=6', 6)), FEED));
+    expect(library.progress[`${FEED}\u0001Six`]).toBeUndefined();
+    expect(library.isQueued(`${FEED}\u0001Six`)).toBe(false);
+    expect(library.progress[old.id]?.position).toBe(180);
+    expect(library.queue.map((e) => e.id)).toEqual([old.id]);
+  });
+
+  it('a guid-less episode gone from the feed, and a new one on the same file with another title: nothing moves', async () => {
+    const { library, old, refresh } = await start(asBefore(rss(item('Monday news', 'https://example.com/latest.mp3', 5))));
+    await refresh(() => parseFeed(rss(item('Tuesday news', 'https://example.com/latest.mp3', 6)), FEED));
+    expect(library.progress[`${FEED}\u0001Tuesday news`]).toBeUndefined();
+    expect(library.isQueued(`${FEED}\u0001Tuesday news`)).toBe(false);
+    expect(library.progress[old.id]?.position).toBe(180);
+    expect(library.queue.map((e) => e.id)).toEqual([old.id]);
+  });
+
+  it('a place saved with no copy of its episode (progress alone): moved only on its exact address, never without the query', async () => {
+    for (const [was, now, moves] of [['https://cdn.example.com/42.mp3', 'https://cdn.example.com/42.mp3', true], ['https://cdn.example.com/42.mp3?expires=1', 'https://cdn.example.com/42.mp3?expires=2', false]] as const) {
+      const library = new Library(memoryKV(), async () => parseFeed(rss(item('arts-42', now, 5)), FEED));
+      const oldId = `${FEED}\u0001${was}`;
+      library.progress[oldId] = { position: 180, duration: 600, played: false, updatedAt: 1 };
+      await library.openShow(FEED);
+      expect(library.progress[`${FEED}\u0001arts-42`]?.position).toBe(moves ? 180 : undefined);
+      expect(library.progress[oldId]?.position).toBe(moves ? undefined : 180);
+    }
+  });
+
+  it('the same title in another case, or spaced: the same episode, still moved', async () => {
+    const { library, refresh } = await start(asBefore(rss(item('Arts Forty-Two', 'https://cdn.example.com/42.mp3?expires=1', 5))));
+    const now = (await refresh(() => parseFeed(rss(item('arts-42', 'https://cdn.example.com/42.mp3?expires=2', 5)).replace('<title>arts-42</title>', '<title>  arts forty-two </title>'), FEED))).episodes[0]!;
+    expect(library.progress[now.id]?.position).toBe(180);
+    expect(library.queue.map((e) => e.id)).toEqual([now.id]);
+  });
+
   it('an address that expires (only its query changed): matched without the query, when only one episode is that file', async () => {
     const { library, old, refresh } = await start(asBefore(rss(item('arts-42', 'https://cdn.example.com/42.mp3?expires=1', 5))));
     expect(old.id).toBe(`${FEED}\u0001https://cdn.example.com/42.mp3?expires=1`);
