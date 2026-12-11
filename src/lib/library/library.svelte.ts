@@ -177,11 +177,28 @@ export class Library {
 
   /** Told of every read of a feed from the network as it completes (not of a saved one handed back). */
   onRead?: (parsed: ParsedFeed) => void;
+  #readListeners = new Set<(parsed: ParsedFeed) => void>();
+
+  /**
+   * Also told of every read of a feed from the network as it completes, after onRead, whoever
+   * asked for it (a show page, a card opened from Home, a refresh) and whatever they do next.
+   * Returns the call that stops it.
+   */
+  whenRead(listener: (parsed: ParsedFeed) => void): () => void {
+    this.#readListeners.add(listener);
+    return () => { this.#readListeners.delete(listener); };
+  }
+
+  #told(parsed: ParsedFeed): ParsedFeed {
+    this.onRead?.(parsed);
+    for (const listener of this.#readListeners) { try { listener(parsed); } catch { /* one listener's trouble isn't the read's */ } }
+    return parsed;
+  }
 
   #fetch(feedUrl: string): Promise<ParsedFeed> {
     let fetching = this.#fetching.get(feedUrl);
     if (!fetching) {
-      fetching = this.#load(feedUrl).then((parsed) => (this.onRead?.(parsed), parsed)).finally(() => this.#fetching.delete(feedUrl));
+      fetching = this.#load(feedUrl).then((parsed) => this.#told(parsed)).finally(() => this.#fetching.delete(feedUrl));
       this.#fetching.set(feedUrl, fetching);
     }
     return fetching;

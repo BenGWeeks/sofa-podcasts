@@ -208,6 +208,17 @@ export class NostrHome {
     else this.#deniedEpisodes.add(episodeKey(showGuid, itemGuid));
   }
 
+  /**
+   * A feed was read (any way: library.whenRead): the show its notes name it by (`showGuid`), and
+   * every no it says, the whole show's and each episode's, kept for good, whether or not a card
+   * for it is open or on screen, and whether or not the episode a card is about is in it.
+   */
+  learnFeed(showGuid: string | undefined, showOff: boolean, episodes: readonly { guid: string; commentsOff?: boolean }[]): void {
+    if (!showGuid) return;
+    if (showOff) this.deny(showGuid);
+    for (const ep of episodes) if (ep.commentsOff) this.deny(showGuid, ep.guid);
+  }
+
   /** A feed `showGuid` (and `itemGuid`, if given) was matched to: any no it says now is kept for good. */
   #noteDenials(showGuid: string, feedUrl: string, itemGuid?: string): void {
     if (this.#deps.publisherOff(feedUrl)) this.#deniedShows.add(showGuid.toLowerCase());

@@ -735,6 +735,17 @@ describe('the rows', () => {
     expect(home.shownEveryone).toEqual([]);
   });
 
+  it('a feed read (learnFeed): the whole show’s no and each episode’s are kept; a feed with no guid tells nothing', async () => {
+    const { home } = setup({ pubkey: () => null });
+    home.learnFeed(undefined, true, [{ guid: 'ep-1', commentsOff: true }]);
+    await home.refresh();
+    expect(home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-1', 'ep-2', 'unknown']);
+    home.learnFeed(SHOW_A, false, [{ guid: 'ep-1', commentsOff: true }, { guid: 'ep-3' }]);
+    home.learnFeed(SHOW_B, true, []);
+    await home.refresh(true);
+    expect(home.shownEveryone).toEqual([]);
+  });
+
   it('profiles are asked for only for who a card shows: a newer link-only post’s writer and an older readable one’s, one lookup each way', async () => {
     const other = people[2]!;
     const linkOnly = finalizeEvent({ kind: 1, created_at: NOW - 10, tags: [['k', 'podcast:item:guid'], ['i', 'podcast:item:guid:ep-1'], ['i', `podcast:guid:${SHOW_A}`]], content: 'https://example.com/x' }, other);

@@ -41,3 +41,9 @@ export const nostrHome = new NostrHome({
   // The episode as the library holds it now (a feed read when its card was opened included).
   episodeOff: (feedUrl, itemGuid) => !!app.library.episodes[feedUrl]?.find((x) => sameItemGuid(itemGuid, x.guid))?.commentsOff,
 });
+
+// Every feed read, however it was asked for (a show page, a card opened from Home, a refresh of
+// the library), tells the rows its no's at once: kept even if no card is open, the reader went
+// elsewhere meanwhile, or the episode a card is about isn't in the feed. By the guid notes name
+// the show by (as libraryShows has it).
+app.library.whenRead((parsed) => nostrHome.learnFeed(parsed.show.podcastGuid || comments.listedGuid(parsed.show.key, parsed.show), parsed.show.commentsOff === true, parsed.episodes));

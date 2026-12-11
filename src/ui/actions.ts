@@ -53,10 +53,10 @@ export async function openNostrShow(e: NostrEpisode, account?: string | null): P
   openShow(e.feedUrl, e.showTitle, e.image);
   // The episode is opened only if its card could still be shown: its feed, as just read, may say
   // no to comments on it (then the card goes too), or comments were switched off meanwhile.
+  // Every feed read tells the rows its no's itself (ui/nostr-home.ts). These cover a saved copy
+  // (the library's, perhaps from an earlier session) that says no: kept the same way.
   const open = (episode: Episode, show: Show | undefined) => {
-    // A no found here is kept (sticky), so a later read of the feed without the episode, or
-    // without its no, can't bring the card back.
-    if (comments.publisherSaysNo(e.feedUrl)) nostrHome.deny(e.showGuid);
+    if (show?.commentsOff || comments.publisherSaysNo(e.feedUrl)) { nostrHome.deny(e.showGuid); app.toast('The podcaster turned comments off for that show'); return; }
     if (episode.commentsOff) { nostrHome.deny(e.showGuid, e.itemGuid); app.toast('The podcaster turned comments off for that episode'); return; }
     if (!nostrHome.stillShown(e, account)) return;
     app.router.openDialog({ kind: 'episode', episode, show, nostr });
