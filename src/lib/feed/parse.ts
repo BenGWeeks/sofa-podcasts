@@ -2,6 +2,7 @@
  * RSS 2.0 podcast feeds, with the iTunes tags and the Podcasting 2.0 namespace
  * (podcast:guid, podcast:value, podcast:chapters, podcast:transcript, podcast:medium).
  */
+import { UNTITLED_EPISODE } from '../../../shared/api.ts';
 import type { Episode, Show, TranscriptLink } from '../types.ts';
 import { cleanValueBlock, unusableValue, VALUE_FORMAT, type ValueBlock } from '../value.ts';
 import { namedPodcast } from './strict.ts';
@@ -157,7 +158,7 @@ function parseItem(item: Element, show: Show, base: string): Episode | null {
   if (!enclosureUrl) return null;
   const type = attr(enclosureEl, 'type').toLowerCase();
   const guid = text(child(item, '', 'guid')).slice(0, MAX_GUID) || enclosureUrl;
-  const title = (text(child(item, '', 'title')) || text(child(item, 'itunes', 'title'))).slice(0, MAX_TITLE) || 'Untitled episode';
+  const title = (text(child(item, '', 'title')) || text(child(item, 'itunes', 'title'))).slice(0, MAX_TITLE) || UNTITLED_EPISODE;
   const date = Date.parse(text(child(item, '', 'pubDate')));
   const notes = text(child(item, 'content', 'encoded')) || text(child(item, '', 'description')) || text(child(item, 'itunes', 'summary'));
   const episode: Episode = {

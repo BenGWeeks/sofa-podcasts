@@ -30,8 +30,11 @@ export type Dialog =
   | { kind: 'add-wallet' }
   /** Sofa is listening for a search: Back (or Cancel) stops it. */
   | { kind: 'listen'; onText: (text: string) => void }
-  /** A note from Home's rows from Nostr about an episode no one could name: the note itself. */
-  | { kind: 'nostr-note'; episode: NostrEpisode }
+  /**
+   * A note from Home's rows from Nostr about an episode no one could name: the note itself.
+   * `account`: opened from the friends row, for this account (it closes if that changes).
+   */
+  | { kind: 'nostr-note'; episode: NostrEpisode; account?: string | null }
   /** `focus: 'comments'`: opened to read the comments (from Now Playing). */
   | { kind: 'episode'; episode: Episode; show?: Show; focus?: 'comments' };
 

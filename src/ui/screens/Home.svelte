@@ -106,7 +106,7 @@
   {#if fromFollows.length}
     <div class="section" data-row="nostr-follows">
       <h2>From people you follow</h2>
-      <Shelf>{#each fromFollows as e (e.key)}<NostrTile episode={e} person key="home-follows-{e.key}" onclick={() => void openNostrEpisode(e)} />{/each}</Shelf>
+      <Shelf>{#each fromFollows as e (e.key)}<NostrTile episode={e} person key="home-follows-{e.key}" onclick={() => void openNostrEpisode(e, nostrHome.friendsOf)} />{/each}</Shelf>
     </div>
   {/if}
   {#if onNostr.length}

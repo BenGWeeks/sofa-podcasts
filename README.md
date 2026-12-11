@@ -381,18 +381,25 @@ Each episode a note names (by its show's `podcast:guid` and its own guid) is nam
 
 1. **From the library first**: the shows you follow, and those opened lately, played or in Up
    next, with the episodes the TV already holds for them. Nothing is asked of anyone. The card
-   is the episode, with its artwork and how many notes; OK opens it.
+   is the episode, with its artwork and how many notes; OK opens it as the library has it (one
+   still in Up next or part-played opens even if its feed has dropped it since).
 2. **Then Podcast Index, only with a key** (and its switch on in Settings → Discovery): it is
    asked about what the library can't name, and the episodes it names get the same cards.
    Without a key it is never asked.
 3. **Anything left is shown as its newest note**: who wrote it (their name and picture from
-   their own profile, kind 0), what they wrote (plain text, cleaned as comments are) and when. Its title is never made up from the note. OK opens the
-   note. If the library has the show but not that episode, the note offers **Open the show**,
-   which opens it and the episode, if its feed has it. A note with no words is left out.
+   their own profile, kind 0), what they wrote (plain text, cleaned as comments are) and when.
+   Its title is never made up from the note, and an episode with no title of its own (shown
+   elsewhere as "Untitled episode") is shown as its note too. OK opens the note, which closes
+   by itself if comments are switched off, its publisher says no, or (from the friends row) that
+   account is no longer signed in. If the library has the show but not that episode, the note
+   offers **Open the show**, which opens it and the episode, if its feed has it. A note with no
+   words is left out.
 
 So without a key, episodes from shows you have are full cards and the rest are notes. With a
-key, more of them are full cards. Opening a Podcast Index card marks its show as one from a
-public directory; a show from your library stays as it was (one added by its address stays so).
+key, more of them are full cards. If Podcast Index is slow, what was found by the deadline is
+shown, and the rows are asked for again the next time Home opens, not five minutes later.
+Opening a Podcast Index card marks its show as one from a public directory; a show from your
+library stays as it was (one added by its address stays so).
 
 A publisher's no to comments (`podcast:socialInteract protocol="disabled"`) is honoured however
 an episode is named. An episode whose feed says no is left out, and so is a show whose feed

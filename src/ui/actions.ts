@@ -35,16 +35,20 @@ export async function openSummary(r: PodcastSummary): Promise<void> {
  * one from the library keeps whatever it was (a show added by address stays so).
  * A note no one could name opens the note itself (OK there on the show, if the library has it).
  */
-export async function openNostrEpisode(e: NostrEpisode): Promise<void> {
-  if (e.from === 'note') app.router.openDialog({ kind: 'nostr-note', episode: e });
+export async function openNostrEpisode(e: NostrEpisode, account?: string | null): Promise<void> {
+  if (e.from === 'note') app.router.openDialog({ kind: 'nostr-note', episode: e, ...(account !== undefined ? { account } : {}) });
   else await openNostrShow(e);
 }
 
-/** Its show, then the episode in it (if the feed has it). */
+/**
+ * Its show, then the episode in it: the library's own copy for one the library named (it may be
+ * one the feed has dropped since, still queued or part-played), else found in the feed.
+ */
 export async function openNostrShow(e: NostrEpisode): Promise<void> {
   if (!e.feedUrl) return;
-  if (e.from === 'index') comments.markListed(e.feedUrl, 'podcastindex', e.showGuid);
+  if (e.from === 'index' || e.listed) comments.markListed(e.feedUrl, 'podcastindex', e.showGuid);
   openShow(e.feedUrl, e.showTitle, e.image);
+  if (e.saved) { app.router.openDialog({ kind: 'episode', episode: app.library.latest(e.saved.episode), show: e.saved.show }); return; }
   const at = app.router.current;
   let parsed;
   try { parsed = await app.library.openShow(e.feedUrl); } catch { return; } // the show page says so

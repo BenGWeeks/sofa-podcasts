@@ -7,10 +7,11 @@
  * said no to comments is left out, as soon as the TV knows. Asked at most every few minutes,
  * each time within one deadline; comments switched off asks nothing and shows neither row.
  */
-import type { GuidEpisode } from '../../shared/api.ts';
+import { UNTITLED_EPISODE, type GuidEpisode } from '../../shared/api.ts';
 import { fetchActivity, fetchFollows, type Activity } from './nostr/activity.ts';
 import { addAuthors, shortKey, type Author, type RelayReader } from './nostr/comments.ts';
 import type { LocalFinder, LocalHit } from './nostr-local.ts';
+import type { Episode, Show } from './types.ts';
 
 export interface NostrPerson { pubkey: string; author: Author }
 
@@ -37,6 +38,24 @@ export interface NostrEpisode {
   people: NostrPerson[];
   /** Its newest note that says something, by `who` (one of `people`). */
   note?: { who: NostrPerson; text: string; at: number };
+  /** Named by the library: the episode and show as the library holds them (OK opens these, as saved). */
+  saved?: { episode: Episode; show: Show };
+  /** A note whose show Podcast Index named (a public directory), though not with a title. */
+  listed?: true;
+}
+
+/**
+ * THE SWITCH POINT for a note no one could name whose show the TV has never matched to a feed
+ * (by the library or Podcast Index): its publisher's no to comments can't be checked.
+ * true: shown (as now). false: left out until its show guid is matched to a feed that allows it.
+ * Read through NostrHomeDeps.unmappedNotes (tests set it), nowhere else.
+ */
+export const SHOW_UNMAPPED_NOTES = true;
+
+/** An episode's real title, or '' (a placeholder for a missing one is no title). */
+export function realTitle(title: string | undefined): string {
+  const t = (title ?? '').trim();
+  return t && t !== UNTITLED_EPISODE ? t : '';
 }
 
 export interface NostrHomeDeps {
@@ -63,6 +82,8 @@ export interface NostrHomeDeps {
   resolve: (showGuid: string, itemGuid: string, signal: AbortSignal) => Promise<GuidEpisode | null>;
   /** The show's publisher said no to comments (by its feed address). */
   publisherOff: (feedUrl: string) => boolean;
+  /** SHOW_UNMAPPED_NOTES unless given (tests). */
+  unmappedNotes?: boolean;
   now?: () => number;
 }
 
@@ -110,7 +131,28 @@ export class NostrHome {
 
   #shown(row: NostrEpisode[]): NostrEpisode[] {
     if (!this.#deps.commentsOn()) return [];
-    return row.filter((e) => !this.#saidNo(e));
+    return row.filter((e) => !this.#withheld(e));
+  }
+
+  /**
+   * May this card still be shown, or its note stay open? Comments on, no publisher's no for its
+   * show, and, for one from the friends row (`account`: who it was opened for), still that
+   * account's row. A note dialog asks this while it is open.
+   */
+  stillShown(e: NostrEpisode, account?: string | null): boolean {
+    if (!this.#deps.commentsOn() || this.#withheld(e)) return false;
+    if (account === undefined) return true;
+    return !!account && this.#deps.pubkey() === account && this.friendsOf === account;
+  }
+
+  /** Left out: its publisher said no, or (SHOW_UNMAPPED_NOTES off) it is a note whose show no feed is known for. */
+  #withheld(e: NostrEpisode): boolean {
+    return this.#saidNo(e) || (!(this.#deps.unmappedNotes ?? SHOW_UNMAPPED_NOTES) && this.#unmapped(e));
+  }
+
+  /** A note on a show the TV has never matched to a feed: no publisher's no can be checked for it. */
+  #unmapped(e: NostrEpisode): boolean {
+    return e.from === 'note' && !e.feedUrl && !(this.#feedsOf.get(e.showGuid)?.length);
   }
 
   /** Its show's publisher said no: its own feed, or any feed its show guid was named as. */
@@ -154,11 +196,14 @@ export class NostrHome {
       const everyone = this.#everyoneRow(relays, seconds, signal);
       const friends = me ? this.#friendsRow(me, seconds, signal) : Promise.resolve(null);
       const [all, mine] = await Promise.allSettled([everyone, friends]);
-      if (signal.aborted && this.#running !== controller) return;
+      if (signal.aborted && this.#running !== controller) return; // called off: another refresh, or Home gone
+      // Cut short by the deadline: what was found by then is kept (the library's matches, the
+      // notes), but it isn't taken as fresh, so the next refresh asks again.
+      const cutShort = signal.aborted;
       if (all.status === 'fulfilled') this.everyone = all.value;
       if (mine.status === 'fulfilled' && mine.value && me === this.#deps.pubkey()) { this.friends = mine.value; this.friendsOf = me; }
-      // Asked again sooner if neither row came.
-      if (all.status === 'fulfilled' || mine.status === 'fulfilled') { this.#at = this.#now(); this.#atFor = me; }
+      // Asked again sooner if neither row came, or either was cut short.
+      if (!cutShort && (all.status === 'fulfilled' || mine.status === 'fulfilled')) { this.#at = this.#now(); this.#atFor = me; }
     } finally {
       clearTimeout(timer);
       if (this.#running === controller) { this.#running = null; this.loading = false; }
@@ -184,7 +229,7 @@ export class NostrHome {
     signal.throwIfAborted();
     if (!follows.length) return [];
     const row = await this.#row(fetchActivity({ relays, reader: this.#deps.reader, now, signal, authors: follows }), signal);
-    signal.throwIfAborted();
+    if (signal.aborted) return row; // the deadline: what was found, without names
     // Who: names and pictures of the people shown (their own profiles), as for comments.
     await this.#names(row.flatMap((e) => [e.people[0], e.note?.who]), relays, now, signal);
     return row;
@@ -193,14 +238,14 @@ export class NostrHome {
   /** On Nostr now: the names asked for are only those of the notes shown as notes (a named episode shows a count). */
   async #everyoneRow(relays: string[], now: number, signal: AbortSignal): Promise<NostrEpisode[]> {
     const row = await this.#row(fetchActivity({ relays, reader: this.#deps.reader, now, signal }), signal);
-    signal.throwIfAborted();
+    if (signal.aborted) return row; // the deadline: what was found, without names
     await this.#names(row.map((e) => (e.from === 'note' ? e.note?.who : undefined)), relays, now, signal);
     return row;
   }
 
   async #names(people: (NostrPerson | undefined)[], relays: string[], now: number, signal: AbortSignal): Promise<void> {
     const wanted = [...new Set(people.filter((p): p is NostrPerson => !!p))];
-    if (!wanted.length) return;
+    if (!wanted.length || signal.aborted) return;
     await addAuthors(wanted, { relays, reader: this.#deps.reader, profiles: new Map(), maxWaitMs: 4000, now, signal }).catch(() => undefined);
   }
 
@@ -219,7 +264,8 @@ export class NostrHome {
     const found: (NostrEpisode | null)[] = new Array(list.length).fill(null);
     let next = 0;
     const worker = async () => {
-      while (next < list.length && !signal.aborted) {
+      // Past the deadline the library still names what it can, and the rest are notes: only Podcast Index stops.
+      while (next < list.length) {
         const i = next++;
         const a = list[i]!;
         const people = a.people.map((pubkey) => ({ pubkey, author: { name: shortKey(pubkey), picture: '' } }));
@@ -232,21 +278,28 @@ export class NostrHome {
         try { held = find?.(a.showGuid, a.itemGuid) ?? null; } catch { /* not named here */ }
         if (held) this.#knowFeed(a.showGuid, held.show.key);
         if (held && (held.episode?.commentsOff || this.#deps.publisherOff(held.show.key))) continue;
-        if (held?.episode) {
-          found[i] = { ...base, from: 'local', feedUrl: held.show.key, showTitle: held.show.title, image: held.episode.image || held.show.image, title: held.episode.title };
+        // A placeholder title ("Untitled episode") names nothing: the card is the note.
+        const localTitle = realTitle(held?.episode?.title);
+        if (held?.episode && localTitle) {
+          found[i] = { ...base, from: 'local', feedUrl: held.show.key, showTitle: held.show.title, image: held.episode.image || held.show.image, title: localTitle, saved: { episode: held.episode, show: held.show } };
           continue;
         }
-        if (canResolve) {
+        if (canResolve && !signal.aborted) {
           try {
             const hit = await this.#deps.resolve(a.showGuid, a.itemGuid, signal);
-            if (signal.aborted) return;
             if (hit) this.#knowFeed(a.showGuid, hit.show.feedUrl);
             if (hit && this.#deps.publisherOff(hit.show.feedUrl)) continue;
-            if (hit) {
-              found[i] = { ...base, from: 'index', feedUrl: hit.show.feedUrl, showTitle: hit.show.title, image: hit.show.image, title: hit.episode.title };
+            const title = realTitle(hit?.episode.title);
+            if (hit && title) {
+              found[i] = { ...base, from: 'index', feedUrl: hit.show.feedUrl, showTitle: hit.show.title, image: hit.show.image, title };
               continue;
             }
-          } catch { if (signal.aborted) return; /* not named this time: shown as its note */ }
+            // Named without a title: shown as its note, on that show (Podcast Index listed it: public).
+            if (hit && base.note) {
+              found[i] = { ...base, from: 'note', feedUrl: hit.show.feedUrl, showTitle: hit.show.title, image: hit.show.image, title: '', listed: true };
+              continue;
+            }
+          } catch { /* not named this time (or the deadline): shown as its note */ }
         }
         if (!base.note) continue;
         found[i] = { ...base, from: 'note', feedUrl: held?.show.key ?? '', showTitle: held?.show.title ?? '', image: held?.show.image ?? '', title: '' };
@@ -254,6 +307,6 @@ export class NostrHome {
     };
     await Promise.all(Array.from({ length: RESOLVING_AT_ONCE }, worker));
     // A note on a show another note's lookup found the publisher's no for: left out too.
-    return found.filter((e): e is NostrEpisode => !!e && !this.#saidNo(e)).slice(0, ROW_SIZE);
+    return found.filter((e): e is NostrEpisode => !!e && !this.#withheld(e)).slice(0, ROW_SIZE);
   }
 }

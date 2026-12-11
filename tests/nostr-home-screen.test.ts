@@ -135,4 +135,67 @@ describe('Home’s rows from Nostr', () => {
     expect(top.kind === 'episode' && top.episode.title).toBe('The One');
     expect(comments.isListed(OWN)).toBe(false); // not named by a directory: not taken as public
   });
+
+  const toHome = async () => { app.router.closeDialogsFrom(0); await settle(); app.router.openTab({ name: 'home' }); await settle(); };
+  const who = { pubkey: 'c'.repeat(64), author: { name: 'Someone', picture: '' } };
+  const unnamed = (item: string, more: Partial<NostrEpisode> = {}) => episode(item, { from: 'note', feedUrl: '', showTitle: '', title: '', people: [who], note: { who, text: `Words about ${item}`, at: 1 }, ...more });
+
+  it('an open note closes when comments are switched off, and its words go with it', async () => {
+    await toHome();
+    nostrHome.everyone = [unnamed('ep-7')];
+    await settle();
+    document.querySelector<HTMLElement>('[data-key="home-nostr-guid:ep-7"]')!.click();
+    await settle();
+    expect(app.router.dialogs.at(-1)?.dialog.kind).toBe('nostr-note');
+    comments.setEnabled(false); // as another window would
+    await settle(200);
+    expect(app.router.dialogs).toHaveLength(0);
+    expect(document.body.textContent).not.toContain('Words about ep-7');
+    comments.setEnabled(true);
+    await settle();
+  });
+
+  it('an open note closes when its show’s publisher says no', async () => {
+    await toHome();
+    const OWN = 'https://own.example.com/denied';
+    nostrHome.everyone = [unnamed('ep-8', { feedUrl: OWN, showTitle: 'The Show' })];
+    await settle();
+    document.querySelector<HTMLElement>('[data-key="home-nostr-guid:ep-8"]')!.click();
+    await settle();
+    expect(app.router.dialogs.at(-1)?.dialog.kind).toBe('nostr-note');
+    comments.notePublisher(OWN, true);
+    await settle(200);
+    expect(app.router.dialogs).toHaveLength(0);
+    comments.notePublisher(OWN, false);
+  });
+
+  it('a note opened from the friends row closes when that account signs out', async () => {
+    await toHome();
+    app.nostr.adopt({ getPublicKey: async () => ME, signEvent: vi.fn() } as never, { clientSecret: 'c'.repeat(64), bunker: { pubkey: 'b'.repeat(64), relays: [], secret: null }, userPubkey: ME });
+    app.nostrChanged();
+    await settle();
+    nostrHome.friends = [unnamed('ep-6')];
+    nostrHome.friendsOf = ME;
+    await settle();
+    document.querySelector<HTMLElement>('[data-key="home-follows-guid:ep-6"]')!.click();
+    await settle();
+    const top = app.router.dialogs.at(-1)?.dialog;
+    expect(top?.kind === 'nostr-note' && top.account).toBe(ME);
+    app.unpairNostr();
+    await settle(200);
+    expect(app.router.dialogs.some((d) => d.dialog.kind === 'nostr-note')).toBe(false);
+  });
+
+  it('a card the library named opens its saved episode, even one the feed no longer has', async () => {
+    await toHome();
+    const show = { key: FEED, feedUrl: FEED, title: 'The Show', author: '', image: '', description: '', link: '' };
+    const saved = { id: `${FEED}\u0001gone`, showKey: FEED, guid: 'gone', title: 'Dropped from the feed', description: '', pubDate: 0, duration: 0, enclosure: { url: 'https://example.com/g.mp3', type: 'audio/mpeg', length: 1 }, image: '', link: '', transcripts: [], isVideo: false };
+    nostrHome.everyone = [episode('gone', { from: 'local', title: 'Dropped from the feed', saved: { episode: saved, show } })];
+    await settle();
+    document.querySelector<HTMLElement>('[data-key="home-nostr-guid:gone"]')!.click();
+    await settle(200);
+    expect(app.router.current.screen).toMatchObject({ name: 'show', feedUrl: FEED });
+    const top = app.router.dialogs.at(-1)?.dialog;
+    expect(top?.kind === 'episode' && top.episode.title).toBe('Dropped from the feed');
+  });
 });

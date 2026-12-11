@@ -31,6 +31,9 @@ export type DiscoverySource = 'podcastindex' | 'itunes';
  * GET /api/episode-by-guid: a show (by its podcast:guid) and one of its episodes (by its guid),
  * as Podcast Index lists them: for Home's rows from Nostr, whose notes carry only those ids.
  */
+/** What an episode with no title is called (the feed parser, and Podcast Index's answers): never a name for Home's rows from Nostr. */
+export const UNTITLED_EPISODE = 'Untitled episode';
+
 export interface GuidEpisode {
   show: PodcastSummary;
   episode: { guid: string; title: string };

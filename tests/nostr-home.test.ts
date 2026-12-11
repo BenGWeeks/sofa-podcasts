@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Filter } from 'nostr-tools/filter';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
 import { ACTIVITY_WINDOW_S, MAX_ACTIVITY, MAX_FOLLOWS, aboutEpisode, activityFilters, fetchActivity, fetchFollows, podcastNote } from '../src/lib/nostr/activity.ts';
-import { NostrHome, ROW_SIZE, type NostrHomeDeps } from '../src/lib/nostr-home.svelte.ts';
+import { NOSTR_HOME_DEADLINE_MS, NostrHome, ROW_SIZE, SHOW_UNMAPPED_NOTES, realTitle, type NostrHomeDeps } from '../src/lib/nostr-home.svelte.ts';
 import { localFinder, type LocalShow } from '../src/lib/nostr-local.ts';
 import type { Episode, Show } from '../src/lib/types.ts';
 import type { QueryOptions, QueryResult, RelayReader } from '../src/lib/nostr/comments.ts';
@@ -417,6 +417,80 @@ describe('the rows', () => {
     signOut();
     await home.refresh();
     expect(home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-2']);
+  });
+
+  it('the deadline during a slow Podcast Index lookup keeps what was found (the library’s, the notes), and isn’t taken as fresh', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mine = show(SHOW_A);
+      const slow = (_g: string, _i: string, signal: AbortSignal) => new Promise<GuidEpisode | null>((_r, reject) => signal.addEventListener('abort', () => reject(signal.reason as Error)));
+      const { home, reader } = setup({ pubkey: () => null, resolve: slow, local: library({ show: mine, guid: SHOW_A, episodes: [ep(mine, 'ep-1')] }) });
+      const running = home.refresh();
+      await vi.advanceTimersByTimeAsync(NOSTR_HOME_DEADLINE_MS + 10);
+      await running;
+      expect(home.shownEveryone.map((e) => [e.itemGuid, e.from])).toEqual([['ep-1', 'local'], ['ep-2', 'note'], ['unknown', 'note']]);
+      expect(home.loading).toBe(false);
+      const asked = reader.asked.length;
+      const again = home.refresh(); // at once: asked again, not fresh
+      expect(reader.asked.length).toBeGreaterThan(asked);
+      await vi.advanceTimersByTimeAsync(NOSTR_HOME_DEADLINE_MS + 10);
+      await again;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a placeholder title names nothing: the library’s or Podcast Index’s “Untitled episode” is shown as the note', async () => {
+    expect([realTitle('Untitled episode'), realTitle('  '), realTitle(undefined), realTitle(' Real ')]).toEqual(['', '', '', 'Real']);
+    const mine = show(SHOW_A);
+    const untitled = (guid: string, item: string): GuidEpisode => ({ ...resolved(guid, item), episode: { guid: item, title: 'Untitled episode' } });
+    const { home } = setup({ pubkey: () => null, resolve: vi.fn(async (g: string, i: string) => (i === 'ep-2' ? untitled(g, i) : null)), local: library({ show: mine, guid: SHOW_A, episodes: [ep(mine, 'ep-1', { title: 'Untitled episode' })] }) });
+    await home.refresh();
+    expect(home.shownEveryone.map((e) => [e.itemGuid, e.from, e.title, e.feedUrl, !!e.listed, !!e.saved])).toEqual([
+      ['ep-1', 'note', '', mine.key, false, false], // the library's show: open it, kept as it was
+      ['ep-2', 'note', '', 'https://feeds.example.com/bbbb', true, false], // Podcast Index's show: a public one
+      ['unknown', 'note', '', '', false, false],
+    ]);
+  });
+
+  it('a card the library named carries the library’s own episode and show (OK opens those)', async () => {
+    const mine = show(SHOW_A);
+    const saved = ep(mine, 'ep-1', { title: 'Kept in Up next' });
+    const { home } = setup({ pubkey: () => null, canResolve: () => false, local: library({ show: mine, guid: SHOW_A, episodes: [saved] }) });
+    await home.refresh();
+    expect(home.shownEveryone[0]!.saved).toEqual({ episode: saved, show: mine });
+  });
+
+  it('the switch for notes on a show no feed is known for: shown by default; off, left out until their show is matched', async () => {
+    expect(SHOW_UNMAPPED_NOTES).toBe(true);
+    const b = show(SHOW_B);
+    const off = setup({ pubkey: () => null, canResolve: () => false, unmappedNotes: false });
+    await off.home.refresh();
+    expect(off.home.shownEveryone).toEqual([]); // nothing in the library: every note is unmapped
+    const mapped = setup({ pubkey: () => null, canResolve: () => false, unmappedNotes: false, local: library({ show: b, guid: SHOW_B, episodes: [] }) });
+    await mapped.home.refresh();
+    expect(mapped.home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-2', 'unknown']); // on show B, matched to its feed
+    const on = setup({ pubkey: () => null, canResolve: () => false });
+    await on.home.refresh();
+    expect(on.home.shownEveryone.map((e) => e.itemGuid)).toEqual(['ep-1', 'ep-2', 'unknown']);
+  });
+
+  it('stillShown, for an open note: comments on, no publisher’s no, and for the friends row the same account still signed in', async () => {
+    const b = show(SHOW_B);
+    const { home, off, saidNo, signOut, signInAs } = setup({ canResolve: () => false, local: library({ show: b, guid: SHOW_B, episodes: [] }) });
+    await home.refresh();
+    const [friendNote] = home.shownFriends;
+    const onB = home.shownEveryone.find((e) => e.itemGuid === 'ep-2')!;
+    expect([home.stillShown(friendNote!, MY_KEY), home.stillShown(onB)]).toEqual([true, true]);
+    expect(home.stillShown(friendNote!, getPublicKey(people[3]!))).toBe(false); // opened for someone else
+    saidNo.add(b.key);
+    expect(home.stillShown(onB)).toBe(false);
+    signInAs(getPublicKey(people[3]!));
+    expect(home.stillShown(friendNote!, MY_KEY)).toBe(false);
+    signOut();
+    expect([home.stillShown(friendNote!, MY_KEY), home.stillShown(friendNote!, null), home.stillShown(friendNote!)]).toEqual([false, false, true]);
+    off();
+    expect(home.stillShown(friendNote!)).toBe(false);
   });
 
   it('the deadline (or calling it off) stops Podcast Index lookups too', async () => {
