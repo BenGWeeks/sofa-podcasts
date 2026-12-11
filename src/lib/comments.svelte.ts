@@ -366,6 +366,11 @@ export class Comments {
     return this.#isPublisherOff(showKey);
   }
 
+  /** The guid notes name a directory show by when its feed has none of its own (listedShowGuid), as stored now. */
+  listedGuid(showKey: string, show?: Show): string | undefined {
+    return listedShowGuid(listedFrom(this.#read(LISTED_KEY + showKey)), showKey, show);
+  }
+
   isListed(showKey: string): boolean {
     return !!this.listed[showKey];
   }

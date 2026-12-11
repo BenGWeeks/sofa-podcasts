@@ -30,18 +30,29 @@ export async function openSummary(r: PodcastSummary): Promise<void> {
 }
 
 /**
- * An episode from Home's rows from Nostr: its show (Podcast Index named it, so it is public),
- * then the episode itself, found in the show's feed by its guid.
+ * An episode from Home's rows from Nostr: its show, then the episode itself, found in the show's
+ * feed by its guid. Named by Podcast Index, the show is public (listed, as a directory show is);
+ * one from the library keeps whatever it was (a show added by address stays so).
+ * A note no one could name opens the note itself (OK there on the show, if the library has it).
  */
 export async function openNostrEpisode(e: NostrEpisode): Promise<void> {
-  comments.markListed(e.feedUrl, 'podcastindex', e.showGuid);
+  if (e.from === 'note') app.router.openDialog({ kind: 'nostr-note', episode: e });
+  else await openNostrShow(e);
+}
+
+/** Its show, then the episode in it (if the feed has it). */
+export async function openNostrShow(e: NostrEpisode): Promise<void> {
+  if (!e.feedUrl) return;
+  if (e.from === 'index') comments.markListed(e.feedUrl, 'podcastindex', e.showGuid);
   openShow(e.feedUrl, e.showTitle, e.image);
   const at = app.router.current;
   let parsed;
   try { parsed = await app.library.openShow(e.feedUrl); } catch { return; } // the show page says so
   if (app.router.current !== at || app.router.dialogs.length) return; // gone elsewhere meanwhile
-  const episode = parsed.episodes.find((x) => x.guid === e.itemGuid);
-  if (!episode) { app.toast('That episode isn’t in the show’s feed any more'); return; }
+  // As the library names it: the guid exactly, a UUID in any case.
+  const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(e.itemGuid) ? e.itemGuid.toLowerCase() : null;
+  const episode = parsed.episodes.find((x) => x.guid === e.itemGuid || (uuid !== null && x.guid.toLowerCase() === uuid));
+  if (!episode) { app.toast(e.from === 'note' ? 'That episode isn’t in the show’s feed' : 'That episode isn’t in the show’s feed any more'); return; }
   app.router.openDialog({ kind: 'episode', episode, show: parsed.show });
 }
 

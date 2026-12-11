@@ -143,7 +143,8 @@ screen. Never commit `.env`.
 The key and secret stay on the local server, which signs each request and never lets a signed
 request follow a redirect (the key would go with it): neither is ever sent to the page, which
 is told only whether a key is set. Without a key, search uses Apple's iTunes Search API (while
-its switch is on). The charts always come from Apple's iTunes RSS feeds for `PODCAST_COUNTRY`
+its switch is on), and Home's rows from Nostr name episodes from your library alone (see
+[Nostr pairing](#nostr-pairing-optional)). The charts always come from Apple's iTunes RSS feeds for `PODCAST_COUNTRY`
 (default `gb`), then Apple's newer marketing feed if that fails.
 
 ### Boosts and a wallet (not in this version)
@@ -367,16 +368,37 @@ where most podcast comments are. That relay is only read from, for comments: not
 to it, and it is never asked about your account or your "now listening" status.
 
 Comments show where you listen: the newest three under Now playing and on an episode's page,
-with **All comments (n)** for the rest. Home has two rows from Nostr, when comments are on and
-Podcast Index can be asked (a key, and its switch on in Settings → Discovery):
+with **All comments (n)** for the rest. Home has two rows from Nostr whenever comments are on.
+Neither needs a Podcast Index key:
 
 - **On Nostr now**: episodes people wrote about in the last two weeks (kind 1 and kind 1111
-  notes tagged `k=podcast:item:guid`), newest first, each with how many notes. Each is looked
-  up in Podcast Index by its show's `podcast:guid` and its own guid; one it can't name, or whose
-  publisher said no to comments, is left out. OK opens the episode.
+  notes tagged `k=podcast:item:guid`), newest first.
 - **From people you follow** (signed in only): the same, by the people on your follow list
   (kind 3), with who wrote it. Your key is sent only to read that list, and only to the
   configured relays; the relays are then asked about the people you follow.
+
+Each episode a note names (by its show's `podcast:guid` and its own guid) is named like this:
+
+1. **From the library first**: the shows you follow, and those opened lately, played or in Up
+   next, with the episodes the TV already holds for them. Nothing is asked of anyone. The card
+   is the episode, with its artwork and how many notes; OK opens it.
+2. **Then Podcast Index, only with a key** (and its switch on in Settings → Discovery): it is
+   asked about what the library can't name, and the episodes it names get the same cards.
+   Without a key it is never asked.
+3. **Anything left is shown as its newest note**: who wrote it (their name and picture from
+   their own profile, kind 0), what they wrote (plain text, cleaned as comments are) and when. Its title is never made up from the note. OK opens the
+   note. If the library has the show but not that episode, the note offers **Open the show**,
+   which opens it and the episode, if its feed has it. A note with no words is left out.
+
+So without a key, episodes from shows you have are full cards and the rest are notes. With a
+key, more of them are full cards. Opening a Podcast Index card marks its show as one from a
+public directory; a show from your library stays as it was (one added by its address stays so).
+
+A publisher's no to comments (`podcast:socialInteract protocol="disabled"`) is honoured however
+an episode is named. An episode whose feed says no is left out, and so is a show whose feed
+said no when the TV last read it. That includes the notes no one could name on a show whose
+`podcast:guid` the library or Podcast Index has matched to that feed since the app started. A note on a show the TV
+has never matched to a feed can't be checked, and is shown.
 
 Everything is read only, within the comments' limits (relays, events, characters, time), every
 note signature-checked, and shown as plain text.

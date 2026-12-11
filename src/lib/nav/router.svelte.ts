@@ -8,6 +8,7 @@
  * putting "[sofa:home]" at the start of the window title for a moment (Sofa reads the title just
  * after sending Back), and re-arm the guard. A standard web API, no Sofa-specific bridge.
  */
+import type { NostrEpisode } from '../nostr-home.svelte.ts';
 import type { Episode, Show } from '../types.ts';
 
 /**
@@ -29,6 +30,8 @@ export type Dialog =
   | { kind: 'add-wallet' }
   /** Sofa is listening for a search: Back (or Cancel) stops it. */
   | { kind: 'listen'; onText: (text: string) => void }
+  /** A note from Home's rows from Nostr about an episode no one could name: the note itself. */
+  | { kind: 'nostr-note'; episode: NostrEpisode }
   /** `focus: 'comments'`: opened to read the comments (from Now Playing). */
   | { kind: 'episode'; episode: Episode; show?: Show; focus?: 'comments' };
 

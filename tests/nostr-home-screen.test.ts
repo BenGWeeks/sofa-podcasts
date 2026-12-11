@@ -36,7 +36,7 @@ const settle = async (ms = 80) => { await new Promise((r) => setTimeout(r, ms));
 
 const ME = 'a'.repeat(64);
 const episode = (item: string, extra: Partial<NostrEpisode> = {}): NostrEpisode => ({
-  key: `guid:${item}`, feedUrl: FEED, showGuid: 'aaaaaaaa-1111-5111-8111-111111111111', showTitle: 'The Show', image: '', itemGuid: item, title: item === 'ep-1' ? 'The One' : 'Another',
+  key: `guid:${item}`, from: 'index', feedUrl: FEED, showGuid: 'aaaaaaaa-1111-5111-8111-111111111111', showTitle: 'The Show', image: '', itemGuid: item, title: item === 'ep-1' ? 'The One' : 'Another',
   count: 3, latest: 1, people: [{ pubkey: 'b'.repeat(64), author: { name: 'Friend <b>bold</b>', picture: '' } }], ...extra,
 });
 
@@ -91,5 +91,48 @@ describe('Home’s rows from Nostr', () => {
     expect(top.kind).toBe('episode');
     expect(top.kind === 'episode' && top.episode.title).toBe('Another');
     expect(comments.isListed(FEED)).toBe(true); // named by a directory: a public show
+  });
+
+  it('a note no one could name: its words, who and when on the tile; OK opens the note, plain text, nothing made up', async () => {
+    app.router.closeDialogsFrom(0);
+    await settle();
+    app.router.openTab({ name: 'home' });
+    await settle();
+    const who = { pubkey: 'c'.repeat(64), author: { name: 'Someone', picture: '' } };
+    const text = 'Loved this one <script>x</script>\nSecond line';
+    nostrHome.everyone = [episode('ep-9', { from: 'note', feedUrl: '', showTitle: '', title: '', people: [who], note: { who, text, at: Math.floor(Date.now() / 1000) - 120 } })];
+    await settle();
+    const tile = document.querySelector<HTMLElement>('[data-key="home-nostr-guid:ep-9"]')!;
+    expect(tile.querySelector('.words')!.textContent).toBe(text);
+    expect(tile.querySelector('script')).toBeNull();
+    expect(tile.textContent).toContain('Someone');
+    expect(tile.textContent).toContain('2 min ago');
+    tile.click();
+    await settle();
+    const top = app.router.dialogs.at(-1)!.dialog;
+    expect(top.kind).toBe('nostr-note');
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector('[data-note-text]')!.textContent).toBe(text);
+    expect(dialog.textContent).toContain('About a podcast episode this TV can’t name');
+    expect(dialog.querySelector('[data-key="note-open-show"]')).toBeNull(); // no show known: nothing to open
+    expect(app.router.current.screen.name).toBe('home');
+    app.router.closeDialog();
+    await settle();
+  });
+
+  it('a note on a show the library has: “Open the show” opens it, and the episode if its feed has it; the show stays as it was', async () => {
+    const OWN = 'https://own.example.com/feed';
+    const who = { pubkey: 'c'.repeat(64), author: { name: 'Someone', picture: '' } };
+    nostrHome.everyone = [episode('ep-1', { from: 'note', feedUrl: OWN, showTitle: 'The Show', title: '', people: [who], note: { who, text: 'Worth a listen', at: 1 } })];
+    await settle();
+    document.querySelector<HTMLElement>('[data-key="home-nostr-guid:ep-1"]')!.click();
+    await settle();
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain('About an episode of The Show');
+    document.querySelector<HTMLElement>('[data-key="note-open-show"]')!.click();
+    await settle(300);
+    expect(app.router.current.screen).toMatchObject({ name: 'show', feedUrl: OWN });
+    const top = app.router.dialogs.at(-1)!.dialog;
+    expect(top.kind === 'episode' && top.episode.title).toBe('The One');
+    expect(comments.isListed(OWN)).toBe(false); // not named by a directory: not taken as public
   });
 });

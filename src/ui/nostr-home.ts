@@ -3,9 +3,26 @@ import { api } from '../lib/api.ts';
 import { app } from '../lib/app.svelte.ts';
 import { readRelays } from '../lib/comments.svelte.ts';
 import { NostrHome } from '../lib/nostr-home.svelte.ts';
+import { localFinder, type LocalShow } from '../lib/nostr-local.ts';
 import { SocketReader } from '../lib/nostr/comments.ts';
+import type { Episode } from '../lib/types.ts';
 import { comments } from './comments.ts';
 import { ownKeyGuard } from './key-guard.ts';
+
+/**
+ * What the library has, to name notes by: the shows followed (first), then those opened lately,
+ * played or waiting in Up next, each with the episodes the TV holds for it.
+ */
+function libraryShows(): LocalShow[] {
+  const lib = app.library;
+  const episodes = new Map<string, Episode[]>();
+  for (const e of lib.episodeIndex.values()) episodes.set(e.showKey, [...(episodes.get(e.showKey) ?? []), e]);
+  const keys = [...new Set([...lib.subscribedKeys, ...episodes.keys()])];
+  return keys.flatMap((key) => {
+    const show = lib.show(key);
+    return show ? [{ show, guid: show.podcastGuid || comments.listedGuid(key, show), episodes: episodes.get(key) ?? [] }] : [];
+  });
+}
 
 export const nostrHome = new NostrHome({
   reader: new SocketReader(undefined, ownKeyGuard),
@@ -13,6 +30,8 @@ export const nostrHome = new NostrHome({
   accountRelays: () => (app.relaysKnown ? [...app.config.nostrRelays] : []),
   pubkey: () => app.nostrPubkey,
   commentsOn: () => comments.enabled,
+  ready: () => app.relaysKnown && app.library.loaded,
+  local: () => localFinder(libraryShows()),
   canResolve: () => app.config.discovery === 'podcastindex' && app.sources.lightning,
   resolve: (guid, item, signal) => api.episodeByGuid(guid, item, signal),
   publisherOff: (feedUrl) => comments.publisherSaysNo(feedUrl),

@@ -42,10 +42,10 @@
     void api.opmlFiles().then((o) => { opmlFiles = o.files.length; }, () => undefined);
     return charts.watch();
   });
-  // The rows from Nostr: asked for on opening (at most every few minutes), again when the
-  // account, the switch or Podcast Index changes; stopped when Home goes.
+  // The rows from Nostr (no key needed): asked for on opening (at most every few minutes), again
+  // when the account, the switch or Podcast Index (which can name more) changes; stopped when Home goes.
   $effect(() => {
-    void app.nostrPubkey; void app.sources.lightning; void app.relaysKnown; void comments.enabled;
+    void app.nostrPubkey; void app.sources.lightning; void app.relaysKnown; void lib.loaded; void comments.enabled;
     untrack(() => void nostrHome.refresh());
   });
   onMount(() => () => nostrHome.stop());

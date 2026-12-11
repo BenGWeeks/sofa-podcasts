@@ -1,0 +1,47 @@
+/**
+ * Home's rows from Nostr, named from what this TV already has: the shows and episodes in the
+ * library (followed, opened lately, played, waiting in Up next). No key, and nothing asked of
+ * anyone: a note's show guid and episode guid are only compared with these.
+ */
+import type { Episode, Show } from './types.ts';
+
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+export interface LocalShow {
+  show: Show;
+  /** The guid notes name it by: its feed's podcast:guid, or a directory show's (listedShowGuid). */
+  guid: string | undefined;
+  episodes: readonly Episode[];
+}
+
+/** A note's show as the library has it, and its episode if the library has that too. */
+export interface LocalHit {
+  show: Show;
+  episode?: Episode;
+}
+
+export type LocalFinder = (showGuid: string, itemGuid: string) => LocalHit | null;
+
+/**
+ * Find a note's show (by guid, in any case) and episode (by guid exactly as the feed has it; a
+ * UUID in any case, as comments ask for both). Two shows with one guid (a public feed and a
+ * private one, say): the first with the episode, else the first given.
+ */
+export function localFinder(shows: Iterable<LocalShow>): LocalFinder {
+  const byGuid = new Map<string, LocalShow[]>();
+  for (const s of shows) {
+    if (!s.guid || !UUID.test(s.guid)) continue;
+    const guid = s.guid.toLowerCase();
+    byGuid.set(guid, [...(byGuid.get(guid) ?? []), s]);
+  }
+  return (showGuid, itemGuid) => {
+    const list = byGuid.get(showGuid.toLowerCase());
+    if (!list) return null;
+    const uuid = UUID.test(itemGuid) ? itemGuid.toLowerCase() : null;
+    for (const s of list) {
+      const episode = s.episodes.find((e) => e.guid === itemGuid || (uuid !== null && e.guid.toLowerCase() === uuid));
+      if (episode) return { show: s.show, episode };
+    }
+    return { show: list[0]!.show };
+  };
+}

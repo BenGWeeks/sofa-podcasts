@@ -9,6 +9,8 @@ vi.mock('../src/lib/kv.ts', async (original) => {
   const kv = await original<{ memoryKV: () => unknown }>();
   return { ...kv, idbKV: () => kv.memoryKV() };
 });
+// No relay is ever reached (Home's rows from Nostr need no key now): every connection fails at once.
+vi.stubGlobal('WebSocket', class { readyState = 3; onerror: ((e: unknown) => void) | null = null; constructor() { queueMicrotask(() => this.onerror?.({})); } send() {} close() {} });
 const { api } = await import('../src/lib/api.ts');
 const { app } = await import('../src/lib/app.svelte.ts');
 const { charts, Charts } = await import('../src/lib/charts.svelte.ts');

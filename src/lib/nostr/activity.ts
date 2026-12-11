@@ -1,7 +1,8 @@
 /**
  * What people are saying about podcast episodes on Nostr, for Home: read-only, from a single
- * bounded question to the relays, every event signature-checked, nothing from it shown but
- * plain counts and ids (the episodes themselves come from a directory, never from the notes).
+ * bounded question to the relays, every event signature-checked. Kept from it: counts, ids, and
+ * each episode's newest note as plain text (plainComment, as comments are shown). An episode's
+ * title and artwork never come from the notes: from the library, or a directory (nostr-home).
  *
  * - Everyone: recent kind 1 and kind 1111 notes about a podcast episode (tagged
  *   k=podcast:item:guid), counted per episode and ranked by their newest note.
@@ -10,7 +11,7 @@
  */
 import type { Event } from 'nostr-tools/pure';
 import type { Filter } from 'nostr-tools/filter';
-import { eventShaped, FUTURE_SLACK_S, MAX_EVENTS_PER_RELAY, MAX_MESSAGE_CHARS, MAX_RECEIVED_CHARS, QUERY_WAIT_MS, signedEvent, type RelayReader } from './comments.ts';
+import { eventShaped, FUTURE_SLACK_S, MAX_EVENTS_PER_RELAY, MAX_MESSAGE_CHARS, MAX_RECEIVED_CHARS, plainComment, QUERY_WAIT_MS, signedEvent, type RelayReader } from './comments.ts';
 
 /** Episodes kept for a row. */
 export const MAX_ACTIVITY = 12;
@@ -38,6 +39,16 @@ export interface Activity {
   latest: number;
   /** Who wrote them, newest first, each once. */
   people: string[];
+  /** The newest note that says something, as plain text (none: no note had words). */
+  note?: ActivityNote;
+}
+
+export interface ActivityNote {
+  pubkey: string;
+  /** plainComment: no markup, no hidden characters, at most a few lines. */
+  text: string;
+  /** Seconds. */
+  at: number;
 }
 
 interface ReadOptions { relays: string[]; reader: RelayReader; now?: number; signal?: AbortSignal; maxWaitMs?: number }
@@ -106,6 +117,7 @@ export async function fetchActivity({ relays, reader, now = Math.floor(Date.now(
     const a = byEpisode.get(key) ?? { ...about, count: 0, latest: e.created_at, people: [] };
     a.count++;
     if (!a.people.includes(e.pubkey)) a.people.push(e.pubkey);
+    if (!a.note) { const text = plainComment(e.content); if (text) a.note = { pubkey: e.pubkey, text, at: e.created_at }; }
     byEpisode.set(key, a);
   }
   return [...byEpisode.values()].sort((a, b) => b.latest - a.latest);
