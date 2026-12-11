@@ -232,12 +232,49 @@ function own(item: Element, name: string, how: Reading): Element | undefined {
   return undefined;
 }
 
+/** CDATA as HTML reads it: a comment, "[CDATA[...]]". */
+const CDATA_COMMENT = /^\[CDATA\[([\s\S]*)\]\]$/;
+
+/**
+ * An element's text (trimmed). Recovered, CDATA in it counts too (HTML reads it as a comment).
+ * Walked without recursion: a recovered feed can nest thousands deep.
+ */
+function readText(el: Element | undefined, how: Reading): string {
+  if (!el || !how.recovered) return text(el);
+  let out = '';
+  const stack: Node[] = [el];
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (node.nodeType === 3) out += node.nodeValue ?? '';
+    else if (node.nodeType === 8) out += CDATA_COMMENT.exec(node.nodeValue ?? '')?.[1] ?? '';
+    else for (let c = node.lastChild; c; c = c.previousSibling) stack.push(c);
+  }
+  return out.trim();
+}
+
+/**
+ * The show's own element of this name, as podcast:`name`: its direct child; recovered, the first
+ * anywhere in the channel under any prefix that isn't in an item or live item (a podcast:guid
+ * after a self-closed itunes:image is nested in it).
+ */
+function showOwn(channel: Element, name: string, how: Reading): Element | undefined {
+  const direct = child(channel, 'podcast', name);
+  if (direct || !how.recovered) return direct;
+  const local = name.toLowerCase();
+  for (const el of Array.from(channel.getElementsByTagName('*'))) {
+    const n = (el.localName || el.nodeName).toLowerCase();
+    if (n.endsWith(`:${local}`) && anyPrefix(el, local) && how.holderOf(el) === null) return el;
+  }
+  return undefined;
+}
+
 /**
  * The one rule for an episode's id: its guid, else its enclosure's address ('' if it has neither).
- * Recovered, wherever in the item they are (a guid after a self-closed enclosure is nested in it).
+ * Recovered, wherever in the item they are (a guid after a self-closed enclosure is nested in it),
+ * a CDATA guid included.
  */
 function episodeGuid(item: Element, how: Reading): string {
-  const guid = text(own(item, 'guid', how)).slice(0, MAX_GUID);
+  const guid = readText(own(item, 'guid', how), how).slice(0, MAX_GUID);
   return guid || safeUrl(attr(own(item, 'enclosure', how), 'url'), how.base) || '';
 }
 
@@ -316,7 +353,9 @@ export function parseFeed(xml: string, feedUrl: string): ParsedFeed {
     description: plainText(text(child(channel, '', 'description')) || text(child(channel, 'itunes', 'summary')), 2000),
     link: linkOf(channel, feedUrl),
   };
-  const guid = text(child(channel, 'podcast', 'guid'));
+  const recovered = doc.contentType === 'text/html';
+  const how: Reading = { base: feedUrl, recovered, holderOf: holders(channel, recovered) };
+  const guid = readText(showOwn(channel, 'guid', how), how);
   if (guid) show.podcastGuid = guid;
   const medium = text(child(channel, 'podcast', 'medium')).toLowerCase();
   if (medium) show.medium = medium;
@@ -327,8 +366,6 @@ export function parseFeed(xml: string, feedUrl: string): ParsedFeed {
   // podcast:socialInteract under the channel counts for the nearest item or live item it is in
   // (by the same id the episodes get, episodeGuid), and one in neither is the whole show's.
   // Before repeats are merged, those with nothing to play are dropped, or the list is cut.
-  const recovered = doc.contentType === 'text/html';
-  const how: Reading = { base: feedUrl, recovered, holderOf: holders(channel, recovered) };
   const denied = new Map<string, string>(); // itemKey -> the id as the feed has it
   for (const el of Array.from(channel.getElementsByTagName('*'))) {
     if (!isSocialInteract(el, recovered) || attr(el, 'protocol').toLowerCase() !== 'disabled') continue;

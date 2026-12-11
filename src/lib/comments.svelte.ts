@@ -16,7 +16,7 @@
  * showing it going away (closed, or another episode) stops it at once.
  */
 import { untrack } from 'svelte';
-import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+import { SvelteMap } from 'svelte/reactivity';
 import { fetchComments, rootNoteId, type Author, type Comment, type CommentTarget, type RelayReader } from './nostr/comments.ts';
 import { derivedPodcastGuid } from './feed/podcast-guid.ts';
 import type { ParsedFeed } from './feed/parse.ts';

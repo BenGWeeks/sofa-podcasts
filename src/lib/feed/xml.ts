@@ -62,12 +62,43 @@ export function declareMissingPrefixes(source: string): string {
   return source.replace(/<(rss|opml|feed|rdf:RDF)\b/, (m) => m + decls);
 }
 
-/** Parse XML; if it is not well formed, try again with missing prefixes declared, then leniently. */
+/** An "&" that starts no entity (&name; &#123; &#x1F;). */
+const BARE_AMPERSAND = /&(?!(?:[A-Za-z][\w.-]*|#\d+|#x[0-9A-Fa-f]+);)/g;
+
+/**
+ * Every "&" that starts no entity written as "&amp;": the commonest reason a feed isn't
+ * well-formed ("Arts & Culture"), so it is still read as XML (namespaces, CDATA and all). Not
+ * inside CDATA or comments, which may hold a bare "&" as it is. One pass: an unclosed CDATA or
+ * comment ends it (the rest is left as it is, and the XML reader refuses it).
+ */
+export function escapeBareAmpersands(source: string): string {
+  let out = '', at = 0, cdata = -2, comment = -2;
+  for (;;) {
+    // The next of each is looked for again only once passed: each is searched for once, in all.
+    if (cdata !== -1 && cdata < at) cdata = source.indexOf('<![CDATA[', at);
+    if (comment !== -1 && comment < at) comment = source.indexOf('<!--', at);
+    const next = cdata < 0 ? comment : comment < 0 ? cdata : Math.min(cdata, comment);
+    if (next < 0) return out + source.slice(at).replace(BARE_AMPERSAND, '&amp;');
+    const isCdata = next === cdata;
+    const close = source.indexOf(isCdata ? ']]>' : '-->', next + (isCdata ? 9 : 4));
+    out += source.slice(at, next).replace(BARE_AMPERSAND, '&amp;');
+    if (close < 0) return out + source.slice(next);
+    at = close + 3;
+    out += source.slice(next, at);
+  }
+}
+
+/**
+ * Parse XML, bare ampersands escaped first (escapeBareAmpersands); if it is still not well formed,
+ * try again with missing prefixes declared, then leniently, as HTML (which loses namespaces, and
+ * nests what follows a self-closed tag inside it: see parse.ts, Reading).
+ */
 export function parseXml(source: string): Document {
   const parser = new DOMParser();
-  const doc = parser.parseFromString(source, 'application/xml');
+  const escaped = escapeBareAmpersands(source);
+  const doc = parser.parseFromString(escaped, 'application/xml');
   if (!failed(doc)) return doc;
-  const fixed = parser.parseFromString(declareMissingPrefixes(source), 'application/xml');
+  const fixed = parser.parseFromString(declareMissingPrefixes(escaped), 'application/xml');
   if (!failed(fixed)) return fixed;
   return parser.parseFromString(source, 'text/html');
 }

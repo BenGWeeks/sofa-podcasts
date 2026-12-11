@@ -567,10 +567,18 @@ describe('the rows', () => {
     expect(parsed.oversized).toBeUndefined();
   });
 
-  it('a feed the XML reader has to recover (“Arts & Culture”): an episode’s no after its self-closed enclosure, and the show’s, are still read', async () => {
+  /**
+   * Each replay twice: a bare "&" (escaped first, so read as XML), and "&nbsp;" (an entity XML
+   * doesn't know: still not well-formed, so read leniently, as HTML: recovered).
+   */
+  const BROKEN = [['a bare “&”, read as XML', 'Arts & Culture', 'application/xml'], ['an unknown entity, recovered as HTML', 'Arts&nbsp;Culture', 'text/html']] as const;
+
+  it.each(BROKEN)('%s: an episode’s no after its self-closed enclosure, and the show’s, are still read', async (_, title, how) => {
     const { parseFeed } = await import('../src/lib/feed/parse.ts');
-    const rss = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Arts & Culture</title><item><title>One</title><guid>ep-1</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/><podcast:socialInteract protocol="disabled"/></item></channel></rss>`;
+    const { parseXml } = await import('../src/lib/feed/xml.ts');
+    const rss = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>${title}</title><item><title>One</title><guid>ep-1</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/><podcast:socialInteract protocol="disabled"/></item></channel></rss>`;
     expect(rss.length).toBeLessThan(400);
+    expect(parseXml(rss).contentType).toBe(how);
     const parsed = parseFeed(rss, 'https://feeds.example.com/arts');
     expect(parsed.deniedItems).toEqual(['ep-1']);
     expect(parsed.episodes.map((e) => [e.guid, e.commentsOff])).toEqual([['ep-1', true]]);
@@ -579,9 +587,9 @@ describe('the rows', () => {
     expect(parseFeed(showWide, 'https://feeds.example.com/arts').show.commentsOff).toBe(true);
   });
 
-  it('recovered, a guid after the self-closed enclosure (nested in it): the item’s id is still its guid, and its no is that guid’s', async () => {
+  it.each(BROKEN)('%s: a guid after the self-closed enclosure (nested in it, recovered) is still the item’s id, and its no is that guid’s', async (_, title) => {
     const { parseFeed } = await import('../src/lib/feed/parse.ts');
-    const rss = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Arts & Culture</title><item><title>One</title><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/><guid>ep-1</guid><podcast:socialInteract protocol="disabled"/></item></channel></rss>`;
+    const rss = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>${title}</title><item><title>One</title><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/><guid>ep-1</guid><podcast:socialInteract protocol="disabled"/></item></channel></rss>`;
     const parsed = parseFeed(rss, 'https://feeds.example.com/arts');
     expect(parsed.deniedItems).toEqual(['ep-1']); // not the audio address
     expect(parsed.episodes.map((e) => [e.guid, e.commentsOff])).toEqual([['ep-1', true]]);
@@ -591,17 +599,59 @@ describe('the rows', () => {
     expect(home.denies('https://feeds.example.com/arts', SHOW_A, 'ep-1')).toBe('episode');
   });
 
-  it('recovered, socialInteract under another prefix bound to the podcast namespace (pc:): the item’s no, a live item’s, and the show’s are all read', async () => {
+  it.each(BROKEN)('%s: socialInteract under another prefix bound to the podcast namespace (pc:): the item’s no, a live item’s, and the show’s are all read', async (_, title) => {
     const { parseFeed } = await import('../src/lib/feed/parse.ts');
-    const rss = `<rss version="2.0" xmlns:pc="https://podcastindex.org/namespace/1.0"><channel><title>Arts & Culture</title><item><title>One</title><guid>ep-1</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/><pc:socialInteract protocol="disabled"/></item><pc:liveItem status="ended"><guid>live-1</guid><pc:socialInteract protocol="disabled"/></pc:liveItem></channel></rss>`;
+    const rss = `<rss version="2.0" xmlns:pc="https://podcastindex.org/namespace/1.0"><channel><title>${title}</title><item><title>One</title><guid>ep-1</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/><pc:socialInteract protocol="disabled"/></item><pc:liveItem status="ended"><guid>live-1</guid><pc:socialInteract protocol="disabled"/></pc:liveItem></channel></rss>`;
     const parsed = parseFeed(rss, 'https://feeds.example.com/arts');
     expect(parsed.deniedItems).toEqual(['ep-1', 'live-1']);
     expect(parsed.episodes.map((e) => [e.guid, e.commentsOff])).toEqual([['ep-1', true]]);
     expect(parsed.show.commentsOff).toBeUndefined();
     const showWide = rss.replace('</pc:liveItem></channel>', '</pc:liveItem><pc:socialInteract protocol="disabled"/></channel>');
     expect(parseFeed(showWide, 'https://feeds.example.com/arts').show.commentsOff).toBe(true);
-    // Read well-formed (no "&"), the same feed's no's are read by namespace as ever.
-    expect(parseFeed(rss.replace('Arts & Culture', 'Arts and Culture'), 'https://feeds.example.com/arts').deniedItems).toEqual(['ep-1', 'live-1']);
+  });
+
+  it.each(BROKEN)('%s: a CDATA guid (GPT’s replay): the no is that guid’s, and an episode queued before it asks nothing', async (_, title) => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    const rss = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>${title}</title><podcast:guid>${SHOW_A}</podcast:guid><item><title>Forty-two</title><enclosure url="https://example.com/42.mp3" type="audio/mpeg" length="1"/><guid><![CDATA[arts-42]]></guid><podcast:socialInteract protocol="disabled"/></item></channel></rss>`;
+    const parsed = parseFeed(rss, 'https://feeds.example.com/arts');
+    expect(parsed.deniedItems).toEqual(['arts-42']); // not the audio address
+    expect(parsed.episodes.map((e) => [e.guid, e.commentsOff])).toEqual([['arts-42', true]]);
+    // Home keeps it (the note on arts-42 goes), and so the one gate for any copy (comments.deniedElsewhere).
+    const { home } = setup();
+    home.learnFeed('https://feeds.example.com/arts', parsed.show.podcastGuid, false, parsed.deniedItems!);
+    expect(home.denies('https://feeds.example.com/arts', undefined, 'arts-42')).toBe('episode');
+    expect(home.denies('', SHOW_A, 'arts-42')).toBe('episode');
+  });
+
+  it.each(BROKEN)('%s: a show guid after a self-closed itunes:image (GPT’s replay), plain or CDATA: the show’s no reaches the notes named by that guid', async (_, title) => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    for (const guid of [SHOW_B, `<![CDATA[${SHOW_B}]]>`]) {
+      const rss = `<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>${title}</title><itunes:image href="https://example.com/i.jpg"/><podcast:guid>${guid}</podcast:guid><podcast:socialInteract protocol="disabled"/><item><title>One</title><guid>ep-1</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/><podcast:guid>${SHOW_A}</podcast:guid></item></channel></rss>`;
+      const parsed = parseFeed(rss, 'https://feeds.example.com/images');
+      expect(parsed.show.podcastGuid).toBe(SHOW_B); // the channel's, never one in an item
+      expect(parsed.show.commentsOff).toBe(true);
+      const { home } = setup();
+      home.learnFeed('https://feeds.example.com/images', parsed.show.podcastGuid, true, parsed.deniedItems!);
+      expect(home.denies('', SHOW_B, 'ep-9')).toBe('show'); // a note named only by the show's guid
+    }
+  });
+
+  it('the ampersand escaper: valid entities, CDATA and comments are left alone; only bare ones are escaped', async () => {
+    const { escapeBareAmpersands } = await import('../src/lib/feed/xml.ts');
+    expect(escapeBareAmpersands('a & b &amp; &lt; &#38; &#x26; &nbsp; &x.y-z; <x t="R&B"/> <![CDATA[x & y]]> <!-- p & q --> &# &#x; &1; &')).toBe(
+      'a &amp; b &amp; &lt; &#38; &#x26; &nbsp; &x.y-z; <x t="R&amp;B"/> <![CDATA[x & y]]> <!-- p & q --> &amp;# &amp;#x; &amp;1; &amp;');
+    // An unclosed CDATA: the rest as it is (and the XML reader refuses it).
+    expect(escapeBareAmpersands('a & <![CDATA[b & c')).toBe('a &amp; <![CDATA[b & c');
+    expect(escapeBareAmpersands('well-formed &amp; unchanged')).toBe('well-formed &amp; unchanged');
+  });
+
+  it('the ampersand escaper is linear: a megabyte of “&”, of “&a”, of unclosed CDATA, of comments before a far CDATA', async () => {
+    const { escapeBareAmpersands } = await import('../src/lib/feed/xml.ts');
+    for (const junk of ['&'.repeat(1_000_000), '&a'.repeat(500_000), '<![CDATA['.repeat(110_000), `${'<!--x-->'.repeat(125_000)}<![CDATA[&]]>`, `&${'a'.repeat(1_000_000)}`]) {
+      const t = performance.now();
+      escapeBareAmpersands(junk);
+      expect(performance.now() - t).toBeLessThan(1000);
+    }
   });
 
   it('a repeat or live item that says no, its UUID in another case: the kept episode says no too (Details asks nothing)', async () => {

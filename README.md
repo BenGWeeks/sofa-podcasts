@@ -420,9 +420,10 @@ note again). A no read from any feed a show guid is matched to, by the library o
 Index, is remembered for that show (or episode) until the app restarts, however many feeds
 share the guid. So is every no any read of a feed finds (the whole show's and each
 episode's: every item and live item, past the episodes the TV keeps, repeats and items with
-nothing to play included, also in a feed the XML reader had to recover, where a
-`socialInteract` under any prefix counts and an item's guid is found wherever in the item it
-is; a repeat's no is the kept episode's too, a UUID in any case), by the feed's
+nothing to play included, also in a feed that isn't well-formed XML: a bare `&` is escaped so
+it is still read as XML, and one still broken is read leniently, where a `socialInteract` under
+any prefix counts and an item's guid and the show's are found wherever they are, CDATA included;
+a repeat's no is the kept episode's too, a UUID in any case), by the feed's
 address and by the guid notes name the show by (a feed with no `podcast:guid` of its own
 counts through every show guid that address has been known by this session, and every no
 an address has given goes to a guid it is known by later), however the read came about (a show page, a
