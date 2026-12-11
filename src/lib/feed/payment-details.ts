@@ -6,8 +6,8 @@
  * - the text is parsed as received, as XML (well-formed XML keeps its exact meaning, its own
  *   declared entities included). Not well-formed: the one repair, so a boost reads what the show
  *   page does, is the library's first (xml.ts, parseXml): an "&" that starts no entity escaped,
- *   and parsed again, never in a feed that declares entities of its own (`<!ENTITY`: a split or
- *   an address could turn on one), nor one with a processing instruction, comment or CDATA left
+ *   and parsed again, never in a feed with a document type (`<!DOCTYPE`: its entities could decide a
+ *   split or an address), nor one with a processing instruction, comment or CDATA left
  *   open, and only if the repair is the text as received with "amp;" put in, nothing else. Any error then, and nothing is paid (no HTML recovery, no
  *   other repairs, not even leading whitespace trimmed);
  * - names are exact: an `rss` root and its one `channel`, and an item's `guid` and `enclosure`, in
@@ -117,10 +117,11 @@ function channelOf(xml: string): Element | 'not-xml' | 'not-a-feed' {
   const failed = (d: Document) => d.getElementsByTagName('parsererror').length > 0;
   let doc = new DOMParser().parseFromString(xml, 'application/xml');
   if (failed(doc)) {
-    // A feed that declares entities of its own is never repaired for a payment: what a split or
-    // an address says could turn on one. Only the predefined five and numeric references are
-    // left, which the repair tells from a bare "&" exactly.
-    if (/<!ENTITY/i.test(xml)) return 'not-xml';
+    // A feed with a document type is never repaired for a payment: entities it declares could
+    // decide a split or an address, and its quoted identifiers can hold text that looks like
+    // markup. Without one, only the predefined five and numeric references are left, which the
+    // repair tells from a bare "&" exactly.
+    if (/<!DOCTYPE|<!ENTITY/i.test(xml)) return 'not-xml';
     const repair = repairAmpersands(xml);
     // A processing instruction, comment or CDATA left open is a failed repair; and what was read
     // must be the text as received with "amp;" put in, nothing else (checked again, here).

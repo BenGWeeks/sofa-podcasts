@@ -135,6 +135,9 @@ describe('the episode’s payment details, read strictly', () => {
     expect(splits(parseFeed(xml, FEED_URL).episodes[0]?.value)).toEqual([['guest@pay.example.com', 75], ['producer@pay.example.com', 25]]);
     expect(paymentDetails(xml, opened('interview'))).toEqual({ found: false, reason: 'not-xml' });
     expect(paymentDetails(xml.replace('<!ENTITY', '<!entity'), opened('interview'))).toEqual({ found: false, reason: 'not-xml' });
+    // A document type with no entities is never repaired for a payment either: its quoted identifiers can hold markup-like text.
+    const doctypeOnly = feed(item('interview', shares), { title: 'Tom & Jerry' }).replace('<rss ', '<!DOCTYPE rss SYSTEM "x <!-- y">\n<rss ');
+    expect(paymentDetails(doctypeOnly, opened('interview'))).toEqual({ found: false, reason: 'not-xml' });
   });
 
   it('GPT’s replay: entities named in Arabic (&حصة; 25 for the host, &حصة٢; 75 for the guest, an Arabic-Indic digit in it) beside “Tom & Jerry”: Boost pays nothing; the show page keeps 25/75', () => {
