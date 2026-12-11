@@ -73,6 +73,9 @@ export class Player {
   constructor(library: Library, events: PlayerEvents = {}) {
     this.#library = library;
     this.#events = events;
+    // A read corrected the id of what is playing: hold it by the new id (the audio plays on), so
+    // its place is saved there, never again under the old one.
+    library.whenIdCorrected((oldId, episode) => { if (this.episode?.id === oldId) this.episode = episode; });
   }
 
   attach(el: HTMLMediaElement): void {

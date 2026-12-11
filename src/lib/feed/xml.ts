@@ -91,15 +91,20 @@ export function escapeBareAmpersands(source: string): string {
 }
 
 /**
- * Parse XML, bare ampersands escaped first (escapeBareAmpersands); if it is still not well formed,
- * try again with missing prefixes declared, then leniently, as HTML (which loses namespaces, and
+ * Parse XML as received (well-formed XML keeps its exact meaning, its own declared entities
+ * included); if it is not well formed, again with bare ampersands escaped (escapeBareAmpersands),
+ * then with missing prefixes declared too, then leniently, as HTML (which loses namespaces, and
  * nests what follows a self-closed tag inside it: see parse.ts, Reading).
  */
 export function parseXml(source: string): Document {
   const parser = new DOMParser();
-  const escaped = escapeBareAmpersands(source);
-  const doc = parser.parseFromString(escaped, 'application/xml');
+  const doc = parser.parseFromString(source, 'application/xml');
   if (!failed(doc)) return doc;
+  const escaped = escapeBareAmpersands(source);
+  if (escaped !== source) {
+    const repaired = parser.parseFromString(escaped, 'application/xml');
+    if (!failed(repaired)) return repaired;
+  }
   const fixed = parser.parseFromString(declareMissingPrefixes(escaped), 'application/xml');
   if (!failed(fixed)) return fixed;
   return parser.parseFromString(source, 'text/html');

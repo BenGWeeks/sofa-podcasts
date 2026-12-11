@@ -206,3 +206,30 @@ describe('paused', () => {
     expect(library.progress.a!.position).toBe(0);
   });
 });
+
+describe('an id corrected while it plays (GPT’s replay)', () => {
+  it('playing at 190, the feed read again finds its guid, paused at 240: one Continue listening entry, at 240, under the new id', async () => {
+    const { parseFeed } = await import('../src/lib/feed/parse.ts');
+    const FEED = 'https://feeds.example.com/arts', AUDIO = 'https://example.com/42.mp3';
+    const rss = `<rss version="2.0"><channel><title>Arts</title><item><title>Forty-two</title><enclosure url="${AUDIO}" type="audio/mpeg" length="1"/><guid>arts-42</guid></item></channel></rss>`;
+    // As an earlier version read it: no guid found, so the audio address was its id.
+    let read = () => { const p = parseFeed(rss, FEED); p.episodes = p.episodes.map((e) => ({ ...e, guid: AUDIO, id: `${FEED}\u0001${AUDIO}` })); return p; };
+    library = new Library(memoryKV(), async () => read());
+    fresh();
+    const old = (await library.openShow(FEED)).episodes[0]!;
+    await player.play(old);
+    media.loaded(3600);
+    media.at(190);
+    expect(library.progress[old.id]?.position).toBe(190);
+    read = () => parseFeed(rss, FEED);
+    await library.openShow(FEED);
+    const now = `${FEED}\u0001arts-42`;
+    expect(player.episode?.id).toBe(now); // held by the new id now
+    expect(media.loads).toHaveLength(1); // and still playing: not loaded again
+    media.at(240);
+    player.pause();
+    expect(library.progress[now]?.position).toBe(240);
+    expect(library.progress[old.id]).toBeUndefined();
+    expect(library.continueListening.map((e) => [e.id, library.progress[e.id]?.position])).toEqual([[now, 240]]);
+  });
+});

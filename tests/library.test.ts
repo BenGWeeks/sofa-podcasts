@@ -136,3 +136,50 @@ describe('an id corrected by a later read (GPT’s replay: a CDATA guid an earli
     expect(library.progress[now.id]?.position).toBe(180);
   });
 });
+
+describe('an id corrected only when it can be told which episode it was (GPT’s cases)', async () => {
+  const { Library } = await import('../src/lib/library/library.svelte.ts');
+  const { memoryKV } = await import('../src/lib/kv.ts');
+  const { parseFeed } = await import('../src/lib/feed/parse.ts');
+  const FEED = 'https://feeds.example.com/news';
+  const item = (guid: string, audio: string, day: number) => `<item><title>${guid}</title><pubDate>${new Date(Date.UTC(2026, 0, day)).toUTCString()}</pubDate><enclosure url="${audio}" type="audio/mpeg" length="1"/><guid>${guid}</guid></item>`;
+  const rss = (items: string) => `<rss version="2.0"><channel><title>News</title>${items}</channel></rss>`;
+  /** Read as an earlier version did: no guid found, so each episode's audio address was its id. */
+  const asBefore = (xml: string) => () => {
+    const parsed = parseFeed(xml, FEED);
+    parsed.episodes = parsed.episodes.map((e) => ({ ...e, guid: e.enclosure.url, id: `${FEED}\u0001${e.enclosure.url}` }));
+    return parsed;
+  };
+  const start = async (first: () => ReturnType<typeof parseFeed>) => {
+    let read = first;
+    const library = new Library(memoryKV(), async () => read());
+    const old = (await library.openShow(FEED)).episodes[0]!;
+    library.addToQueue(old);
+    library.updateProgress(old, 180, 600);
+    return { library, old, refresh: (next: () => ReturnType<typeof parseFeed>) => { read = next; return library.openShow(FEED); } };
+  };
+
+  it('a bulletin whose every episode is latest.mp3: Monday’s saved place moves to neither Monday nor Tuesday', async () => {
+    for (const [mon, tue] of [['https://example.com/latest.mp3', 'https://example.com/latest.mp3'], ['https://example.com/latest.mp3?d=1', 'https://example.com/latest.mp3?d=2']]) {
+      const { library, old, refresh } = await start(asBefore(rss(item('mon', 'https://example.com/latest.mp3?d=0', 5).replace('?d=0', mon === tue ? '' : '?d=0'))));
+      await refresh(() => parseFeed(rss(item('tue', tue!, 6) + item('mon', mon!, 5)), FEED));
+      for (const guid of ['mon', 'tue']) {
+        expect(library.progress[`${FEED}\u0001${guid}`]).toBeUndefined();
+        expect(library.isQueued(`${FEED}\u0001${guid}`)).toBe(false);
+      }
+      expect(library.progress[old.id]?.position).toBe(180); // kept where it was
+      expect(library.queue.map((e) => e.id)).toEqual([old.id]);
+    }
+  });
+
+  it('an address that expires (only its query changed): matched without the query, when only one episode is that file', async () => {
+    const { library, old, refresh } = await start(asBefore(rss(item('arts-42', 'https://cdn.example.com/42.mp3?expires=1', 5))));
+    expect(old.id).toBe(`${FEED}\u0001https://cdn.example.com/42.mp3?expires=1`);
+    const now = (await refresh(() => parseFeed(rss(item('arts-42', 'https://cdn.example.com/42.mp3?expires=2', 5) + item('arts-41', 'https://cdn.example.com/41.mp3?expires=2', 4)), FEED))).episodes.find((e) => e.guid === 'arts-42')!;
+    expect(library.progress[now.id]?.position).toBe(180);
+    expect(library.progress[old.id]).toBeUndefined();
+    expect(library.queue.map((e) => e.id)).toEqual([now.id]);
+    library.addToQueue(now);
+    expect(library.queue).toHaveLength(1); // Up next offers to take it out, never to add it twice
+  });
+});

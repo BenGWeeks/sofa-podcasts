@@ -118,7 +118,17 @@ describe('the episode’s payment details, read strictly', () => {
     }
   });
 
-  it('a bare & (“Tom & Jerry”, “R&B”): escaped first, as the show page reads it, so Boost finds the same recipients', () => {
+  it('well-formed XML is read as received, its own declared entities included (split="&_share;": 75/25 on the show page and in Boost)', () => {
+    const shares = `<podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Guest" type="lnaddress" address="guest@pay.example.com" split="&_share;"/><podcast:valueRecipient name="Producer" type="lnaddress" address="producer@pay.example.com" split="25"/></podcast:value>`;
+    const xml = feed(item('interview', shares)).replace('<rss ', '<!DOCTYPE rss [<!ENTITY _share "75">]><rss ');
+    const splits = (v: { recipients: { address: string; split: number }[] } | undefined) => v?.recipients.map((r) => [r.address, r.split]);
+    const want = [['guest@pay.example.com', 75], ['producer@pay.example.com', 25]];
+    expect(splits(parseFeed(xml, FEED_URL).episodes[0]?.value)).toEqual(want);
+    const boost = paymentDetails(xml, opened('interview'));
+    expect(boost.found && splits(boost.value)).toEqual(want);
+  });
+
+  it('a bare & (“Tom & Jerry”, “R&B”): not well-formed, so escaped and read again, as the show page does: Boost finds the same recipients', () => {
     const xml = feed(item('g', GUEST, 1, '<description>R&B and more</description>') + item('p', '', 2), { title: 'Tom & Jerry' });
     const page = parseFeed(xml, FEED_URL);
     const pageOf = (guid: string) => (page.episodes.find((e) => e.guid === guid)?.value ?? page.show.value)?.recipients.map((x) => x.address);

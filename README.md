@@ -203,10 +203,11 @@ there is no budget for this: every payment is approved on the phone.
     declaration, `<?xml` and whitespace at the very start, naming UTF-8 or no encoding; a
     Content-Type, read structurally, with one readable `charset` of utf-8 or none, and only one
     Content-Type field, and fewer header fields than the server collects), decoded strictly. It is then
-    parsed as received as XML, with one exception: an `&` that starts no entity is escaped first,
-    exactly as the show page reads feeds, so a boost reads the same bytes. Any error (an undeclared
-    prefix, an entity XML doesn't know, even whitespace before the declaration) and nothing is
-    paid. No HTML recovery, no other repairs.
+    parsed as received as XML, so well-formed XML keeps its exact meaning. If it isn't well-formed,
+    there is one repair, the same one the show page makes first: an `&` that starts no entity is
+    escaped, and the text is parsed again. Any error then (an undeclared prefix, an entity XML
+    doesn't know, even whitespace before the declaration) and nothing is paid. No HTML recovery,
+    no other repairs.
   - Names are exact: `podcast:value` and `podcast:valueRecipient` count only in the namespace
     `https://podcastindex.org/namespace/1.0`, or the GitHub address the spec gave first
     (`https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md`, which older
@@ -422,8 +423,8 @@ note again). A no read from any feed a show guid is matched to, by the library o
 Index, is remembered for that show (or episode) until the app restarts, however many feeds
 share the guid. So is every no any read of a feed finds (the whole show's and each
 episode's: every item and live item, past the episodes the TV keeps, repeats and items with
-nothing to play included, also in a feed that isn't well-formed XML: a bare `&` is escaped so
-it is still read as XML, and one still broken is read leniently, where a `socialInteract` under
+nothing to play included, also in a feed that isn't well-formed XML: one whose only fault is a
+bare `&` is read as XML with it escaped, and one still broken is read leniently, where a `socialInteract` under
 any prefix counts and an item's guid and the show's are found wherever they are, CDATA included;
 a repeat's no is the kept episode's too, a UUID in any case), by the feed's
 address and by the guid notes name the show by (a feed with no `podcast:guid` of its own

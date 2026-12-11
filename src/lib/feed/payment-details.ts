@@ -3,10 +3,11 @@
  * where this says, so it has its own small reader and none of the library's leniency, and it
  * trusts nothing the library decided about which item is which:
  *
- * - the text is parsed as received, as XML: any error, and nothing is paid (no HTML recovery, no
- *   other repairs, not even leading whitespace trimmed). The one exception, so a boost reads the
- *   same bytes the show page does: an "&" that starts no entity is escaped first, exactly as the
- *   library reads feeds (xml.ts, escapeBareAmpersands);
+ * - the text is parsed as received, as XML (well-formed XML keeps its exact meaning, its own
+ *   declared entities included). Not well-formed: the one repair, so a boost reads what the show
+ *   page does, is the library's first (xml.ts, parseXml): an "&" that starts no entity escaped,
+ *   and parsed again. Any error then, and nothing is paid (no HTML recovery, no other repairs,
+ *   not even leading whitespace trimmed);
  * - names are exact: an `rss` root and its one `channel`, and an item's `guid` and `enclosure`, in
  *   no namespace; a `value` and its `valueRecipient`s in the podcast namespace, exactly
  *   one of its URIs (`https://podcastindex.org/namespace/1.0`, or the GitHub address the spec
@@ -100,8 +101,14 @@ function readBlock(el: Element): ValueBlock | null {
 
 /** The one channel of a well-formed RSS document, else why not. */
 function channelOf(xml: string): Element | 'not-xml' | 'not-a-feed' {
-  const doc = new DOMParser().parseFromString(escapeBareAmpersands(xml), 'application/xml');
-  if (doc.getElementsByTagName('parsererror').length) return 'not-xml';
+  const failed = (d: Document) => d.getElementsByTagName('parsererror').length > 0;
+  let doc = new DOMParser().parseFromString(xml, 'application/xml');
+  if (failed(doc)) {
+    const escaped = escapeBareAmpersands(xml);
+    if (escaped === xml) return 'not-xml';
+    doc = new DOMParser().parseFromString(escaped, 'application/xml');
+    if (failed(doc)) return 'not-xml';
+  }
   return rssChannel(doc) ?? 'not-a-feed';
 }
 

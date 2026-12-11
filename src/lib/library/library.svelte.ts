@@ -38,6 +38,11 @@ export const loadFeedViaServer: FeedLoader = async (feedUrl) => {
   return parseFeed(xml, feedUrl);
 };
 
+/** An address without its query or fragment ('' if it isn't one): the same file, whatever an expiring token says. */
+function bareUrl(url: string): string {
+  try { const u = new URL(url); u.search = ''; u.hash = ''; return u.href; } catch { return ''; }
+}
+
 /** Run `fn` over `items`, `limit` at a time. */
 async function pool<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
@@ -180,43 +185,81 @@ export class Library {
     if (this.queue.some(changed)) this.#setQueue(this.queue.map((e) => changed(e) ?? e));
   }
 
+  /** Ids corrected this session (old -> new): anything still holding an old copy saves to the new id. */
+  #corrected = new Map<string, string>();
+  #idListeners = new Set<(oldId: string, episode: Episode) => void>();
+
+  /**
+   * Told when a saved id is corrected (#correctIds), with the episode as now read: the player, so
+   * the episode it holds saves to the new id. Returns the call that stops it.
+   */
+  whenIdCorrected(listener: (oldId: string, episode: Episode) => void): () => void {
+    this.#idListeners.add(listener);
+    return () => { this.#idListeners.delete(listener); };
+  }
+
+  /** The id an episode is saved under now (following this session's corrections). */
+  #idOf(id: string): string {
+    for (let i = 0; i < 8 && this.#corrected.has(id); i++) id = this.#corrected.get(id)!;
+    return id;
+  }
+
   /**
    * An id corrected: an episode saved under its audio address (the id when no guid of it was read,
-   * as an earlier version read some broken feeds) whose read now finds its own guid. What is saved
-   * under the old id (progress, Continue listening, Up next) moves to the new one, merged with
-   * anything already there (the later progress; Up next once), so the same recording is never
-   * two episodes. Not when another episode in the feed really is known by that address.
+   * as an earlier version read some broken feeds) whose read now finds its own guid. A saved id
+   * (progress, Continue listening, Up next) no episode in this read has is matched to the one
+   * episode whose audio address it is, exactly, or else, its query cut off (addresses that
+   * expire), the one whose address is the same but for that. Never when more than one would match
+   * (a bulletin whose every episode is latest.mp3): which one it was can't be told. What is saved
+   * under the old id moves to the new one, merged with anything already there (the later
+   * progress; Up next once), so the same recording is never two episodes.
    */
   #correctIds(showKey: string, next: Episode[], latest: Map<string, Episode>): void {
-    for (const e of next) {
-      const old = `${showKey}\u0001${e.enclosure.url}`;
-      if (old === e.id || latest.has(old)) continue;
-      const heard = this.progress[old];
-      if (heard) {
-        const now = this.progress[e.id];
-        if (!now || heard.updatedAt > now.updatedAt) this.progress[e.id] = heard;
-        delete this.progress[old];
-        this.#unsaved.progress.add(old).add(e.id);
-      }
-      const kept = this.#started[old];
-      if (kept) {
-        this.#dropStarted(old);
-        if (!(e.id in this.#started)) {
-          this.#started = { ...this.#started, [e.id]: { ...kept, episode: $state.snapshot(e) as Episode } };
-          this.#unsaved.started.add(e.id);
-        }
-      }
-      if (this.isQueued(old)) {
-        const fresh = $state.snapshot(e) as Episode;
-        const queued = this.isQueued(e.id);
-        this.#setQueue(this.queue.flatMap((q) => (q.id !== old ? [q] : queued ? [] : [fresh])));
+    const prefix = `${showKey}\u0001`;
+    const stale = new Set([...Object.keys(this.progress), ...Object.keys(this.#started), ...this.queue.map((q) => q.id)].filter((id) => id.startsWith(prefix) && !latest.has(id)));
+    if (!stale.size) return;
+    const group = (key: (e: Episode) => string) => {
+      const map = new Map<string, Episode[]>();
+      for (const e of next) { const k = key(e); if (k) map.set(k, [...(map.get(k) ?? []), e]); }
+      return map;
+    };
+    const byAudio = group((e) => e.enclosure.url), byBare = group((e) => bareUrl(e.enclosure.url));
+    for (const old of stale) {
+      const audio = old.slice(prefix.length);
+      const exact = byAudio.get(audio) ?? [];
+      const found = exact.length ? exact : (bareUrl(audio) && byBare.get(bareUrl(audio))) || [];
+      if (found.length === 1) this.#moveId(old, found[0]!);
+    }
+  }
+
+  #moveId(old: string, e: Episode): void {
+    const heard = this.progress[old];
+    if (heard) {
+      const now = this.progress[e.id];
+      if (!now || heard.updatedAt > now.updatedAt) this.progress[e.id] = heard;
+      delete this.progress[old];
+      this.#unsaved.progress.add(old).add(e.id);
+    }
+    const kept = this.#started[old];
+    if (kept) {
+      this.#dropStarted(old);
+      if (!(e.id in this.#started)) {
+        this.#started = { ...this.#started, [e.id]: { ...kept, episode: $state.snapshot(e) as Episode } };
+        this.#unsaved.started.add(e.id);
       }
     }
+    if (this.isQueued(old)) {
+      const fresh = $state.snapshot(e) as Episode;
+      const queued = this.isQueued(e.id);
+      this.#setQueue(this.queue.flatMap((q) => (q.id !== old ? [q] : queued ? [] : [fresh])));
+    }
+    this.#corrected.set(old, e.id);
+    for (const listener of this.#idListeners) { try { listener(old, e); } catch { /* one listener's trouble isn't the read's */ } }
   }
 
   /** The episode as its feed last had it: what a button, a dialog or Up next holds may be older. */
   latest(episode: Episode): Episode {
-    return this.episodeIndex.get(episode.id) ?? episode;
+    return this.episodeIndex.get(episode.id) ?? this.episodeIndex.get(this.#idOf(episode.id)) ?? episode;
   }
 
   isSubscribed(key: string): boolean {
@@ -357,7 +400,7 @@ export class Library {
   // --- progress ---
 
   updateProgress(episode: Episode, position: number, duration: number): void {
-    const { id } = episode;
+    const id = this.#idOf(episode.id); // an old copy (its id corrected since) saves to the new id
     this.progress[id] = recordProgress(this.progress[id], position, duration || episode.duration, Date.now());
     this.#keepStarted(this.latest(episode));
     this.#unsaved.progress.add(id);
@@ -366,7 +409,7 @@ export class Library {
 
   /** Played, and out of Up next: saved together, so neither can be lost without the other. */
   markPlayed(episode: Episode, played: boolean): void {
-    const { id } = episode;
+    const id = this.#idOf(episode.id);
     this.progress[id] = setPlayed(this.progress[id], played, Date.now());
     this.#unsaved.progress.add(id);
     if (id in this.#started) this.#dropStarted(id);
