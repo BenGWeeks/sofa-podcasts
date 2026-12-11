@@ -11,7 +11,7 @@
  */
 import type { Event } from 'nostr-tools/pure';
 import type { Filter } from 'nostr-tools/filter';
-import { cleanCharacters, eventShaped, FUTURE_SLACK_S, MAX_EVENTS_PER_RELAY, MAX_MESSAGE_CHARS, MAX_RECEIVED_CHARS, plainComment, QUERY_WAIT_MS, signedEvent, type RelayReader } from './comments.ts';
+import { eventShaped, FUTURE_SLACK_S, MAX_EVENTS_PER_RELAY, MAX_MESSAGE_CHARS, MAX_RECEIVED_CHARS, plainComment, QUERY_WAIT_MS, signedEvent, type RelayReader } from './comments.ts';
 
 /** Episodes kept for a row. */
 export const MAX_ACTIVITY = 12;
@@ -87,20 +87,27 @@ export function aboutEpisode(event: Pick<Event, 'tags'>): { showGuid: string; it
   return { showGuid, itemGuid };
 }
 
-const LINK_START = /^(?:https?:\/\/|nostr:)/i;
-/** Zero-width and other invisible format characters (Unicode Cf: ZWSP, ZWJ, BOM, bidi marks, ...). */
-const INVISIBLE = /\p{Cf}/gu;
+/** A link as the card shows it: a web address, a nostr: reference, or one plainComment shortened ("npub1abcdef…"). */
+const LINK_START = /^(?:https?:\/\/|nostr:|(?:npub|nprofile|note|nevent|naddr)1[02-9ac-hj-np-z]{6}…$)/i;
+const LINK_STARTS = ['https://', 'http://', 'nostr:'];
+/**
+ * Characters that show nothing: every default-ignorable code point (zero-width space and joiners,
+ * variation selectors U+FE00 to U+FE0F and U+E0100 to U+E01EF, fillers, ...) and every format character.
+ */
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu;
 
 /**
- * A note with nothing to read on a card: no words at all (a lone zero-width joiner, say), or only
- * links (web addresses, nostr: references). Judged on the characters the card shows
- * (cleanCharacters, as plainComment: a control character inside a link doesn't split it), with
- * every invisible character also taken out, then split on whitespace: every word must start as a
- * link does. One pass over the text: no pattern that can backtrack on what a relay sends.
+ * A note with nothing to read on a card: no words at all (a lone variation selector, say), or
+ * only links (web addresses, nostr: references). Judged on exactly the text the card shows
+ * (plainComment: its cleaning, and its cut-offs, so words past them don't count), with invisible
+ * characters taken out, split on whitespace: every word must start as a link does. A last word
+ * cut short ("htt…") counts as a link if a link could start that way. One pass over the text:
+ * no pattern that can backtrack on what a relay sends.
  */
 export function nothingToRead(content: string): boolean {
-  const words = cleanCharacters(content).replace(INVISIBLE, '').split(/\s+/u).filter(Boolean);
-  return words.every((w) => LINK_START.test(w));
+  const words = plainComment(content).replace(INVISIBLE, '').split(/\s+/u).filter(Boolean);
+  return words.every((w, i) => LINK_START.test(w)
+    || (i === words.length - 1 && w.endsWith('…') && LINK_STARTS.some((start) => start.startsWith(w.slice(0, -1).toLowerCase()))));
 }
 
 /**
@@ -135,7 +142,7 @@ export async function fetchActivity({ relays, reader, now = Math.floor(Date.now(
     const a = byEpisode.get(key) ?? { ...about, count: 0, latest: e.created_at, people: [] };
     a.count++;
     if (!a.people.includes(e.pubkey)) a.people.push(e.pubkey);
-    if (!a.note) { const text = plainComment(e.content); if (text && !nothingToRead(e.content)) a.note = { pubkey: e.pubkey, text, at: e.created_at }; }
+    if (!a.note && !nothingToRead(e.content)) a.note = { pubkey: e.pubkey, text: plainComment(e.content), at: e.created_at };
     byEpisode.set(key, a);
   }
   return [...byEpisode.values()].sort((a, b) => b.latest - a.latest);

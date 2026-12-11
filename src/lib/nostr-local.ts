@@ -26,6 +26,11 @@ export interface LocalFinder {
   shows(showGuid: string): Show[];
 }
 
+/** One key per episode, as sameItemGuid matches them: the show guid in lower case, a UUID episode guid too. */
+export function episodeKey(showGuid: string, itemGuid: string): string {
+  return `${showGuid.toLowerCase()}\u0001${UUID.test(itemGuid) ? itemGuid.toLowerCase() : itemGuid}`;
+}
+
 /** The one rule for "the same episode guid": exactly as the feed has it, or a UUID in any case (as comments ask for both). */
 export function sameItemGuid(a: string, b: string): boolean {
   return a === b || (UUID.test(a) && a.toLowerCase() === b.toLowerCase());

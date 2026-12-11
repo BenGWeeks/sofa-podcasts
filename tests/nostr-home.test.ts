@@ -94,7 +94,8 @@ describe('notes about episodes', () => {
 
   it('“nothing to read” is one pass over the text: a long run of link starts with a word after it is quick (no backtracking)', () => {
     const t = performance.now();
-    expect(nothingToRead(`${'https://'.repeat(5000)} x`)).toBe(false);
+    expect(nothingToRead(`x ${'https://'.repeat(5000)}`)).toBe(false);
+    expect(nothingToRead(`${'https://'.repeat(5000)} x`)).toBe(true); // the x is past what the card shows
     expect(nothingToRead('https://'.repeat(5000))).toBe(true);
     expect(performance.now() - t).toBeLessThan(50);
   });
@@ -106,10 +107,18 @@ describe('notes about episodes', () => {
       nothingToRead('https://exa\u0007mple.com/a'), // a control character inside a link: shown as one link
       nothingToRead('\u200d'), nothingToRead('\u200b'), nothingToRead(''), // no words at all
       nothingToRead('see https://a.example'), nothingToRead('HTTPS://A.EXAMPLE'), nothingToRead('a\u0007b'),
-    ]).toEqual([true, true, true, true, true, true, false, true, false]);
+      nothingToRead('\ufe0f'), nothingToRead('\u{e0100}\u3164'), nothingToRead('\ufe0f https://a.example'), // variation selectors, a filler: invisible
+      // Words past what the card shows don't count: plainComment's character cut, and its input cut.
+      nothingToRead(`https://example.com/${'a'.repeat(700)} great show`), nothingToRead(`https://example.com/${'a'.repeat(3000)} great show`),
+      nothingToRead(`${'https://a.example '.repeat(40)}https://b.example great`), // cut mid-link: "htt…" or the like
+      nothingToRead(`great ${'https://example.com/'.repeat(10)}`),
+      nothingToRead('nostr:npub1qqqqqqqqqq https://a.example'), nothingToRead('npub1 is my key'), // shown as "npub1qqqqqq…": a link
+    ]).toEqual([true, true, true, true, true, true, false, true, false, true, true, true, true, true, true, false, true, false]);
     const say = (content: string, item: string) => finalizeEvent({ kind: 1, created_at: NOW - 10, tags: [['k', 'podcast:item:guid'], ['i', `podcast:item:guid:${item}`], ['i', `podcast:guid:${SHOW_A}`]], content }, people[0]!);
     const got = await fetchActivity({ relays: ['wss://a'], reader: new FakeReader(() => [say('\u200bhttps://example.com/a', 'ep-1'), say('https://exa\u0007mple.com/a', 'ep-2'), say('\u200d', 'ep-3')]), now: NOW });
     expect(got.map((a) => [a.itemGuid, a.count, a.note])).toEqual([['ep-1', 1, undefined], ['ep-2', 1, undefined], ['ep-3', 1, undefined]]);
+    const more = await fetchActivity({ relays: ['wss://a'], reader: new FakeReader(() => [say('\ufe0f', 'ep-4'), say(`https://example.com/${'a'.repeat(3000)} great show`, 'ep-5')]), now: NOW });
+    expect(more.map((a) => [a.itemGuid, a.note])).toEqual([['ep-4', undefined], ['ep-5', undefined]]);
   });
 
   it('only wanted shows count, before the cap and before any signature is checked', async () => {
@@ -659,6 +668,68 @@ describe('the rows', () => {
     await home.refresh();
     expect(home.shownEveryone.map((e) => [e.itemGuid, e.from, e.feedUrl, !!e.listed])).toEqual([['unknown', 'note', 'https://feeds.example.com/bbbb', true]]);
     expect(home.shownFriends.map((e) => [e.itemGuid, e.from])).toEqual([['ep-2', 'index']]);
+  });
+
+  it('six library feeds share a show guid, the second says no (to the show, or to the episode): both rows leave it out, however many feeds are kept', async () => {
+    const feeds = Array.from({ length: 6 }, (_, i) => show(SHOW_A, `https://f${i}.example.com/feed`));
+    const local = library(...feeds.map((f, i) => ({ show: f, guid: SHOW_A, episodes: i < 2 ? [ep(f, 'ep-1')] : [] })));
+    for (const level of ['show', 'episode'] as const) {
+      const s = setup({ canResolve: () => false, local, ...(level === 'episode' ? { episodeOff: (feed: string, item: string) => feed === feeds[1]!.key && item === 'ep-1' } : {}) });
+      if (level === 'show') s.saidNo.add(feeds[1]!.key);
+      await s.home.refresh();
+      expect(s.home.shownEveryone.map((e) => e.itemGuid)).not.toContain('ep-1');
+      expect(s.home.shownFriends.map((e) => e.itemGuid)).not.toContain('ep-1');
+    }
+  });
+
+  it('five library feeds share a show guid, the first opted out: its dozen newer episodes don’t crowd out an older one that can be shown', async () => {
+    const denied = Array.from({ length: MAX_ACTIVITY }, (_, i) => note(people[i % 4]!, SHOW_B, `b-${i}`, NOW - i));
+    const ours = note(people[1]!, SHOW_A, 'ep-1', NOW - 900);
+    const a = show(SHOW_A), bs = Array.from({ length: 5 }, (_, i) => show(SHOW_B, `https://b${i}.example.com/feed`));
+    const local = library({ show: a, guid: SHOW_A, episodes: [ep(a, 'ep-1')] }, ...bs.map((b) => ({ show: b, guid: SHOW_B, episodes: [] })));
+    for (const index of [false, true]) {
+      const resolve = vi.fn(async () => null);
+      const s = setup({ pubkey: () => null, canResolve: () => index, resolve, reader: new FakeReader((f) => (f[0]!.kinds!.includes(0) ? [] : [...denied, ours])), local });
+      s.saidNo.add(bs[0]!.key);
+      await s.home.refresh();
+      expect(s.home.shownEveryone.map((e) => [e.itemGuid, e.from])).toEqual([['ep-1', 'local']]);
+      expect(resolve).not.toHaveBeenCalled();
+    }
+  });
+
+  it('an open note is checked against the library at every refresh, even when no relay sends it again', async () => {
+    for (const level of ['show', 'episode'] as const) {
+      let shows: LocalShow[] = [];
+      let sendIt = true;
+      const offEp = new Set<string>();
+      const reader = new FakeReader((f) => {
+        if (f[0]!.kinds!.includes(3)) return [finalizeEvent({ kind: 3, created_at: NOW - 60, tags: [['p', FRIEND]], content: '' }, ME)];
+        if (f[0]!.kinds!.includes(0)) return [];
+        return sendIt ? [note(friend, SHOW_A, 'ep-1', NOW - 30)] : [];
+      });
+      const s = setup({ reader, canResolve: () => false, local: () => localFinder(shows), episodeOff: (feed, item) => offEp.has(`${feed} ${item}`) });
+      await s.home.refresh();
+      const [friendNote] = s.home.shownFriends; // ep-1 on show A: no feed known
+      expect(friendNote!.feedUrl).toBe('');
+      const release = s.home.holdOpen(friendNote!); // as its dialog does
+      const open = watch(() => s.home.stillShown(friendNote!, MY_KEY));
+      expect(open.value).toBe(true);
+      const mine = show(SHOW_A);
+      shows = [{ show: mine, guid: SHOW_A, episodes: [] }];
+      if (level === 'show') s.saidNo.add(mine.key); else offEp.add(`${mine.key} ep-1`);
+      sendIt = false; // the relays don't send that note this time
+      await s.home.refresh(true);
+      expect(open.value).toBe(false);
+      open.stop();
+      release();
+    }
+  });
+
+  it('profiles are asked for only for the cards that will be shown: none for notes left out', async () => {
+    const { home, reader } = setup({ pubkey: () => null, resolve: vi.fn(async () => null) }); // nothing named: every note unchecked
+    await home.refresh();
+    expect(home.shownEveryone).toEqual([]);
+    expect(reader.asked.some((q) => q.filters.some((f) => f.kinds?.includes(0)))).toBe(false);
   });
 
   it('a card the library named carries the library’s own episode and show (OK opens those)', async () => {

@@ -414,7 +414,11 @@ an episode is named. An episode whose feed says no is left out (also one whose f
 its card is opened, says so: it isn't opened, a short message says why, and its card goes), and
 so is a show whose feed said no when the TV last read it. That includes the notes no one could name on a show whose
 `podcast:guid` the library or Podcast Index has matched to that feed since the app started,
-and a note opened before that match: it closes once the match shows a no for its show or episode.
+and a note opened before that match: it closes once the match shows a no for its show or episode
+(an open note's show is looked up in the library at every refresh, even if no relay sends the
+note again). A no read from any feed a show guid is matched to, by the library or Podcast
+Index, is remembered for that show (or episode) until the app restarts, however many feeds
+share the guid. Names and pictures are asked for only for the cards that are shown.
 
 A note on a show the TV has never matched to a feed can't be checked against its publisher's
 no. **On Nostr now** (strangers) leaves such notes out: it shows only what could be checked,

@@ -14,6 +14,8 @@ import { nostrHome } from './nostr-home.ts';
  */
 export function holdWhileShown(dialog: () => Dialog, from: () => NostrFrom | undefined): { readonly allowed: boolean } {
   const allowed = $derived.by(() => { const f = from(); return !f || nostrHome.stillShown(f.episode, f.account); });
+  // While open, every refresh re-checks its show against the library (even if no relay sends it again).
+  $effect(() => { const f = from(); if (f) return nostrHome.holdOpen(f.episode); });
   // Closed once only: until the browser has gone back the dialog is still in the router's list,
   // and the effect may run again (allowed flipping back and forth), which would go back twice.
   let closing = false;

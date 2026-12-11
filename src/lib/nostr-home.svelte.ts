@@ -8,11 +8,11 @@
  * A show whose publisher said no to comments is left out of both rows, as soon as the TV knows. Asked at most every few minutes,
  * each time within one deadline; comments switched off asks nothing and shows neither row.
  */
-import { SvelteMap } from 'svelte/reactivity';
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { UNTITLED_EPISODE, type GuidEpisode } from '../../shared/api.ts';
 import { fetchActivity, fetchFollows, MAX_ACTIVITY, type Activity } from './nostr/activity.ts';
 import { addAuthors, shortKey, type Author, type RelayReader } from './nostr/comments.ts';
-import type { LocalFinder, LocalHit } from './nostr-local.ts';
+import { episodeKey, type LocalFinder, type LocalHit } from './nostr-local.ts';
 import type { Episode, Show } from './types.ts';
 
 export interface NostrPerson { pubkey: string; author: Author }
@@ -137,6 +137,16 @@ export class NostrHome {
    * its notes no one could name. Reactive: a dialog open on one of those notes sees a new match at once.
    */
   #feedsOf = new SvelteMap<string, KnownShow[]>();
+  /**
+   * Sticky: show guids, and episodes (episodeKey), that any feed the TV matched them to said no
+   * for, as read when it was matched (library or Podcast Index). Kept apart from #feedsOf, which
+   * keeps only a few feeds per show, so no denial is ever forgotten for want of room. Only grows,
+   * for as long as the app runs. Reactive, like #feedsOf, for open notes.
+   */
+  #deniedShows = new SvelteSet<string>();
+  #deniedEpisodes = new SvelteSet<string>();
+  /** Cards open in a dialog now (holdOpen): re-checked against the library at every refresh. */
+  #open = new Set<NostrEpisode>();
 
   constructor(deps: NostrHomeDeps) {
     this.#deps = deps;
@@ -170,9 +180,28 @@ export class NostrHome {
     return !!account && this.#deps.pubkey() === account && this.friendsOf === account;
   }
 
-  /** Left out of this row: its publisher said no, or (SHOW_UNMAPPED_NOTES off for the row) it is a note whose show no feed is known for. */
+  /**
+   * A card open in a dialog: every refresh re-checks its show (and episode) against the library,
+   * even when no relay sends its note again. Returns the call that stops it (the dialog closing).
+   */
+  holdOpen(e: NostrEpisode): () => void {
+    this.#open.add(e);
+    return () => { this.#open.delete(e); };
+  }
+
+  /**
+   * Left out of this row: a denial known for its show or episode (sticky), its publisher saying no
+   * now, or (SHOW_UNMAPPED_NOTES off for the row) a note whose show no feed is known for.
+   */
   #withheld(e: NostrEpisode, which: NostrRow): boolean {
-    return this.#saidNo(e) || this.#episodeSaysNo(e) || (!this.#unmappedShown(which) && this.#unmapped(e));
+    return this.#deniedShows.has(e.showGuid.toLowerCase()) || this.#deniedEpisodes.has(episodeKey(e.showGuid, e.itemGuid))
+      || this.#saidNo(e) || this.#episodeSaysNo(e) || (!this.#unmappedShown(which) && this.#unmapped(e));
+  }
+
+  /** A feed `showGuid` (and `itemGuid`, if given) was matched to: any no it says now is kept for good. */
+  #noteDenials(showGuid: string, feedUrl: string, itemGuid?: string): void {
+    if (this.#deps.publisherOff(feedUrl)) this.#deniedShows.add(showGuid.toLowerCase());
+    if (itemGuid !== undefined && (this.#deps.episodeOff?.(feedUrl, itemGuid) ?? false)) this.#deniedEpisodes.add(episodeKey(showGuid, itemGuid));
   }
 
   #unmappedShown(which: NostrRow): boolean {
@@ -205,13 +234,17 @@ export class NostrHome {
   }
 
   /**
-   * Remember every show the library has by this guid (not just the one a card is named from):
-   * row and dialog checks then see a no from any of them, an open note's included.
+   * Every show the library has by this guid (not just the one a card is named from): each one's
+   * no (and, given `itemGuid`, its no to that episode) is kept for good, and the show remembered,
+   * so row and dialog checks see it, an open note's included.
    */
-  #learnLibrary(showGuid: string, find: LocalFinder | null): void {
+  #learnLibrary(showGuid: string, find: LocalFinder | null, itemGuid?: string): void {
     let shows: Show[] = [];
     try { shows = find?.shows(showGuid) ?? []; } catch { /* the library can't be read: nothing learnt from it */ }
-    for (const s of shows) this.#knowFeed(showGuid, { feedUrl: s.key, title: s.title, image: s.image, listed: false });
+    for (const s of shows) {
+      this.#noteDenials(showGuid, s.key, itemGuid);
+      this.#knowFeed(showGuid, { feedUrl: s.key, title: s.title, image: s.image, listed: false });
+    }
   }
 
   #knowFeed(showGuid: string, show: KnownShow): void {
@@ -240,7 +273,7 @@ export class NostrHome {
       // already open on this show (whose card had no feed).
       this.#learnLibrary(guid, find);
       const known = this.#feedsOf.get(guid) ?? [];
-      if (known.some((s) => this.#deps.publisherOff(s.feedUrl))) return false;
+      if (this.#deniedShows.has(guid.toLowerCase()) || known.some((s) => this.#deps.publisherOff(s.feedUrl))) return false;
       return !knownOnly || known.length > 0;
     };
   }
@@ -288,17 +321,32 @@ export class NostrHome {
     try {
       const relays = this.#deps.readRelays();
       const seconds = Math.floor(this.#now() / 1000);
-      const everyone = this.#everyoneRow(relays, seconds, signal);
-      const friends = me ? this.#friendsRow(me, seconds, signal) : Promise.resolve(null);
+      const find = this.#local();
+      // A note open now is checked against the library whether or not a relay sends it again.
+      for (const e of this.#open) this.#learnLibrary(e.showGuid, find, e.itemGuid);
+      const everyone = this.#row(fetchActivity({ relays, reader: this.#deps.reader, now: seconds, signal, wanted: this.#wanted('everyone', find) }), signal, find);
+      const friends = me ? this.#friendsRow(me, seconds, signal, find) : Promise.resolve(null);
       const [all, mine] = await Promise.allSettled([everyone, friends]);
       if (signal.aborted && this.#running !== controller) return; // called off: another refresh, or Home gone
+      // Both rows' lookups are done: a show either one matched goes on both rows' notes, so a note
+      // in both opens the same show whichever row finished first; only then is each row cut.
+      const shownAll = all.status === 'fulfilled' ? this.#finish(all.value, 'everyone') : null;
+      const shownMine = mine.status === 'fulfilled' && mine.value ? this.#finish(mine.value, 'friends') : null;
+      // Who: names and pictures (their own profiles, as for comments) of the cards that will be
+      // shown, and only those. On Nostr now: the notes shown as notes (a named episode shows a
+      // count), from its relays; From people you follow: who wrote each, from your relays only.
+      if (!signal.aborted) {
+        await Promise.all([
+          shownAll ? this.#names(shownAll.map((e) => (e.from === 'note' ? e.note?.who : undefined)), relays, seconds, signal) : undefined,
+          shownMine ? this.#names(shownMine.flatMap((e) => [e.people[0], e.note?.who]), this.#deps.accountRelays(), seconds, signal) : undefined,
+        ]);
+        if (signal.aborted && this.#running !== controller) return;
+      }
       // Cut short by the deadline: what was found by then is kept (the library's matches, the
       // notes), but it isn't taken as fresh, so the next refresh asks again.
       const cutShort = signal.aborted;
-      // Both rows' lookups are done: a show either one matched goes on both rows' notes, so a note
-      // in both opens the same show whichever row finished first; only then is each row cut.
-      if (all.status === 'fulfilled') this.everyone = this.#finish(all.value, 'everyone');
-      if (mine.status === 'fulfilled' && mine.value && me === this.#deps.pubkey()) { this.friends = this.#finish(mine.value, 'friends'); this.friendsOf = me; }
+      if (shownAll) this.everyone = shownAll;
+      if (shownMine && me === this.#deps.pubkey()) { this.friends = shownMine; this.friendsOf = me; }
       // Asked again sooner if neither row came, or either was cut short.
       if (!cutShort && (all.status === 'fulfilled' || mine.status === 'fulfilled')) { this.#at = this.#now(); this.#atFor = me; }
     } finally {
@@ -319,27 +367,13 @@ export class NostrHome {
    * Everything about who you follow (the list, their notes, their profiles) is asked only of the
    * configured relays: never Fountain's, which is read for episode comments and "On Nostr now" alone.
    */
-  async #friendsRow(me: string, now: number, signal: AbortSignal): Promise<NostrEpisode[]> {
+  async #friendsRow(me: string, now: number, signal: AbortSignal, find: LocalFinder | null): Promise<NostrEpisode[]> {
     const relays = this.#deps.accountRelays();
     if (!relays.length) return [];
     const follows = await fetchFollows(me, { relays, reader: this.#deps.reader, now, signal });
     signal.throwIfAborted();
     if (!follows.length) return [];
-    const find = this.#local();
-    const row = await this.#row(fetchActivity({ relays, reader: this.#deps.reader, now, signal, authors: follows, wanted: this.#wanted('friends', find) }), signal, find);
-    if (signal.aborted) return row; // the deadline: what was found, without names
-    // Who: names and pictures of the people shown (their own profiles), as for comments.
-    await this.#names(row.flatMap((e) => [e.people[0], e.note?.who]), relays, now, signal);
-    return row;
-  }
-
-  /** On Nostr now: the names asked for are only those of the notes shown as notes (a named episode shows a count). */
-  async #everyoneRow(relays: string[], now: number, signal: AbortSignal): Promise<NostrEpisode[]> {
-    const find = this.#local();
-    const row = await this.#row(fetchActivity({ relays, reader: this.#deps.reader, now, signal, wanted: this.#wanted('everyone', find) }), signal, find);
-    if (signal.aborted) return row; // the deadline: what was found, without names
-    await this.#names(row.map((e) => (e.from === 'note' ? e.note?.who : undefined)), relays, now, signal);
-    return row;
+    return this.#row(fetchActivity({ relays, reader: this.#deps.reader, now, signal, authors: follows, wanted: this.#wanted('friends', find) }), signal, find);
   }
 
   async #names(people: (NostrPerson | undefined)[], relays: string[], now: number, signal: AbortSignal): Promise<void> {
@@ -374,8 +408,8 @@ export class NostrHome {
         };
         let held: LocalHit | null = null;
         try { held = find?.(a.showGuid, a.itemGuid) ?? null; } catch { /* not named here */ }
+        this.#learnLibrary(a.showGuid, find, a.itemGuid);
         if (held) this.#knowFeed(a.showGuid, { feedUrl: held.show.key, title: held.show.title, image: held.show.image, listed: false });
-        this.#learnLibrary(a.showGuid, find);
         if (held && (held.episode?.commentsOff || this.#deps.publisherOff(held.show.key))) continue;
         // An episode the feed gave no title names nothing: the card is the note.
         const localTitle = realTitle(held?.episode);
@@ -386,7 +420,10 @@ export class NostrHome {
         if (canResolve && !signal.aborted) {
           try {
             const hit = await this.#deps.resolve(a.showGuid, a.itemGuid, signal);
-            if (hit) this.#knowFeed(a.showGuid, { feedUrl: hit.show.feedUrl, title: hit.show.title, image: hit.show.image, listed: true });
+            if (hit) {
+              this.#noteDenials(a.showGuid, hit.show.feedUrl, a.itemGuid);
+              this.#knowFeed(a.showGuid, { feedUrl: hit.show.feedUrl, title: hit.show.title, image: hit.show.image, listed: true });
+            }
             if (hit && this.#deps.publisherOff(hit.show.feedUrl)) continue;
             const title = realTitle(hit?.episode);
             if (hit && title) {
