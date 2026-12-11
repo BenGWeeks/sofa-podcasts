@@ -670,6 +670,8 @@ describe('the rows', () => {
     expect(escapeBareAmpersands('well-formed &amp; unchanged')).toBe('well-formed &amp; unchanged');
     // XML's name grammar: "_", ":" or a letter of any script first; marks, digits, "-", ".", "·" after.
     expect(escapeBareAmpersands('&_share; &:x; &é; &日本; &a·b; &e\u0301t; &-x; &.x; &·x; &0x;')).toBe('&_share; &:x; &é; &日本; &a·b; &e\u0301t; &amp;-x; &amp;.x; &amp;·x; &amp;0x;');
+    // Exactly XML 1.0's ranges: an Arabic-Indic digit (U+0662) is a NameChar; "×" (U+00D7) and "÷" (U+00F7) are in no range, nor is U+2000.
+    expect(escapeBareAmpersands('&حصة٢; &x\u{10000}; &a×b; &a÷; &\u2000;')).toBe('&حصة٢; &x\u{10000}; &amp;a×b; &amp;a÷; &amp;\u2000;');
   });
 
   it('the ampersand escaper is linear: a megabyte of “&”, of “&a”, of unclosed CDATA, of comments before a far CDATA', async () => {

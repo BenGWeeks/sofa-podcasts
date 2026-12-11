@@ -64,12 +64,15 @@ export function declareMissingPrefixes(source: string): string {
   return source.replace(/<(rss|opml|feed|rdf:RDF)\b/, (m) => m + decls);
 }
 
+/** XML 1.0's NameStartChar, exactly (the spec's production [4]). */
+const NAME_START = ':A-Z_a-z\\xC0-\\xD6\\xD8-\\xF6\\xF8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\u{10000}-\\u{EFFFF}';
+/** XML 1.0's NameChar, exactly (production [4a]). */
+const NAME_CHAR = `${NAME_START}\\-.0-9\\xB7\\u0300-\\u036F\\u203F-\\u2040`;
 /**
- * An "&" that starts no entity (&name; &#123; &#x1F;). A name as XML has it: a letter (any
- * script), "_" or ":", then letters, marks, digits, "-", ".", "_", ":" or "·" (so a feed's own
- * declared &_share; is kept, and a split that is one stays what it says).
+ * An "&" that starts no entity (&name; &#123; &#x1F;), a name being any XML allows (so a feed's
+ * own declared &_share; or &حصة٢; is kept, and a split that is one stays what it says).
  */
-const BARE_AMPERSAND = /&(?!(?:[:A-Z_a-z\p{L}][-.0-9:\w·\p{L}\p{M}]*|#\d+|#x[0-9A-Fa-f]+);)/gu;
+const BARE_AMPERSAND = new RegExp(`&(?!(?:[${NAME_START}][${NAME_CHAR}]*|#\\d+|#x[0-9A-Fa-f]+);)`, 'gu');
 
 /**
  * Every "&" that starts no entity written as "&amp;": the commonest reason a feed isn't

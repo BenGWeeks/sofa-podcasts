@@ -128,13 +128,25 @@ describe('the episode’s payment details, read strictly', () => {
     expect(boost.found && splits(boost.value)).toEqual(want);
   });
 
-  it('a declared entity (split="&_share;") beside a bare & (“Tom & Jerry”): the & escaped, the entity kept, so still 75/25 on the show page and in Boost', () => {
+  it('a declared entity (split="&_share;") beside a bare & (“Tom & Jerry”): the show page escapes the & and keeps the entity (75/25); Boost never repairs a feed that declares entities: nothing is paid', () => {
     const shares = `<podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Guest" type="lnaddress" address="guest@pay.example.com" split="&_share;"/><podcast:valueRecipient name="Producer" type="lnaddress" address="producer@pay.example.com" split="25"/></podcast:value>`;
     const xml = feed(item('interview', shares), { title: 'Tom & Jerry' }).replace('<rss ', '<!DOCTYPE rss [<!ENTITY _share "75">]><rss ');
     const splits = (v: { recipients: { address: string; split: number }[] } | undefined) => v?.recipients.map((r) => [r.address, r.split]);
-    const want = [['guest@pay.example.com', 75], ['producer@pay.example.com', 25]];
+    expect(splits(parseFeed(xml, FEED_URL).episodes[0]?.value)).toEqual([['guest@pay.example.com', 75], ['producer@pay.example.com', 25]]);
+    expect(paymentDetails(xml, opened('interview'))).toEqual({ found: false, reason: 'not-xml' });
+    expect(paymentDetails(xml.replace('<!ENTITY', '<!entity'), opened('interview'))).toEqual({ found: false, reason: 'not-xml' });
+  });
+
+  it('GPT’s replay: entities named in Arabic (&حصة; 25 for the host, &حصة٢; 75 for the guest, an Arabic-Indic digit in it) beside “Tom & Jerry”: Boost pays nothing; the show page keeps 25/75', () => {
+    const shares = `<podcast:value type="lightning" method="lnaddress"><podcast:valueRecipient name="Host" type="lnaddress" address="host@pay.example.com" split="&حصة;"/><podcast:valueRecipient name="Guest" type="lnaddress" address="guest@pay.example.com" split="&حصة٢;"/></podcast:value>`;
+    const declared = (title: string) => feed(item('interview', shares), { title }).replace('<rss ', '<!DOCTYPE rss [<!ENTITY حصة "25"><!ENTITY حصة٢ "75">]><rss ');
+    const splits = (v: { recipients: { address: string; split: number }[] } | undefined) => v?.recipients.map((r) => [r.address, r.split]);
+    const want = [['host@pay.example.com', 25], ['guest@pay.example.com', 75]];
+    const xml = declared('Tom & Jerry');
+    expect(paymentDetails(xml, opened('interview'))).toEqual({ found: false, reason: 'not-xml' });
     expect(splits(parseFeed(xml, FEED_URL).episodes[0]?.value)).toEqual(want);
-    const boost = paymentDetails(xml, opened('interview'));
+    // Well-formed (“Tom &amp; Jerry”): read as received, in Boost too.
+    const boost = paymentDetails(declared('Tom &amp; Jerry'), opened('interview'));
     expect(boost.found && splits(boost.value)).toEqual(want);
   });
 

@@ -205,9 +205,10 @@ there is no budget for this: every payment is approved on the phone.
     Content-Type field, and fewer header fields than the server collects), decoded strictly. It is then
     parsed as received as XML, so well-formed XML keeps its exact meaning. If it isn't well-formed,
     there is one repair, the same one the show page makes first: an `&` that starts no entity is
-    escaped, and the text is parsed again. Any error then (an undeclared prefix, an entity XML
-    doesn't know, even whitespace before the declaration) and nothing is paid. No HTML recovery,
-    no other repairs.
+    escaped, and the text is parsed again. A feed that declares entities of its own (`<!ENTITY`
+    anywhere) is never repaired: not well-formed, it pays nothing. Any error then (an undeclared
+    prefix, an entity XML doesn't know, even whitespace before the declaration) and nothing is
+    paid. No HTML recovery, no other repairs.
   - Names are exact: `podcast:value` and `podcast:valueRecipient` count only in the namespace
     `https://podcastindex.org/namespace/1.0`, or the GitHub address the spec gave first
     (`https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md`, which older
