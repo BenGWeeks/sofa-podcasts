@@ -419,9 +419,11 @@ and a note opened before that match: it closes once the match shows a no for its
 note again). A no read from any feed a show guid is matched to, by the library or Podcast
 Index, is remembered for that show (or episode) until the app restarts, however many feeds
 share the guid. So is every no any read of a feed finds (the whole show's and each
-episode's, every episode in the feed counted, not only those the TV keeps), by the feed's
+episode's, read from the whole feed as it came: past the episodes the TV keeps, past the
+cut a very large feed gets, and from repeats and items with nothing to play), by the feed's
 address and by the guid notes name the show by (a feed with no `podcast:guid` of its own
-counts through the show guids matched to it), however the read came about (a show page, a
+counts through the show guids matched to it, and every no an address has given goes to a
+guid matched to it later), however the read came about (a show page, a
 card opened from Home, a refresh) and whatever happens next: a later read that no longer has
 the episode, or no longer says no, doesn't bring the card back. Names and pictures are asked for only for
 the people the shown cards display.

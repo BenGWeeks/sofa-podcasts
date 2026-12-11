@@ -231,10 +231,9 @@ export class NostrHome {
     const guids = new Set<string>(isShowGuid(showGuid) ? [showGuid] : []);
     // And by every show guid already matched to this feed (library or Podcast Index).
     for (const [guid, shows] of this.#feedsOf) if (shows.some((s) => s.feedUrl === feedUrl)) guids.add(guid);
-    for (const guid of guids) {
-      if (showOff) this.deny(guid);
-      for (const item of deniedItems) this.deny(guid, item);
-    }
+    // Every no this address has given so far, this read's and earlier ones' (an earlier read may
+    // have said no without a guid, and this one, with it, may no longer have the episode).
+    for (const guid of guids) this.#feedDenialsTo(guid, feedUrl);
   }
 
   /** A show guid matched to a feed: any no read from that feed (by its address) is the guid's too, for good. */

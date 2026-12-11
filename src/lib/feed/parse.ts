@@ -59,6 +59,77 @@ export function trimFeed(xml: string, max = MAX_FEED_CHARS): string {
   return xml.slice(0, first) + xml.slice(from, to) + tail;
 }
 
+/**
+ * CDATA made plain text (its "<" and "&" escaped, so nothing in it reads as a tag) and comments
+ * taken out: one pass, as itemTags. An unclosed one ends the text.
+ */
+function inert(s: string): string {
+  let out = '', at = 0;
+  const open = /<!\[CDATA\[|<!--/g;
+  for (let m = open.exec(s); m; m = open.exec(s)) {
+    out += s.slice(at, m.index);
+    const close = m[0] === '<!--' ? '-->' : ']]>', end = s.indexOf(close, open.lastIndex);
+    if (m[0] !== '<!--') out += s.slice(open.lastIndex, end < 0 ? s.length : end).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    if (end < 0) return out;
+    at = open.lastIndex = end + close.length;
+  }
+  return out + s.slice(at);
+}
+
+/** XML's five named entities and numeric ones, as the parser reads them. */
+const decodeEntities = (s: string): string => s.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(lt|gt|amp|quot|apos));/gi, (whole, hex: string, dec: string, named: string) => {
+  if (named) return ({ lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" } as Record<string, string>)[named.toLowerCase()]!;
+  const code = hex ? parseInt(hex, 16) : Number(dec);
+  return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+});
+
+/** A podcast:socialInteract (any prefix) saying protocol "disabled", in inert text. */
+const OPT_OUT_TAG = /<(?:[\w.-]+:)?socialInteract\b[^>]*>/gi;
+const saysDisabled = (s: string): boolean => [...s.matchAll(OPT_OUT_TAG)].some((m) => /\bprotocol\s*=\s*(["'])\s*disabled\s*\1/i.test(m[0]));
+
+/** Every element called `name` (any prefix), with what is in it, taken out (one pass; an unclosed one ends the text). */
+function withoutElements(s: string, name: string): string {
+  let out = '', at = 0;
+  const open = new RegExp(`<(?:[\\w.-]+:)?${name}[\\s>]`, 'gi'), close = new RegExp(`</(?:[\\w.-]+:)?${name}\\s*>`, 'gi');
+  for (let m = open.exec(s); m; m = open.exec(s)) {
+    out += s.slice(at, m.index);
+    close.lastIndex = open.lastIndex;
+    const c = close.exec(s);
+    if (!c) return out;
+    at = open.lastIndex = c.index + c[0].length;
+  }
+  return out + s.slice(at);
+}
+
+/**
+ * The publisher's explicit no's, read from the whole text as it came, before anything else is
+ * done to it: before a big feed is cut down (trimFeed), before an episode without a playable
+ * enclosure is dropped, and before repeats are merged. `items`: the guid of every <item> whose own
+ * podcast:socialInteract says "disabled" (one with no guid can't be named, and is skipped).
+ * `show`: the channel's own says so (outside every item, a live item's not counted). One pass of
+ * cheap tag scans, whatever the size.
+ */
+export function scanOptOuts(xml: string): { show: boolean; items: string[] } {
+  const { starts, ends } = itemTags(xml);
+  const items: string[] = [];
+  let outside = '', at = 0, e = 0;
+  for (const start of starts) {
+    if (start < at) continue; // inside the item before (not XML a parser would take; skipped)
+    while (e < ends.length && ends[e]! < start) e++;
+    const end = ends[e];
+    if (end === undefined) break;
+    outside += xml.slice(at, start);
+    const item = inert(xml.slice(start, end));
+    const guid = /<guid\b[^>]*>([^<]*)<\/guid\s*>/i.exec(item)?.[1];
+    const named = guid === undefined ? '' : decodeEntities(guid).trim().slice(0, MAX_GUID);
+    if (named && saysDisabled(item)) items.push(named);
+    at = end + '</item>'.length;
+    e++;
+  }
+  outside += xml.slice(at);
+  return { show: saysDisabled(withoutElements(inert(outside), 'liveItem')), items: [...new Set(items)] };
+}
+
 /** "1:02:03", "62:03", "3723" or "3723.5" → seconds. */
 export function parseDuration(value: string): number {
   const v = value.trim();
@@ -195,14 +266,17 @@ export interface ParsedFeed {
   show: Show;
   episodes: Episode[];
   /**
-   * The guids of every episode whose own podcast:socialInteract says no, from all the items read,
-   * not only the MAX_EPISODES kept in `episodes`: a no is honoured whether or not it is shown.
+   * The guids of every episode whose own podcast:socialInteract says no, from every item in the
+   * feed as it came (scanOptOuts), not only the MAX_EPISODES kept in `episodes`: a no is honoured
+   * whether or not the episode is shown, playable or repeated.
    */
   deniedItems?: string[];
 }
 
 /** Parse a feed. `feedUrl` is the address it was subscribed by (the show's key). */
 export function parseFeed(xml: string, feedUrl: string): ParsedFeed {
+  // The publisher's no's first, from the whole feed as it came (see scanOptOuts).
+  const optOuts = scanOptOuts(xml);
   const doc = parseXml(trimFeed(xml));
   const channel = doc.querySelector('channel') ?? doc.getElementsByTagName('channel')[0];
   if (!channel) throw new FeedError('That is not a podcast feed');
@@ -222,15 +296,17 @@ export function parseFeed(xml: string, feedUrl: string): ParsedFeed {
   const value = lightningValue(channel);
   if (value) show.value = value;
   const seen = new Set<string>();
-  if (commentsDisabled(children(channel, 'podcast', 'socialInteract'))) show.commentsOff = true;
-  const all = children(channel, '', 'item')
+  if (commentsDisabled(children(channel, 'podcast', 'socialInteract')) || optOuts.show) show.commentsOff = true;
+  const episodes = children(channel, '', 'item')
     .map((item) => parseItem(item, show, feedUrl))
     .filter((e): e is Episode => {
       if (!e || seen.has(e.id)) return false;
       seen.add(e.id);
       return true;
-    });
-  const deniedItems = all.filter((e) => e.commentsOff).map((e) => e.guid);
-  const episodes = all.sort((a, b) => b.pubDate - a.pubDate).slice(0, MAX_EPISODES);
+    })
+    .sort((a, b) => b.pubDate - a.pubDate)
+    .slice(0, MAX_EPISODES);
+  // Every episode's no, from the scan, and any the parser read that the scan's tag reading didn't.
+  const deniedItems = [...new Set([...optOuts.items, ...episodes.filter((e) => e.commentsOff).map((e) => e.guid)])];
   return { show, episodes, deniedItems };
 }
