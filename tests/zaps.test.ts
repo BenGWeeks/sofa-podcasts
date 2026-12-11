@@ -345,19 +345,28 @@ describe('an address that takes zaps', () => {
 });
 
 /** A made-up address that takes zaps (unless `params` says not), answering NIP-05 for alice, and an honest zap server: a zap's invoice describes the zap request. */
-function zapAddress(o: { params?: Record<string, unknown>; nip05?: unknown; describe?: 'zap' | 'metadata' | 'reserialised'; plainHash?: string; amountOff?: boolean } = {}) {
+function zapAddress(o: {
+  params?: Record<string, unknown>; nip05?: unknown; describe?: 'zap' | 'metadata' | 'reserialised'; plainHash?: string; amountOff?: boolean;
+  /** The zap's invoice only (the one asked for with `nostr`): dated ahead of this PC's clock, or with too little time left. */
+  zapTimeOff?: 'future' | 'expiring';
+  /** Hands out the very same invoice to every callback (a server that ignores `nostr`). */
+  sameInvoice?: boolean;
+} = {}) {
   let last = '';
+  let first: string | undefined;
   const base = fakeAddress({
     now: () => NOW,
     params: { allowsNostr: true, nostrPubkey: RECEIPTS, ...o.params },
     invoice: (good) => {
       const zap = new URL(last).searchParams.get('nostr');
       const amount = o.amountOff ? { amount: '1n' } : {};
-      if (zap && (o.describe ?? 'zap') === 'zap') return { ...good, ...amount, descriptionHash: sha256(zap) };
+      const time = !zap ? {} : o.zapTimeOff === 'future' ? { timestamp: good.timestamp + 60 } : o.zapTimeOff === 'expiring' ? { expiry: 10 } : {};
+      if (zap && (o.describe ?? 'zap') === 'zap') return { ...good, ...amount, ...time, descriptionHash: sha256(zap) };
       // A server that re-serialises the request before hashing it (spaces added).
-      if (zap && o.describe === 'reserialised') return { ...good, ...amount, descriptionHash: sha256(JSON.stringify(JSON.parse(zap), null, 1)) };
-      return { ...good, ...amount, ...(!zap && o.plainHash ? { descriptionHash: o.plainHash } : {}) };
+      if (zap && o.describe === 'reserialised') return { ...good, ...amount, ...time, descriptionHash: sha256(JSON.stringify(JSON.parse(zap), null, 1)) };
+      return { ...good, ...amount, ...time, ...(!zap && o.plainHash ? { descriptionHash: o.plainHash } : {}) };
     },
+    ...(o.sameInvoice ? { answer: (pr: string) => ({ pr: (first ??= pr) }) } : {}),
   });
   const getJson = async (url: string) => {
     last = url;
@@ -396,6 +405,16 @@ describe('the invoice for a zap (LNURL callback)', () => {
     expect(raw).toContain('%20');
     expect(raw).not.toContain('+');
     expect(new URL(url).searchParams.get('amount')).toBe('1000000');
+  });
+  it('the callback’s own `nostr`, `amount` and `comment` (and its fragment) are dropped: each is sent once, as set here', async () => {
+    const a = zapAddress({ params: { callback: 'https://pay.example.com/cb?id=1&nostr=x#frag' } });
+    const zap = signedZap();
+    await requestInvoice(ADDRESS, 1_000_000, 'Great show', a.getJson, () => NOW, zap);
+    const asked = a.urls.filter((u) => new URL(u).pathname === '/cb');
+    expect(asked).toEqual([`https://pay.example.com/cb?id=1&amount=1000000&nostr=${encodeURIComponent(zap)}`]);
+    const b = zapAddress({ params: { callback: 'https://pay.example.com/cb?amount=5&id=1&comment=old&nostr=x&nostr=y#frag' } });
+    await requestInvoice(ADDRESS, 1_000_000, 'Hi', b.getJson, () => NOW);
+    expect(b.urls.filter((u) => new URL(u).pathname === '/cb')).toEqual(['https://pay.example.com/cb?id=1&amount=1000000&comment=Hi']);
   });
   it('a plain boost to an address that takes zaps: the metadata’s hash, as always', async () => {
     const a = zapAddress();
@@ -446,10 +465,37 @@ describe('QR boosts with zaps (QrBoosts): a zap only when everything is there', 
     expect(a.callbacks()).toHaveLength(2);
   });
 
-  it('a zap invoice that fails another check (its amount): not asked again, no code', async () => {
-    const a = zapAddress({ amountOff: true });
-    await expect(ask(boosts(a), signedZap())).rejects.toThrow('The invoice amount does not match');
+  it.each<[string, Parameters<typeof zapAddress>[0], string]>([
+    ['its amount', { amountOff: true }, 'The invoice amount does not match'],
+    ['its amount, and not for the zap', { amountOff: true, describe: 'metadata' }, 'The invoice amount does not match'],
+    ['dated in the future, and not for the zap', { zapTimeOff: 'future', describe: 'metadata' }, 'The recipient’s invoice is dated in the future: check this PC’s clock'],
+    ['too little time left, and not for the zap', { zapTimeOff: 'expiring', describe: 'metadata' }, 'That code had too little time left. Make a new one.'],
+  ])('a zap invoice that fails another check (%s): that error, not asked again, no code', async (_, o, message) => {
+    const a = zapAddress(o);
+    const asked = ask(boosts(a), signedZap());
+    await expect(asked).rejects.toThrow(message);
+    await expect(asked).rejects.not.toBeInstanceOf(ZapNotAccepted);
     expect(a.callbacks()).toHaveLength(1);
+  });
+
+  it('a server that ignores `nostr` and sends the same (metadata-bound) invoice again: refused, no code', async () => {
+    const a = zapAddress({ describe: 'metadata', sameInvoice: true });
+    await expect(ask(boosts(a), signedZap())).rejects.toThrow('The recipient’s server sent the invoice it made for the zap again');
+    // That invoice is bound to the metadata: it would have passed every plain-boost check.
+    expect(decodeInvoice(a.issued[0]!.invoice).descriptionHash).toBe(sha256(metadataFor(ADDRESS)));
+    const [first, second, third] = a.callbacks();
+    expect(first!.has('nostr')).toBe(true);
+    expect(second!.has('nostr')).toBe(false);
+    expect(third).toBeUndefined();
+  });
+
+  it('the plain boost asked for after a refused zap never carries the callback’s own `nostr`', async () => {
+    const a = zapAddress({ describe: 'metadata', params: { callback: 'https://pay.example.com/cb?id=1&nostr=x#frag' } });
+    const got = await ask(boosts(a), signedZap());
+    expect(got.zapRefused).toBe(true);
+    const asked = a.urls.filter((u) => new URL(u).pathname === '/cb');
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toBe('https://pay.example.com/cb?id=1&amount=1000000&comment=Great+show');
   });
 
   it('a zap that went through: zapRefused never said', async () => {

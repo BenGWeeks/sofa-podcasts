@@ -582,17 +582,29 @@ The server accepts the request only in exactly the form the page makes:
 - A valid signature, this amount, the message and a recent whole-second time.
 
 Only then are those exact bytes put in the LNURL callback's `nostr` parameter, percent-encoded
-as NIP-57 has it (a space is `%20`, never `+`), with no comment. The invoice is then checked as
-for any QR boost, except that its description hash must be the SHA-256 of those bytes, not of
-the metadata. If it isn't (the recipient's server re-serialised the request, or ignored it),
-that invoice is dropped, never shown, and the server asks once more for a plain boost: the same
-amount and message rules, and every check a plain boost gets. The QR screen then says "Sent as
-a plain boost: the recipient's server didn't accept the zap." If the phone refuses the zap or
-doesn't answer in time, it goes as a plain boost as before, and the screen adds "To zap, sign
-out and sign in again on your phone" (a signer paired before zaps came was never asked for
-`sign_event:9734`). The code's display time starts when the invoice is asked for, after signing. The QR screen says "Zap" only when the invoice is one. The signer is
-asked for `sign_event:9734` only when `ZAPS` is on. Zap receipts (kind 9735) are not watched
-yet, so the screen never says "Zapped".
+as NIP-57 has it (a space is `%20`, never `+`), with no comment. Any `amount`, `comment` or
+`nostr` already in the callback address the recipient gave is dropped first (and its `#`
+fragment), for a zap and a plain boost alike, so each is sent once, with the value set here. The
+invoice is then checked as for any QR boost (its amount, its timestamp and the time it has
+left), except that its description hash must be the SHA-256 of those bytes, not of the
+metadata. Only an invoice that passes every other check but that one (the recipient's server
+re-serialised the request, or ignored it) leads to a plain boost: that invoice is dropped,
+never shown, and the server asks once more for a plain boost, with the same amount and message
+rules and every check a plain boost gets, and refuses an invoice with the dropped one's payment
+hash (a server that ignored `nostr` and sent the same invoice twice: no code). Any other
+failure, or a server that answers the zap request with an error (`status: 'ERROR'`) or no
+invoice, is an error, with no plain boost asked for: the request was not refused as a zap, it
+failed. The QR screen then says "This code is a plain boost, not a zap: the recipient's server
+didn't accept the zap." If the phone refuses the zap or doesn't answer in time, it goes as a
+plain boost as before, and the screen says "This code is a plain boost: your phone didn't sign
+the zap. If your phone didn't ask you, sign out here on the TV and sign in again, then approve
+on your phone, to allow zaps." (a signer paired before zaps came was never asked for
+`sign_event:9734`). With a message, either note adds "Your message may be shortened or left
+out.": as a plain boost it goes as the invoice's comment, cut to what the recipient allows
+(`commentAllowed`), or left out if it takes none. The code's display time starts when the
+invoice is asked for, after signing. The QR screen says "Zap" only when the invoice is one. The
+signer is asked for `sign_event:9734` only when `ZAPS` is on. Zap receipts (kind 9735) are not
+watched yet, so the screen never says "Zapped".
 
 With `ZAPS` off there is no `/api/qr/zap-target` route, and no zap request is made or passed
 on. The release scan requires `ZAPS = true` and that the app holds the zap target route and the

@@ -87,7 +87,8 @@ export class QrBoosts {
       got = await requestInvoice(recipient.address, sats * 1000, message || undefined, this.#getJson, this.#now, zapRequest);
     } catch (e) {
       if (!(zapRequest && e instanceof ZapNotAccepted)) throw e;
-      got = await requestInvoice(recipient.address, sats * 1000, message || undefined, this.#getJson, this.#now);
+      // Never the invoice just dropped: a server that ignored `nostr` may send the same one again.
+      got = await requestInvoice(recipient.address, sats * 1000, message || undefined, this.#getJson, this.#now, undefined, e.paymentHash);
       zapRefused = true;
     }
     const now = this.#now();

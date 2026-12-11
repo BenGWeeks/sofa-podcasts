@@ -27,7 +27,17 @@ export class LnurlError extends Error {}
  * (its server re-serialised it, or ignored the `nostr` parameter): not used. The caller may ask
  * again for a plain boost (QrBoosts.invoice), which gets every check a plain boost gets.
  */
-export class ZapNotAccepted extends LnurlError {}
+export class ZapNotAccepted extends LnurlError {
+  /** The dropped invoice's payment hash: a plain boost asked for after it must not be that invoice. */
+  readonly paymentHash: string;
+  constructor(message: string, paymentHash: string) {
+    super(message);
+    this.paymentHash = paymentHash;
+  }
+}
+
+/** Set here, never taken from the callback URL the address gave (so each is sent once only). */
+const RESERVED_PARAMS = ['amount', 'comment', 'nostr'] as const;
 
 /** An invoice is not used with less than this left. */
 export const MIN_INVOICE_LIFE_MS = 30_000;
@@ -93,37 +103,50 @@ const https = (value: unknown, what: string): URL => {
 /**
  * `zapRequest`: a zap request JSON already checked (zap.ts). Used only if the address takes zaps;
  * otherwise this is a plain request (with the comment), and `zap` is false.
+ * `refusedPaymentHash`: the payment hash of an invoice already dropped (ZapNotAccepted). An
+ * invoice with that payment hash is refused, so a server that ignores `nostr` and hands back the
+ * same invoice can't get it shown.
  */
-export async function requestInvoice(address: string, amountMsats: number, comment: string | undefined, getJson: JsonFetch, now: () => number = Date.now, zapRequest?: string): Promise<LnurlInvoice> {
+export async function requestInvoice(address: string, amountMsats: number, comment: string | undefined, getJson: JsonFetch, now: () => number = Date.now, zapRequest?: string, refusedPaymentHash?: string): Promise<LnurlInvoice> {
   const { raw: params, callback, min, max, metadata } = await readPayParams(address, getJson);
   if (!(amountMsats >= min && amountMsats <= max)) {
     throw new LnurlError(`This recipient takes ${Math.ceil(min / 1000).toLocaleString('en')} to ${Math.floor(max / 1000).toLocaleString('en')} sats`);
   }
   checkMetadataIdentity(metadata, address);
+  // The callback the address gave may already carry any of these: dropped, so only the values set
+  // here are sent (one of each), and a plain request never carries a `nostr` from anywhere.
+  for (const name of RESERVED_PARAMS) callback.searchParams.delete(name);
+  callback.hash = '';
   callback.searchParams.set('amount', String(amountMsats));
   const zap = !!zapRequest && zapReceiptKey(params) !== null;
   const allowed = Math.max(0, Math.floor(Number(params.commentAllowed) || 0));
   if (!zap && comment && allowed > 0) callback.searchParams.set('comment', comment.slice(0, allowed));
-  callback.hash = '';
   // The zap request percent-encoded as NIP-57 has it (encodeURIComponent: a space is %20, never
-  // the form encoding's '+', which a server may read back as a plus).
-  const href = zap ? `${callback.href}${callback.search ? '&' : '?'}nostr=${encodeURIComponent(zapRequest!)}` : callback.href;
+  // the form encoding's '+', which a server may read back as a plus). `amount` is always in the
+  // query by now, so it is appended with '&'.
+  const href = zap ? `${callback.href}&nostr=${encodeURIComponent(zapRequest!)}` : callback.href;
   const answer = await getJson(href) as Record<string, unknown>;
+  // A server that answers a zap request with an error (or no invoice) is not asked again as a
+  // plain boost: only an invoice that isn't for the zap is (ZapNotAccepted, below).
   if (!answer || typeof answer !== 'object' || answer.status === 'ERROR' || typeof answer.pr !== 'string') throw new LnurlError('The Lightning address gave no invoice');
   let decoded: DecodedInvoice;
   try { decoded = decodeInvoice(answer.pr); } catch (e) { throw new LnurlError(e instanceof InvoiceError ? e.message : 'The invoice could not be read'); }
+  if (refusedPaymentHash !== undefined && decoded.paymentHash === refusedPaymentHash) throw new LnurlError('The recipient’s server sent the invoice it made for the zap again');
   if (decoded.amountMsats !== amountMsats) throw new LnurlError('The invoice amount does not match');
-  // A zap's invoice describes the zap request (NIP-57); any other, the metadata (LUD-06).
-  const described = createHash('sha256').update(zap ? zapRequest! : metadata, 'utf8').digest('hex');
-  if (decoded.descriptionHash !== described) {
-    if (zap) throw new ZapNotAccepted('The invoice is not for this zap (its description hash does not match)');
-    throw new LnurlError('The invoice is not for this Lightning address (its description hash does not match)');
-  }
   // Dated more than a few seconds ahead of this PC's clock: one of the two clocks is wrong, so how
   // long it has left can't be worked out. Not used.
   if (decoded.timestamp * 1000 > now() + MAX_FUTURE_MS) throw new LnurlError('The recipient’s invoice is dated in the future: check this PC’s clock');
   const expiresAt = (decoded.timestamp + (decoded.expirySeconds ?? DEFAULT_EXPIRY_SECONDS)) * 1000;
   if (expiresAt - now() < MIN_INVOICE_LIFE_MS) throw new LnurlError('That code had too little time left. Make a new one.');
+  // Last, once every other check has passed: a zap's invoice describes the zap request (NIP-57);
+  // any other, the metadata (LUD-06). Only a zap invoice that is good in every other way but this
+  // is ZapNotAccepted (which the caller may follow with a plain boost); anything else wrong with
+  // it is a plain error, not asked again.
+  const described = createHash('sha256').update(zap ? zapRequest! : metadata, 'utf8').digest('hex');
+  if (decoded.descriptionHash !== described) {
+    if (zap) throw new ZapNotAccepted('The invoice is not for this zap (its description hash does not match)', decoded.paymentHash);
+    throw new LnurlError('The invoice is not for this Lightning address (its description hash does not match)');
+  }
   const result: LnurlInvoice = { invoice: answer.pr, decoded, expiresAt, zap };
   // Only an https verify address is asked; any other is ignored (the TV then can't say it was paid).
   if (typeof answer.verify === 'string') { try { result.verify = https(answer.verify, 'verify address').href; } catch { /* not asked */ } }
