@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Filter } from 'nostr-tools/filter';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
-import { ACTIVITY_WINDOW_S, MAX_ACTIVITY, MAX_FOLLOWS, aboutEpisode, activityFilters, fetchActivity, fetchFollows, onlyLinks, podcastNote } from '../src/lib/nostr/activity.ts';
+import { ACTIVITY_WINDOW_S, MAX_ACTIVITY, MAX_FOLLOWS, aboutEpisode, activityFilters, fetchActivity, fetchFollows, nothingToRead, podcastNote } from '../src/lib/nostr/activity.ts';
 import { NOSTR_HOME_DEADLINE_MS, NostrHome, ROW_SIZE, SHOW_UNMAPPED_NOTES, realTitle, type NostrHomeDeps } from '../src/lib/nostr-home.svelte.ts';
 import { localFinder, sameItemGuid, type LocalShow } from '../src/lib/nostr-local.ts';
 import { watch } from './watch.svelte.ts';
@@ -92,18 +92,24 @@ describe('notes about episodes', () => {
     expect([sameItemGuid('ep-1', 'ep-1'), sameItemGuid('ep-1', 'EP-1'), sameItemGuid(SHOW_A, SHOW_A.toUpperCase())]).toEqual([true, false, true]);
   });
 
-  it('“only links” is one pass over the text: a long run of link starts with a word after it is quick (no backtracking)', () => {
+  it('“nothing to read” is one pass over the text: a long run of link starts with a word after it is quick (no backtracking)', () => {
     const t = performance.now();
-    expect(onlyLinks(`${'https://'.repeat(5000)} x`)).toBe(false);
-    expect(onlyLinks('https://'.repeat(5000))).toBe(true);
+    expect(nothingToRead(`${'https://'.repeat(5000)} x`)).toBe(false);
+    expect(nothingToRead('https://'.repeat(5000))).toBe(true);
     expect(performance.now() - t).toBeLessThan(50);
   });
 
-  it('“only links” reads past invisible characters: a link behind a zero-width space is still only a link', async () => {
-    expect([onlyLinks('\u200bhttps://example.com/a'), onlyLinks('https://a.example \u200b\ufeff nostr:npub1x\n'), onlyLinks('\u200b'), onlyLinks(''), onlyLinks('see https://a.example'), onlyLinks('HTTPS://A.EXAMPLE')]).toEqual([true, true, false, false, false, true]);
-    const hidden = finalizeEvent({ kind: 1, created_at: NOW - 10, tags: [['k', 'podcast:item:guid'], ['i', 'podcast:item:guid:ep-1'], ['i', `podcast:guid:${SHOW_A}`]], content: '\u200bhttps://example.com/a' }, people[0]!);
-    const [got] = await fetchActivity({ relays: ['wss://a'], reader: new FakeReader(() => [hidden]), now: NOW });
-    expect([got!.count, got!.note]).toEqual([1, undefined]);
+  it('“nothing to read” judges what the card shows: invisible and control characters out, no words at all counts', async () => {
+    expect([
+      nothingToRead('\u200bhttps://example.com/a'), // a zero-width space in front of a link
+      nothingToRead('https://a.example \u200b\ufeff nostr:npub1x\n'),
+      nothingToRead('https://exa\u0007mple.com/a'), // a control character inside a link: shown as one link
+      nothingToRead('\u200d'), nothingToRead('\u200b'), nothingToRead(''), // no words at all
+      nothingToRead('see https://a.example'), nothingToRead('HTTPS://A.EXAMPLE'), nothingToRead('a\u0007b'),
+    ]).toEqual([true, true, true, true, true, true, false, true, false]);
+    const say = (content: string, item: string) => finalizeEvent({ kind: 1, created_at: NOW - 10, tags: [['k', 'podcast:item:guid'], ['i', `podcast:item:guid:${item}`], ['i', `podcast:guid:${SHOW_A}`]], content }, people[0]!);
+    const got = await fetchActivity({ relays: ['wss://a'], reader: new FakeReader(() => [say('\u200bhttps://example.com/a', 'ep-1'), say('https://exa\u0007mple.com/a', 'ep-2'), say('\u200d', 'ep-3')]), now: NOW });
+    expect(got.map((a) => [a.itemGuid, a.count, a.note])).toEqual([['ep-1', 1, undefined], ['ep-2', 1, undefined], ['ep-3', 1, undefined]]);
   });
 
   it('only wanted shows count, before the cap and before any signature is checked', async () => {
@@ -606,6 +612,53 @@ describe('the rows', () => {
     const inFriends = home.shownFriends.find((e) => e.itemGuid === 'unknown')!;
     expect([inEveryone.feedUrl, inEveryone.showTitle, !!inEveryone.listed]).toEqual(['https://feeds.example.com/bbbb', 'Show bbbb', true]);
     expect([inFriends.feedUrl, inFriends.showTitle, !!inFriends.listed]).toEqual([inEveryone.feedUrl, inEveryone.showTitle, true]);
+  });
+
+  it('two library feeds with the same show and episode guids, the second saying no to the episode: both rows leave it out', async () => {
+    const first = show(SHOW_A, 'https://one.example.com/feed'), second = show(SHOW_A, 'https://two.example.com/feed');
+    const { home } = setup({
+      canResolve: () => false,
+      local: library({ show: first, guid: SHOW_A, episodes: [ep(first, 'ep-1')] }, { show: second, guid: SHOW_A, episodes: [ep(second, 'ep-1')] }),
+      episodeOff: (feed, item) => feed === second.key && item === 'ep-1',
+    });
+    await home.refresh();
+    expect(home.shownEveryone.map((e) => e.itemGuid)).not.toContain('ep-1');
+    expect(home.shownFriends.map((e) => e.itemGuid)).not.toContain('ep-1');
+  });
+
+  it('an open follows note closes when the library comes to have its show, and that show’s publisher said no', async () => {
+    let shows: LocalShow[] = [];
+    const s = setup({ canResolve: () => false, local: () => localFinder(shows) });
+    await s.home.refresh();
+    const [friendNote] = s.home.shownFriends; // ep-1 on show A: no feed known
+    expect([friendNote!.itemGuid, friendNote!.feedUrl]).toEqual(['ep-1', '']);
+    const open = watch(() => s.home.stillShown(friendNote!, MY_KEY));
+    expect(open.value).toBe(true);
+    const mine = show(SHOW_A);
+    shows = [{ show: mine, guid: SHOW_A, episodes: [] }];
+    s.saidNo.add(mine.key);
+    await s.home.refresh(true); // the denial is found before the cap: the match is remembered all the same
+    expect(open.value).toBe(false);
+    open.stop();
+  });
+
+  it('a note in On Nostr now that only the friends row’s (slower) lookup matches to a feed: kept, and shown with that show', async () => {
+    const stranger = note(people[1]!, SHOW_B, 'unknown', NOW - 30); // On Nostr now only; no one can name it
+    const named = note(friend, SHOW_B, 'ep-2', NOW - 60); // the friends row's: its slow lookup matches show B
+    const reader = new FakeReader((f) => {
+      if (f[0]!.kinds!.includes(3)) return [finalizeEvent({ kind: 3, created_at: NOW - 60, tags: [['p', FRIEND]], content: '' }, ME)];
+      if (f[0]!.kinds!.includes(0)) return [];
+      return f[0]!.authors ? [named] : [stranger];
+    });
+    const resolve = vi.fn(async (guid: string, item: string) => {
+      if (item !== 'ep-2') return null;
+      await new Promise((r) => setTimeout(r, 30)); // after On Nostr now is done
+      return resolved(guid, item);
+    });
+    const { home } = setup({ reader, resolve });
+    await home.refresh();
+    expect(home.shownEveryone.map((e) => [e.itemGuid, e.from, e.feedUrl, !!e.listed])).toEqual([['unknown', 'note', 'https://feeds.example.com/bbbb', true]]);
+    expect(home.shownFriends.map((e) => [e.itemGuid, e.from])).toEqual([['ep-2', 'index']]);
   });
 
   it('a card the library named carries the library’s own episode and show (OK opens those)', async () => {

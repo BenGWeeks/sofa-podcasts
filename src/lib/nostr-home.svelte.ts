@@ -204,12 +204,14 @@ export class NostrHome {
     return this.#feedsFor(e).some((feed) => this.#deps.publisherOff(feed));
   }
 
-  /** A show (by guid) whose publisher is known to have said no: by a feed the library has for it, or one it was matched to. */
-  #showSaidNo(showGuid: string, find: LocalFinder | null): boolean {
-    const off = this.#deps.publisherOff;
-    let library: string[] = [];
-    try { library = find?.feeds(showGuid) ?? []; } catch { /* the library can't be read: not known from it */ }
-    return library.some(off) || (this.#feedsOf.get(showGuid) ?? []).some((s) => off(s.feedUrl));
+  /**
+   * Remember every show the library has by this guid (not just the one a card is named from):
+   * row and dialog checks then see a no from any of them, an open note's included.
+   */
+  #learnLibrary(showGuid: string, find: LocalFinder | null): void {
+    let shows: Show[] = [];
+    try { shows = find?.shows(showGuid) ?? []; } catch { /* the library can't be read: nothing learnt from it */ }
+    for (const s of shows) this.#knowFeed(showGuid, { feedUrl: s.key, title: s.title, image: s.image, listed: false });
   }
 
   #knowFeed(showGuid: string, show: KnownShow): void {
@@ -234,12 +236,22 @@ export class NostrHome {
   #wanted(which: NostrRow, find: LocalFinder | null): (showGuid: string) => boolean {
     const knownOnly = !this.#unmappedShown(which) && !this.#deps.canResolve();
     return (guid) => {
-      if (this.#showSaidNo(guid, find)) return false;
-      if (!knownOnly) return true;
-      let library = false;
-      try { library = !!find?.feeds(guid).length; } catch { /* not known from the library */ }
-      return library || !!this.#feedsOf.get(guid)?.length;
+      // The library's matches are remembered first, so a no found here also reaches a note
+      // already open on this show (whose card had no feed).
+      this.#learnLibrary(guid, find);
+      const known = this.#feedsOf.get(guid) ?? [];
+      if (known.some((s) => this.#deps.publisherOff(s.feedUrl))) return false;
+      return !knownOnly || known.length > 0;
     };
+  }
+
+  /**
+   * A row as shown: once both rows' lookups are done (so a show either one matched is on both
+   * rows' notes), what may be shown, at most ROW_SIZE. Done here, not as each row finishes, so a
+   * note isn't dropped for want of a match the other row's lookup was about to make.
+   */
+  #finish(row: NostrEpisode[], which: NostrRow): NostrEpisode[] {
+    return row.map((e) => this.#withKnownFeed(e)).filter((e) => !this.#withheld(e, which)).slice(0, ROW_SIZE);
   }
 
   /**
@@ -284,9 +296,9 @@ export class NostrHome {
       // notes), but it isn't taken as fresh, so the next refresh asks again.
       const cutShort = signal.aborted;
       // Both rows' lookups are done: a show either one matched goes on both rows' notes, so a note
-      // in both opens the same show whichever row finished first.
-      if (all.status === 'fulfilled') this.everyone = all.value.map((e) => this.#withKnownFeed(e));
-      if (mine.status === 'fulfilled' && mine.value && me === this.#deps.pubkey()) { this.friends = mine.value.map((e) => this.#withKnownFeed(e)); this.friendsOf = me; }
+      // in both opens the same show whichever row finished first; only then is each row cut.
+      if (all.status === 'fulfilled') this.everyone = this.#finish(all.value, 'everyone');
+      if (mine.status === 'fulfilled' && mine.value && me === this.#deps.pubkey()) { this.friends = this.#finish(mine.value, 'friends'); this.friendsOf = me; }
       // Asked again sooner if neither row came, or either was cut short.
       if (!cutShort && (all.status === 'fulfilled' || mine.status === 'fulfilled')) { this.#at = this.#now(); this.#atFor = me; }
     } finally {
@@ -314,7 +326,7 @@ export class NostrHome {
     signal.throwIfAborted();
     if (!follows.length) return [];
     const find = this.#local();
-    const row = await this.#row(fetchActivity({ relays, reader: this.#deps.reader, now, signal, authors: follows, wanted: this.#wanted('friends', find) }), signal, 'friends', find);
+    const row = await this.#row(fetchActivity({ relays, reader: this.#deps.reader, now, signal, authors: follows, wanted: this.#wanted('friends', find) }), signal, find);
     if (signal.aborted) return row; // the deadline: what was found, without names
     // Who: names and pictures of the people shown (their own profiles), as for comments.
     await this.#names(row.flatMap((e) => [e.people[0], e.note?.who]), relays, now, signal);
@@ -324,7 +336,7 @@ export class NostrHome {
   /** On Nostr now: the names asked for are only those of the notes shown as notes (a named episode shows a count). */
   async #everyoneRow(relays: string[], now: number, signal: AbortSignal): Promise<NostrEpisode[]> {
     const find = this.#local();
-    const row = await this.#row(fetchActivity({ relays, reader: this.#deps.reader, now, signal, wanted: this.#wanted('everyone', find) }), signal, 'everyone', find);
+    const row = await this.#row(fetchActivity({ relays, reader: this.#deps.reader, now, signal, wanted: this.#wanted('everyone', find) }), signal, find);
     if (signal.aborted) return row; // the deadline: what was found, without names
     await this.#names(row.map((e) => (e.from === 'note' ? e.note?.who : undefined)), relays, now, signal);
     return row;
@@ -337,13 +349,14 @@ export class NostrHome {
   }
 
   /**
-   * The activity, newest first, at most ROW_SIZE: each named by the library, else by Podcast
+   * The activity, newest first (not yet cut to ROW_SIZE, nor checked against matches the other
+   * row may make: refresh does both, #finish): each named by the library, else by Podcast
    * Index (asked only if it can be), else shown as its newest note (one with no words: left out).
    * A show whose publisher said no (its feed, or what the TV last read of it), or an episode
    * whose feed said no, is left out, named or not: a note no one could name included, if its
    * show guid was ever named as that feed.
    */
-  async #row(activity: Promise<Activity[]>, signal: AbortSignal, which: NostrRow, find: LocalFinder | null): Promise<NostrEpisode[]> {
+  async #row(activity: Promise<Activity[]>, signal: AbortSignal, find: LocalFinder | null): Promise<NostrEpisode[]> {
     const list = (await activity).slice(0, MAX_RESOLVED_TRIES);
     const canResolve = this.#deps.canResolve();
     const found: (NostrEpisode | null)[] = new Array(list.length).fill(null);
@@ -362,6 +375,7 @@ export class NostrHome {
         let held: LocalHit | null = null;
         try { held = find?.(a.showGuid, a.itemGuid) ?? null; } catch { /* not named here */ }
         if (held) this.#knowFeed(a.showGuid, { feedUrl: held.show.key, title: held.show.title, image: held.show.image, listed: false });
+        this.#learnLibrary(a.showGuid, find);
         if (held && (held.episode?.commentsOff || this.#deps.publisherOff(held.show.key))) continue;
         // An episode the feed gave no title names nothing: the card is the note.
         const localTitle = realTitle(held?.episode);
@@ -391,10 +405,7 @@ export class NostrHome {
       }
     };
     await Promise.all(Array.from({ length: RESOLVING_AT_ONCE }, worker));
-    // A note whose show another note's lookup matched to a feed: that show, to open (Open the show).
-    // Done again once both rows are in (refresh), for what the other row matched.
-    const mapped = found.map((e) => (e ? this.#withKnownFeed(e) : e));
-    // A note on a show another note's lookup found the publisher's no for: left out too.
-    return mapped.filter((e): e is NostrEpisode => !!e && !this.#withheld(e, which)).slice(0, ROW_SIZE);
+    // Mapped to known shows, checked and cut once both rows are in (refresh, #finish).
+    return found.filter((e): e is NostrEpisode => !!e);
   }
 }

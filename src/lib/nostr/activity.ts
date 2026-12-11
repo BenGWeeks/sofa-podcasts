@@ -11,7 +11,7 @@
  */
 import type { Event } from 'nostr-tools/pure';
 import type { Filter } from 'nostr-tools/filter';
-import { eventShaped, FUTURE_SLACK_S, MAX_EVENTS_PER_RELAY, MAX_MESSAGE_CHARS, MAX_RECEIVED_CHARS, plainComment, QUERY_WAIT_MS, signedEvent, type RelayReader } from './comments.ts';
+import { cleanCharacters, eventShaped, FUTURE_SLACK_S, MAX_EVENTS_PER_RELAY, MAX_MESSAGE_CHARS, MAX_RECEIVED_CHARS, plainComment, QUERY_WAIT_MS, signedEvent, type RelayReader } from './comments.ts';
 
 /** Episodes kept for a row. */
 export const MAX_ACTIVITY = 12;
@@ -92,14 +92,15 @@ const LINK_START = /^(?:https?:\/\/|nostr:)/i;
 const INVISIBLE = /\p{Cf}/gu;
 
 /**
- * A note that is only links (web addresses, nostr: references): nothing to read on a card.
- * Invisible characters are taken out first (so one in front of a link doesn't hide it), then
- * every word (split on whitespace and control characters) must start as a link does. One pass
- * over the text: no pattern that can backtrack on what a relay sends.
+ * A note with nothing to read on a card: no words at all (a lone zero-width joiner, say), or only
+ * links (web addresses, nostr: references). Judged on the characters the card shows
+ * (cleanCharacters, as plainComment: a control character inside a link doesn't split it), with
+ * every invisible character also taken out, then split on whitespace: every word must start as a
+ * link does. One pass over the text: no pattern that can backtrack on what a relay sends.
  */
-export function onlyLinks(content: string): boolean {
-  const words = content.replace(INVISIBLE, '').split(/[\s\p{Cc}]+/u).filter(Boolean);
-  return words.length > 0 && words.every((w) => LINK_START.test(w));
+export function nothingToRead(content: string): boolean {
+  const words = cleanCharacters(content).replace(INVISIBLE, '').split(/\s+/u).filter(Boolean);
+  return words.every((w) => LINK_START.test(w));
 }
 
 /**
@@ -134,7 +135,7 @@ export async function fetchActivity({ relays, reader, now = Math.floor(Date.now(
     const a = byEpisode.get(key) ?? { ...about, count: 0, latest: e.created_at, people: [] };
     a.count++;
     if (!a.people.includes(e.pubkey)) a.people.push(e.pubkey);
-    if (!a.note) { const text = plainComment(e.content); if (text && !onlyLinks(e.content)) a.note = { pubkey: e.pubkey, text, at: e.created_at }; }
+    if (!a.note) { const text = plainComment(e.content); if (text && !nothingToRead(e.content)) a.note = { pubkey: e.pubkey, text, at: e.created_at }; }
     byEpisode.set(key, a);
   }
   return [...byEpisode.values()].sort((a, b) => b.latest - a.latest);
