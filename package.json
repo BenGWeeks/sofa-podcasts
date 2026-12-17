@@ -20,21 +20,21 @@
   },
   "dependencies": {
     "@fontsource-variable/mulish": "^5.3.1",
-    "@noble/curves": "2.0.1",
-    "@noble/hashes": "2.0.1",
+    "@noble/curves": "2.5.0",
+    "@noble/hashes": "2.5.0",
     "nostr-tools": "^2.26.1",
     "qrcode-generator": "^2.0.4"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tsconfig/svelte": "^5.0.9",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "fake-indexeddb": "^6.2.9",
-    "jsdom": "^31.0.1",
-    "svelte": "^5.60.2",
-    "svelte-check": "^4.7.9",
-    "typescript": "^6.0.3",
-    "vite": "^8.4.2",
+    "jsdom": "^31.3.0",
+    "svelte": "^5.61.0",
+    "svelte-check": "^4.8.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.3",
     "vitest": "^5.1.2"
   }
 }
